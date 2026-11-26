@@ -3,6 +3,27 @@ import type { YoutubeTask, YoutubeTaskFailure } from "./service";
 export function youtubeTaskFailure(task: YoutubeTask): YoutubeTaskFailure | null {
   if (!task.error) return null;
   const saved = task.progress?.failure;
+  const storageSource = [task.error, saved?.detail].filter(Boolean).join("\n");
+  if (/BAIDU_NETDISK_CLOUD_FULL|百度网盘(?:云端)?空间不足|百度网盘已满/.test(storageSource)) {
+    return {
+      ...saved,
+      code: "NETDISK_CLOUD_FULL",
+      title: "百度网盘云端空间不足",
+      reason: "百度网盘没有足够的云端空间保存或转存素材",
+      action: "清理百度网盘空间或扩容后重试",
+      stage: saved?.stage ?? task.progress?.stage,
+    };
+  }
+  if (/BAIDU_NETDISK_DISK_FULL|本地素材盘空间不足/.test(storageSource)) {
+    return {
+      ...saved,
+      code: "MATERIAL_DISK_FULL",
+      title: "本地素材盘空间不足",
+      reason: "素材目录所在的本地磁盘没有足够空间继续下载",
+      action: "释放本地素材盘空间或在全局配置中更换素材目录后重试",
+      stage: saved?.stage ?? task.progress?.stage,
+    };
+  }
   if (saved && !["PROCESS_FAILED", "QUOTA_EXCEEDED"].includes(saved.code)) return saved;
   // Older workers retained the useful message only in logs. Surface the cause,
   // without restoring a raw-log panel or presenting unrelated earlier attempts.

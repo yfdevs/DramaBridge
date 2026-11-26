@@ -4,7 +4,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { restoreWeiboEpisodeOrder } from "../../src/automation/episode-upload.js";
 
-function uploadPage(files: string[], allowDrag = true) {
+function uploadPage(files: string[], allowDrag = true, ariaOnChild = false) {
   const displayed = [...files];
   let hovered = "";
   const cover = (index: number) => ({
@@ -13,13 +13,16 @@ function uploadPage(files: string[], allowDrag = true) {
       if (allowDrag) displayed.splice(target.index, 0, displayed.splice(index, 1)[0]);
     },
     first: () => ({
-      hover: async () => {
-        hovered = path.basename(displayed[index]);
+      elementHandle: async () => ({ dispose: async () => undefined }),
+      dispatchEvent: async (event: string) => {
+        if (event === "mouseenter") hovered = path.basename(displayed[index]);
       },
-      getAttribute: async () => `card-${index}`,
+      getAttribute: async () => ariaOnChild ? null : `card-${index}`,
+      locator: () => ({ first: () => ({ getAttribute: async () => `card-${index}` }) }),
     }),
   });
   const page = {
+    waitForFunction: async () => undefined,
     locator: (selector: string) =>
       selector === ".expand-btn"
         ? { filter: () => ({ isVisible: async () => false }) }
@@ -53,4 +56,10 @@ test("a refused drag or an incomplete upload set cannot pass episode order verif
     restoreWeiboEpisodeOrder(page, [files[0]], files, {}),
     /UPLOAD_ORDER_INVALID/,
   );
+});
+
+test("filename verification reads tooltip IDs on the inner image, without pointer hover", async () => {
+  const files = ["剧名-第1集.mp4", "剧名-第2集.mp4"];
+  const { page } = uploadPage(files, true, true);
+  await restoreWeiboEpisodeOrder(page, files, files, {});
 });

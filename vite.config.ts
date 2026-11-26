@@ -17,7 +17,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         app: path.resolve(__dirname, "index.html"),
-        youtube: path.resolve(__dirname, "youtube-web.html"),
+        youtube: path.resolve(__dirname, "src/pages/youtube-drama/youtube-web.html"),
       },
     },
   },

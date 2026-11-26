@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { FolderIcon as Folder } from "@/components/ui/solar-icons";
 
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/notifications";
+import { baiduNetdiskErrorMessage } from "@/platforms/baidu-netdisk/errors";
 import {
   InputGroup,
   InputGroupAddon,
@@ -18,10 +20,6 @@ import {
 } from "@/platforms/baidu-netdisk/service";
 
 type BaiduAction = "start" | "restart";
-
-function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function BaiduNetdiskPanel() {
   const [status, setStatus] = useState<BaiduNetdiskCdpStatus | null>(null);
@@ -47,7 +45,8 @@ export function BaiduNetdiskPanel() {
       setStatus(nextStatus);
       setStatusError(null);
     } catch (error) {
-      setStatusError(errorMessage(error));
+      setStatusError(baiduNetdiskErrorMessage(error));
+      toast.error("读取百度网盘状态失败", { description: baiduNetdiskErrorMessage(error) });
     } finally {
       setStatusRefreshing(false);
     }
@@ -71,7 +70,10 @@ export function BaiduNetdiskPanel() {
           setInstallPathError(null);
         }
       } catch (error) {
-        if (!disposed) setInstallPathError(errorMessage(error));
+        if (!disposed) {
+          setInstallPathError(baiduNetdiskErrorMessage(error));
+          toast.error("读取网盘配置失败", { description: baiduNetdiskErrorMessage(error) });
+        }
       }
     })();
 
@@ -96,7 +98,8 @@ export function BaiduNetdiskPanel() {
         setInstallPathMessage("安装目录已保存，启动文件将自动识别");
         void refreshStatus();
       } catch (error) {
-        setInstallPathError(errorMessage(error));
+        setInstallPathError(baiduNetdiskErrorMessage(error));
+        toast.error("选择安装目录失败", { description: baiduNetdiskErrorMessage(error) });
       } finally {
         setInstallPathPending(null);
       }
@@ -116,7 +119,8 @@ export function BaiduNetdiskPanel() {
         setInstallPathMessage("已恢复默认自动查找");
         void refreshStatus();
       } catch (error) {
-        setInstallPathError(errorMessage(error));
+        setInstallPathError(baiduNetdiskErrorMessage(error));
+        toast.error("恢复自动查找失败", { description: baiduNetdiskErrorMessage(error) });
       } finally {
         setInstallPathPending(null);
       }
@@ -132,7 +136,9 @@ export function BaiduNetdiskPanel() {
         const result = await controlBaiduNetdiskCdp(restart);
         setStatus(result.status);
       } catch (error) {
-        setStatusError(errorMessage(error));
+        toast.error(restart ? "百度网盘重启失败" : "百度网盘启动失败", {
+          description: baiduNetdiskErrorMessage(error),
+        });
       } finally {
         setActionPending(null);
       }
@@ -155,7 +161,8 @@ export function BaiduNetdiskPanel() {
         );
         void refreshStatus();
       } catch (error) {
-        setInstallPathError(errorMessage(error));
+        setInstallPathError(baiduNetdiskErrorMessage(error));
+        toast.error("保存安装目录失败", { description: baiduNetdiskErrorMessage(error) });
       } finally {
         setInstallPathPending(null);
       }
@@ -163,8 +170,8 @@ export function BaiduNetdiskPanel() {
   };
 
   return (
-    <div className="border-t border-border/60 pt-3">
-      <div className="grid gap-2.5">
+    <div className="border-t border-border/60 pt-2">
+      <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {status ? (
             <Button
@@ -195,12 +202,6 @@ export function BaiduNetdiskPanel() {
         {status?.os === "darwin" ? (
           <p className="text-xs text-muted-foreground">首次连接需联网准备组件；客户端打开后，如提示登录，请先完成登录</p>
         ) : null}
-        {statusError ? (
-          <div className="rounded-md bg-destructive/10 px-2 py-1.5 text-xs leading-5 break-words text-destructive">
-            {statusError}
-          </div>
-        ) : null}
-
         {showClientSetup ? (
           <div className="grid gap-1.5 border-t border-border/60 pt-2.5">
             <label htmlFor="baidu-netdisk-install-path" className="text-xs font-medium">
@@ -220,7 +221,6 @@ export function BaiduNetdiskPanel() {
                 placeholder={status?.os === "darwin" ? "自动查找，或填写 /Applications/BaiduNetdisk.app" : "自动查找，或填写 D:\\BaiduNetdisk"}
                 className="text-xs md:text-xs"
                 aria-invalid={Boolean(installPathError)}
-                aria-describedby="baidu-netdisk-install-help"
               />
               <InputGroupAddon align="inline-end">
                 {installPath !== savedInstallPath ? (
@@ -252,11 +252,9 @@ export function BaiduNetdiskPanel() {
                 </InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
-            {installPathError || installPathMessage ? (
-              <p
-                className={`px-1 text-xs ${installPathError ? "text-destructive" : "text-muted-foreground"}`}
-              >
-                {installPathError || installPathMessage}
+            {installPathMessage ? (
+              <p className="px-1 text-xs text-muted-foreground">
+                {installPathMessage}
               </p>
             ) : null}
           </div>

@@ -493,6 +493,16 @@ function videoDirectoryCandidate(
   };
 }
 
+test("a subtitled compilation cannot displace numbered episode files", () => {
+  const candidates = [
+    videoDirectoryCandidate({ path: "/剧名/有字幕总时长", subtitlePreference: 1,
+      uniqueEpisodeCount: 0, recognizedVideoCount: 0, mp4Count: 1, validEpisodeSequence: false }),
+    videoDirectoryCandidate({ path: "/剧名/剧集" }),
+  ];
+  candidates.sort(compareRemoteVideoDirectoryCandidates);
+  assert.equal(candidates[0]?.path, "/剧名/剧集");
+});
+
 test("infers the highest continuous episode as total count", () => {
   assert.deepEqual(inspectContiguousEpisodeIndexes([3, 1, 2]), {
     episodeCount: 3,

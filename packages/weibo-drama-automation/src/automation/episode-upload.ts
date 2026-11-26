@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { ensureVideoMinimumDimensions } from "@dramabridge/media-assets";
 import { log } from "../shared/logger.js";
 import type { WeiboDramaRuntimeOptions } from "../shared/types.js";
@@ -14,6 +14,39 @@ export function classifyWeiboUploadError(message: string) {
 export async function expandWeiboEpisodeGrid(page: Page) {
   const expand = page.locator(".expand-btn").filter({ hasText: /^展开\s*$/ });
   if (await expand.isVisible()) await expand.click();
+}
+
+// Scope tooltip lookup to its trigger. Other visible poppers can contain a
+// filename or a select option, which must never be mistaken for an upload error.
+export async function readWeiboUploadTooltip(page: Page, trigger: Locator) {
+  const element = await trigger.elementHandle();
+  if (!element) throw new Error("WEIBO_DRAMA_UPLOAD_ITEM_MISSING: 视频提示目标不存在");
+  try {
+    await trigger.dispatchEvent("mouseenter");
+    // Element Plus adds aria-describedby asynchronously, on either the trigger
+    // or its inner image. Track the same element while the tooltip opens.
+    await page.waitForFunction(
+      (trigger) => Boolean(trigger.getAttribute("aria-describedby")
+        || trigger.querySelector("[aria-describedby]")?.getAttribute("aria-describedby")),
+      element, { timeout: 10_000 },
+    );
+    const id = await trigger.getAttribute("aria-describedby")
+      || await trigger.locator("[aria-describedby]").first().getAttribute("aria-describedby");
+    if (!id) throw new Error("WEIBO_DRAMA_UPLOAD_TOOLTIP_MISSING: 无法读取视频提示信息");
+    const tooltip = page.locator(`[id="${id}"]`);
+    await tooltip.waitFor({ state: "visible", timeout: 10_000 });
+    return (await tooltip.innerText()).trim();
+  } finally {
+    await trigger.dispatchEvent("mouseleave").catch(() => undefined);
+    await element.dispose().catch(() => undefined);
+  }
+}
+
+// The play icon overlays the trigger and the sticky header can cover scrolled
+// cards. Open the tooltip with its own events without a pointer hit test.
+export async function readWeiboEpisodeFilename(page: Page, index: number) {
+  return readWeiboUploadTooltip(page, page.locator(".video-card").nth(index)
+    .locator(".video-cover .el-tooltip__trigger").first());
 }
 
 export async function waitForWeiboEpisodeUploads(
@@ -34,13 +67,26 @@ export async function waitForWeiboEpisodeUploads(
     const count = await cards.count();
     if (count !== files.length)
       throw new Error(`WEIBO_DRAMA_UPLOAD_COUNT_INVALID: 页面有${count}/${files.length}集，数量异常，已停止等待和提交，请检查重复或缺失视频`);
-    const progress = await cards.evaluateAll((nodes) => nodes.map((node) => ({
-      text: node.textContent,
-      complete: !!node.querySelector(".play-icon"),
-      error: !!node.querySelector(".error-btn"),
-      bars: [...node.querySelectorAll('[role="progressbar"],.el-progress-bar__inner')]
-        .map((bar) => [bar.getAttribute("aria-valuenow"), bar.getAttribute("style")]),
-    })));
+    const progress = await cards.evaluateAll((nodes) => nodes.map((node) => {
+      const text = node.textContent ?? "";
+      const visible = (element: Element) => element.getClientRects().length > 0 && element.ownerDocument.defaultView?.getComputedStyle(element).visibility !== "hidden";
+      const error = [...node.querySelectorAll(".error-btn")].some(visible);
+      const bars = [...node.querySelectorAll('[role="progressbar"],.el-progress-bar__inner')];
+      const percentages = bars.filter(visible).map(bar => {
+        const value = bar.getAttribute("aria-valuenow");
+        return value === null ? Number((bar.getAttribute("style") ?? "").match(/width:\s*([\d.]+)%/)?.[1] ?? -1) : Number(value);
+      });
+      const busy = /上传中|等待上传|转码中|处理中|排队中/.test(text)
+        || [...node.querySelectorAll(".uploading-mask,.uploading")].some(visible);
+      const success = [...node.querySelectorAll(".play-icon")].some(visible) || /(?<!未)上传(?:完成|成功)/.test(text) ||
+        [...node.querySelectorAll(".el-progress.is-success")].some(visible);
+      return {
+        text,
+        complete: !error && !busy && (success || (percentages.length > 0 && percentages.every(value => value === 100))),
+        error,
+        bars: bars.map(bar => [bar.getAttribute("aria-valuenow"),bar.getAttribute("style")]),
+      };
+    }));
     const signature = JSON.stringify(progress);
     if (signature !== lastProgress) {
       lastProgress = signature;
@@ -51,22 +97,16 @@ export async function waitForWeiboEpisodeUploads(
     if (Date.now() - lastProgressLog >= 30_000) {
       log(
         options,
-        `[weibo-drama] 视频上传进度：${await page.locator(".video-card .play-icon").count()}/${files.length}集完成`,
+        `[weibo-drama] 视频上传进度：${progress.filter(item => item.complete).length}/${files.length}集完成`,
       );
       lastProgressLog = Date.now();
     }
+    let retried = false;
     for (let index = 0; index < (await cards.count()); index++) {
       const card = cards.nth(index);
-      const errorIcon = card.locator(".error-btn");
+      const errorIcon = card.locator(".error-btn:visible");
       if (!(await errorIcon.count())) continue;
-      await errorIcon.hover();
-      const errorId = await errorIcon.getAttribute("aria-describedby");
-      const message = errorId
-        ? await page.locator(`[id="${errorId}"]`).innerText()
-        : await page
-            .locator(".el-popper:visible")
-            .allInnerTexts()
-            .then((values) => values.join("；"));
+      const message = await readWeiboUploadTooltip(page, errorIcon);
       const file = files[index];
       const episodeNumber = file
         ? (path.basename(file).match(/第(\d+)集/)?.[1] ?? index + 1)
@@ -117,18 +157,18 @@ export async function waitForWeiboEpisodeUploads(
       );
       if (index < files.length - 1) {
         await cards.last().locator(".video-cover").dragTo(cards.nth(index).locator(".video-cover"));
-        await cards.nth(index).locator(".video-cover .el-tooltip__trigger").first().hover();
-        await page
-          .getByRole("tooltip")
-          .filter({ hasText: path.basename(uploadFile) })
-          .waitFor({ timeout: 10_000 });
+        if (await readWeiboEpisodeFilename(page, index) !== path.basename(uploadFile))
+          throw new Error("WEIBO_DRAMA_UPLOAD_ORDER_INVALID: 重试后视频位置不符，已停止提交");
       }
       lastProgressAt = Date.now();
+      retried = true;
       break;
     }
     if (
+      !retried &&
       (await cards.count()) === files.length &&
-      (await page.locator(".video-card .play-icon").count()) === files.length
+      !progress.some(item => item.error) &&
+      progress.length === files.length && progress.every(item => item.complete)
     )
       return;
     await page.waitForTimeout(1_000);
@@ -166,16 +206,7 @@ export async function restoreWeiboEpisodeOrder(
       current.splice(index, 0, current.splice(source, 1)[0]);
     }
     // Verify the site's visible filename, not just our in-memory ordering.
-    const trigger = cards.nth(index).locator(".video-cover .el-tooltip__trigger").first();
-    await trigger.hover();
-    const tooltipId = await trigger.getAttribute("aria-describedby");
-    if (!tooltipId)
-      throw new Error(
-        `WEIBO_DRAMA_UPLOAD_ORDER_INVALID: 无法确认第${index + 1}集的文件名，已停止提交`,
-      );
-    const tooltip = page.locator(`[id="${tooltipId}"]`);
-    await tooltip.waitFor({ state: "visible", timeout: 10_000 });
-    if ((await tooltip.innerText()).trim() !== path.basename(sortedFiles[index]))
+    if (await readWeiboEpisodeFilename(page, index) !== path.basename(sortedFiles[index]))
       throw new Error(`WEIBO_DRAMA_UPLOAD_ORDER_INVALID: 第${index + 1}集文件顺序不符，已停止提交`);
   }
   log(options, `[weibo-drama] 已核对${sortedFiles.length}集上传视频，集号顺序正确`);

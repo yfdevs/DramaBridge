@@ -51,7 +51,7 @@ export function createExternalDownloadRoutes(options: {
 }): LocalApiHandler {
   const { manager } = options;
   const publicTask = publicExternalDownloadTask;
-  return async ({ method, url, body, signal }) => {
+  return async ({ method, url, body, signal, requesterPlatform }) => {
     if (method === "GET" && url.pathname === "/api/health")
       return { data: { service: "dramabridge", version: 1 } };
     if (method === "GET" && url.pathname === "/api/baidu-netdisk/status")
@@ -62,7 +62,7 @@ export function createExternalDownloadRoutes(options: {
     if (method === "GET" && url.pathname === prefix)
       return { data: manager().store.list().slice(0, 100).map(publicTask) };
     if (method === "POST" && url.pathname === prefix) {
-      const submitted = manager().submit(body);
+      const submitted = manager().submit(body, requesterPlatform);
       if (url.searchParams.get("wait") !== "true")
         return { status: submitted.created ? 202 : 200, data: publicTask(submitted.task) };
       const task = await manager().wait(submitted.task.taskId, signal);
@@ -86,7 +86,7 @@ export function createExternalDownloadRoutes(options: {
         };
       }
       if (method === "POST" && match[2] === "retry")
-        return { status: 202, data: publicTask(manager().retry(taskId)) };
+        return { status: 202, data: publicTask(manager().retry(taskId, requesterPlatform)) };
       if (method === "POST" && (match[2] === "pause" || match[2] === "resume")) {
         const task = manager().get(taskId);
         if (task.status !== "running")

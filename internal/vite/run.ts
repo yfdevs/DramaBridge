@@ -49,7 +49,6 @@ const appBuildInputs = [
   "packages/*/vite.config.*",
   "public/**",
   "index.html",
-  "youtube-web.html",
   "vite.config.*",
   "internal/**",
   "postcss.config.*",

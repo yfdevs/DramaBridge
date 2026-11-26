@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { request as httpRequest } from "node:http";
 import os from "node:os";
@@ -19,8 +19,9 @@ test("Web access works without login, rejects cross-origin requests, and shares 
   const server = new YoutubeWebServer(),
     webPort = await port();
   const calls: { route: string; body?: Json }[] = [];
+  await mkdir(path.join(directory, "src/pages/youtube-drama"), { recursive: true });
   await writeFile(
-    path.join(directory, "youtube-web.html"),
+    path.join(directory, "src/pages/youtube-drama/youtube-web.html"),
     "<!doctype html><title>YouTube</title>",
   );
   try {
@@ -41,6 +42,7 @@ test("Web access works without login, rejects cross-origin requests, and shares 
 
     const url = `http://127.0.0.1:${webPort}`;
     assert.equal((await fetch(url)).status, 200);
+    assert.equal((await fetch(url + "/youtube-web.html")).status, 200);
     const status = await fetch(url + "/web-api/status");
     assert.equal(status.status, 200);
     assert.equal(status.headers.get("set-cookie"), null);

@@ -40,9 +40,51 @@ test("turns an AI provider HTTP error into an actionable Chinese report", () => 
 
   assert.equal(
     formatAutomationErrorReport(error),
-    "爱奇艺 AI 横版封面生成失败；根因：AI 图片生成服务调用失败：服务鉴权失败（HTTP 401），请检查 API Key" +
+    "爱奇艺 AI 横版封面生成失败；根因：AI 图片生成服务调用失败：服务鉴权失败（HTTP 401），请检查 API Key；服务返回：invalid api key" +
       "（错误码：IQIYI_DRAMA_AI_COVER_GENERATION_FAILED → DRAMA_AI_IMAGE_GENERATION_FAILED）",
   );
+});
+
+test("keeps structured AI provider rejection details and the SDK fallback status", () => {
+  const fallback = Object.assign(new Error('404 status code (no body)'), { status: 404 });
+  const error = Object.assign(new Error(
+    'DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 400; ' + JSON.stringify({ error: {
+      code: 'InvalidParameter', message: 'size must be at least 3686400 pixels', param: 'size',
+    } }),
+  ), { cause: fallback });
+  const report = formatAutomationErrorReport(error);
+  assert.match(report, /HTTP 400.*服务返回：size must be at least 3686400 pixels；InvalidParameter；size/);
+  assert.match(report, /根因：服务地址或模型不存在（HTTP 404）.*服务返回：status code \(no body\)/);
+  assert.equal(formatAutomationErrorReport(report), report);
+});
+
+test("keeps plain text, truncated JSON and empty AI provider responses", () => {
+  for (const response of ['unsupported image size', '{"error":{"message":"size too small']) {
+    const report = formatAutomationErrorReport(`DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 400; ${response}`);
+    assert.ok(report.includes(`服务返回：${response}`));
+  }
+  assert.doesNotMatch(formatAutomationErrorReport('DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 400;'), /服务返回/);
+  assert.match(formatAutomationErrorReport('DRAMA_AI_IMAGE_BATCH_FAILED: HTTP 400; invalid batch'), /AI 批量图片生成服务调用失败.*服务返回：invalid batch/);
+});
+
+test("explains the closed endpoint returned by the failed Taobao cover tasks", () => {
+  const response = { error: {
+    code: "InvalidEndpoint.ClosedEndpoint",
+    message: "The request targeted an endpoint that is currently closed or temporarily unavailable. Request id: test-request-624",
+    param: "", type: "Bad Request",
+  } };
+  const error = Object.assign(new Error("TAOBAO_DRAMA_AI_COVER_GENERATION_FAILED"), {
+    cause: Object.assign(new Error(`DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 400; ${JSON.stringify(response)}`), {
+      cause: Object.assign(new Error("404 status code (no body)"), { status: 404 }),
+    }),
+  });
+  const report = formatAutomationErrorReport(error);
+  assert.match(report, /淘宝短剧 AI 封面生成失败/);
+  assert.match(report, /图片模型端点已关闭或暂时不可用/);
+  assert.match(report, /InvalidEndpoint\.ClosedEndpoint/);
+  assert.match(report, /test-request-624/);
+  assert.match(report, /HTTP 400/);
+  assert.match(report, /HTTP 404/);
 });
 
 test("formats common Playwright timeouts and removes call logs", () => {

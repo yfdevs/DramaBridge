@@ -84,6 +84,24 @@ export async function fillWeiboVideoSubmissionFields(page: Page) {
     );
 }
 
+export async function waitForWeiboSubmitButton(page: Page, options: WeiboDramaRuntimeOptions) {
+  const button = page.locator("button:visible").filter({ hasText: /^\s*提交审核\s*$/ });
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    options.signal?.throwIfAborted();
+    const count = await button.count();
+    if (count > 1) throw new Error("WEIBO_DRAMA_SUBMIT_BUTTON_AMBIGUOUS: 页面有多个提交审核按钮，已停止以避免误提交");
+    if (count === 1 && await button.isEnabled()) {
+      await button.scrollIntoViewIfNeeded({ timeout: 10_000 });
+      return button;
+    }
+    const errors = await page.locator(".el-message--error:visible,.el-form-item.is-error .el-form-item__label:visible").allInnerTexts();
+    if (errors.length) throw new Error(`WEIBO_DRAMA_FORM_VALIDATION_FAILED: ${errors.join("；")}`);
+    await page.waitForTimeout(250);
+  }
+  throw new Error("WEIBO_DRAMA_SUBMIT_BUTTON_UNAVAILABLE: 视频上传后提交审核按钮仍不可用，请检查必填项和视频状态");
+}
+
 export async function openWeiboDramaAddPage(
   page: Page,
   context: BrowserContext,
@@ -239,11 +257,12 @@ export async function runWeiboDramaPublishTask(
     },
   );
   try {
-    await waitForWeiboEpisodeUploads(page, prepared.uploadOrderFiles, options);
+    await withWeiboProgress(options, "等待全部视频上传完成", () => waitForWeiboEpisodeUploads(page, prepared.uploadOrderFiles, options));
+    log(options, `[weibo-drama] 全部 ${p.episodeCount} 集上传完成，开始提交前检查`);
     await withWeiboProgress(options, "按集号整理并核对上传顺序", () =>
       restoreWeiboEpisodeOrder(page, prepared.uploadOrderFiles, prepared.files, options),
     );
-    await fillWeiboVideoSubmissionFields(page);
+    await withWeiboProgress(options, "核对视频类型与内容声明", () => fillWeiboVideoSubmissionFields(page));
     // The UI may have been open for hours while another run submitted this album.
     // Recheck server state immediately before the non-idempotent final action.
     assertWeiboCollectionCanSubmit(
@@ -251,17 +270,24 @@ export async function runWeiboDramaPublishTask(
       albumId, p.title, publishAccount.uid, p.episodeCount,
     );
     log(options, `[weibo-drama] 提交审核前后台查重通过：合集 ${albumId}，${p.episodeCount}集`);
+    const submitButton = await withWeiboProgress(options, "等待提交审核按钮可用", () => waitForWeiboSubmitButton(page, options));
     const responsePromise = page.waitForResponse(
       (response) =>
         response.url().includes("/creator/video/update") && response.request().method() === "POST",
       { timeout: 120_000 },
     );
-    const submittedAt = Date.now();
+    let submittedAt: number | undefined;
     // Even a failed response keeps the page open for the minimum settle period.
     try {
       const response = await waitForWeiboAction(
         page,
-        () => page.getByRole("button", { name: "提交审核", exact: true }).click(),
+        async () => {
+          options.signal?.throwIfAborted();
+          log(options, "[weibo-drama] 正在点击提交审核");
+          await submitButton.click({ timeout: 15_000 });
+          submittedAt = Date.now();
+          log(options, "[weibo-drama] 已点击提交审核，等待平台确认");
+        },
         responsePromise,
         { signal: options.signal },
       );
@@ -311,7 +337,9 @@ export async function runWeiboDramaPublishTask(
       if (!verified) throw new Error("WEIBO_DRAMA_RECOGNIZE_RESULT_FAILED: 合集剧集审核状态未确认");
       return { albumId, title: p.title, episodeCount: p.episodeCount };
     } finally {
-      await page.waitForTimeout(Math.max(0, 10_000 - (Date.now() - submittedAt)));
+      await page.waitForTimeout(submittedAt === undefined
+        ? 10_000
+        : Math.max(0, 10_000 - (Date.now() - submittedAt)));
     }
   } finally {
     await prepared.cleanup();

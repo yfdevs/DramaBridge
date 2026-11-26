@@ -342,3 +342,34 @@ test("a port conflict preserves the running server and port changes take effect 
     await close(occupied);
   }
 });
+
+test("desktop YouTube download origin survives task retries and manager restarts", async () => {
+  const store = new MemoryTasks();
+  const origins: (string | undefined)[] = [];
+  let first = true;
+  const manager = new ExternalDownloads(store, async (_request, _signal, origin) => {
+    origins.push(origin);
+    if (first) { first = false; throw new Error("temporary failure"); }
+    return { localPath: "global-materials/drama" };
+  });
+  const submitted = manager.submit(request, "youtube-drama");
+  await until(() => manager.get(submitted.task.taskId).status === "failed");
+  manager.retry(submitted.task.taskId);
+  await until(() => manager.get(submitted.task.taskId).status === "completed");
+  assert.deepEqual(origins, ["youtube-drama", "youtube-drama"]);
+  manager.close();
+  const restarted = new ExternalDownloads(store, async () => {});
+  assert.equal(restarted.get(submitted.task.taskId).requesterPlatform, "youtube-drama");
+  restarted.close();
+});
+
+test("only trusted bridge metadata selects YouTube material placement", async () => {
+  const manager = new ExternalDownloads(new MemoryTasks(), async () => ({}));
+  assert.throws(() => manager.submit({ ...request, requesterPlatform: "youtube-drama" }), /requesterPlatform|Unrecognized|未知|参数/);
+  const handler = createExternalDownloadRoutes({ manager: () => manager, status: async () => ({}), start: async () => ({}), control: async () => ({}), progress: () => ({}) });
+  const response = await handler({ method: "POST", url: new URL("http://localhost" + prefix), body: request, signal: new AbortController().signal, requesterPlatform: "youtube-drama" });
+  const taskId = (response.data as { taskId: string }).taskId;
+  assert.equal(manager.get(taskId).requesterPlatform, "youtube-drama");
+  assert.throws(() => manager.submit(request), /相同 requestId/);
+  manager.close();
+});

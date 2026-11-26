@@ -29,3 +29,14 @@ test("a legacy upload-session title retains its category and recovery instructio
   assert.match(failure.action,/YouTube Studio/);
   assert.match(failure.action,/避免重复上传/);
 });
+
+test("local material disks and Baidu cloud capacity keep separate task feedback", () => {
+  const local = youtubeTaskFailure({error:"[BAIDU_NETDISK_DISK_FULL] 本地素材盘空间不足",progress:{stage:"downloading"}} as YoutubeTask)!;
+  assert.equal(local.code, "MATERIAL_DISK_FULL");
+  assert.match(local.title, /本地素材盘/);
+  assert.match(local.action, /素材目录/);
+  const cloud = youtubeTaskFailure({error:"YouTube 上传额度不足",progress:{failure:{code:"QUOTA_EXCEEDED",title:"YouTube 上传额度不足",reason:"旧分类",action:"旧建议",detail:"[BAIDU_NETDISK_CLOUD_FULL] 百度网盘云端空间不足，quotaExceeded"}}} as YoutubeTask)!;
+  assert.equal(cloud.code, "NETDISK_CLOUD_FULL");
+  assert.match(cloud.title, /百度网盘云端空间不足/);
+  assert.doesNotMatch(cloud.title + cloud.reason + cloud.action, /Google|YouTube|本地磁盘/);
+});

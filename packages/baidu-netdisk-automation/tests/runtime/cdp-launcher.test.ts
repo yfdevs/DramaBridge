@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -65,6 +67,31 @@ test("prepares an unmodified runtime copy, preserves the installation and reuses
     assert.notEqual(recovered, first);
     assert.equal(digest(await readFile(recovered)), digest(original));
     assert.equal((await readFile(first))[0], 0);
+    assert.equal(await prepareBaiduCdpLauncher(source.executable, cache), recovered);
+  } finally { await removeFixture(root); }
+});
+
+test("a failed copy removes only its new launcher and allows retry", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "baidu-cdp-copy-failure-"));
+  try {
+    const source = await fixture(root);
+    const cache = path.join(root, "cache");
+    await mkdir(path.join(cache, "previous"), { recursive: true });
+    await writeFile(path.join(cache, "previous", "keep"), "existing launcher");
+    const diskFull = Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    const copy = context.mock.method(fsPromises, "copyFile", async () => { throw diskFull; });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(prepareBaiduCdpLauncher(source.executable, cache), error => error === diskFull);
+      assert.deepEqual(await readdir(cache), ["previous"]);
+      assert.equal(await readFile(path.join(cache, "previous", "keep"), "utf8"), "existing launcher");
+      assert.equal(await readFile(source.executable, "utf8"), "original signed executable");
+    } finally {
+      copy.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const launcher = await prepareBaiduCdpLauncher(source.executable, cache);
+    assert.equal(await readFile(launcher, "utf8"), "original signed executable");
   } finally { await removeFixture(root); }
 });
 

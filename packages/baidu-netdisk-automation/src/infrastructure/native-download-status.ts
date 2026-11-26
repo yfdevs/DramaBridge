@@ -38,6 +38,7 @@ export function selectNativeDownloadStatus(list: NativeTask[], options: {
     complete(task: NativeTask) {
       const size = Number(task.size), finished = Number(task.finish_size);
       const status = String(task.status || "").trim();
+      if (status === "5") return false;
       if (/未.*完成|未下载|失败|错误|取消|校验中|下载中|等待|排队|暂停|incomplete|unfinished|unsuccess|not[ _-]?(?:complete|finished|done)|fail|error|cancel|downloading|pending|queued|paused|verifying/i.test(status)) return false;
       // A friendly status label cannot override known incomplete byte counts.
       if (Number.isFinite(size) && size > 0 && task.finish_size != null && task.finish_size !== "") return Number.isFinite(finished) && finished === size;
@@ -61,13 +62,14 @@ export function selectNativeDownloadStatus(list: NativeTask[], options: {
     [task.name, helpers.nameFromPath(task.server_path), helpers.nameFromPath(task.local_path)].map(helpers.normalized),
   ));
   const allExpectedPresent = [...names].every(name => matchedNames.has(name));
+  const failed = matches.find(task => String(task.status) === "5" || /失败|错误|failed|error/i.test(String(task.status || "")));
   return {
     matched: matched ? {
       id: String(matched.id || ""),
       name: grouped ? options.targetName : String(matched.name || ""),
       serverPath: String(matched.server_path || ""),
       localPath: grouped ? options.expectedDownloadRoot : String(matched.local_path || ""),
-      status: grouped ? `${matches.filter(helpers.complete).length}/${matches.length}个单集任务完成` : String(matched.status || ""),
+      status: grouped && failed ? String(failed.status) : grouped ? `${matches.filter(helpers.complete).length}/${matches.length}个单集任务完成` : String(matched.status || ""),
       size: grouped ? String(matches.reduce((sum, task) => sum + (Number(task.size) || 0), 0)) : String(matched.size || ""),
       finishSize: grouped ? String(matches.reduce((sum, task) => sum + (Number(task.finish_size) || 0), 0)) : String(matched.finish_size || ""),
       rate: String(matches.find(task => !helpers.complete(task))?.rate || matched.rate || ""),

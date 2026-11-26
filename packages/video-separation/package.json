@@ -7,7 +7,9 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "tsx --conditions=development --test tests/*.test.ts",
+    "test:resume": "tsx --conditions=development tests/resume.mts"
   },
   "dependencies": {
     "@dramabridge/media-assets": "workspace:*"

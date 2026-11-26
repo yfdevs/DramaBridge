@@ -169,9 +169,15 @@ export type EpisodeDirectorySummary = {
 };
 
 const nonRetryableBaiduNetdiskResourceErrorPatterns = [
+  "BAIDU_NETDISK_DISK_FULL",
+  "BAIDU_NETDISK_CLOUD_FULL",
+  "[download-task-failed]",
+  "ENOSPC",
   "BAIDU_NETDISK_IDENTITY_VERIFICATION",
   "BAIDU_NETDISK_RISK_CONTROL",
   "BAIDU_NETDISK_CLIENT_RESTART_REQUIRED",
+  "BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION",
+  "[poster-candidates-ambiguous]",
   "不是可用百度网盘 CDP",
   "百度网盘 CDP 核心页面不可用",
   "分享文本中没有找到百度网盘链接",

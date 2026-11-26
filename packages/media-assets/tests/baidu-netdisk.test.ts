@@ -66,6 +66,13 @@ test("a broken Baidu client or unavailable CDP requires repair instead of repeat
   assert.equal(isNonRetryableBaiduNetdiskResourceError(new Error("temporary HTTP 503")), false);
 });
 
+test("archives and ambiguous covers require a material change instead of repeating downloads", () => {
+  for (const message of [
+    "BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION: 分享内容是压缩包",
+    "[poster-candidates-ambiguous] 根目录图片已下载，但无法确定唯一竖版封面",
+  ]) assert.equal(isNonRetryableBaiduNetdiskResourceError(new Error(message)), true);
+});
+
 test("optional remotely discovered ownership does not block a poster-only platform", () => {
   assert.deepEqual(
     resolveBaiduNetdiskAssetCompletionRequirements({

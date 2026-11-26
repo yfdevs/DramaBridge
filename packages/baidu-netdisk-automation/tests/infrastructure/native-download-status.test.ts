@@ -71,3 +71,14 @@ test("completed episodes cannot mark a group complete while expected episodes ar
   const other = { ...task, name: "第31集.mp4", local_path: "D:/本剧/第31集.mp4" };
   assert.equal(selectNativeDownloadStatus([task, other], options).matched?.completed, true);
 });
+
+test("grouped episode status exposes a failed child instead of hiding it in progress totals", () => {
+  const list = [
+    { name: "1.mp4", local_path: "D:/本剧/1.mp4", size: 100, finish_size: 100, status: "completed" },
+    { name: "2.mp4", local_path: "D:/本剧/2.mp4", size: 100, finish_size: 100, status: "5" },
+  ];
+  const options = { targetName: "本剧", targetNames: ["1.mp4", "2.mp4"], expectedDownloadRoot: "D:/本剧" };
+  const select = runInNewContext(`(${selectNativeDownloadStatus.toString()})`) as typeof selectNativeDownloadStatus;
+  assert.equal(select(list, options).matched?.status, "5");
+  assert.equal(select(list, options).matched?.completed, false);
+});

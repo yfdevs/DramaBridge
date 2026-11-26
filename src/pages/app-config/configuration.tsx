@@ -25,7 +25,7 @@ const emptyConfig: GlobalAppConfig = {
   aiApiKey: "",
   aiBaseURL: "https://ark.cn-beijing.volces.com/api/v3",
   aiModel: "doubao-seed-2-0-pro-260215",
-  aiImageModel: "doubao-seedream-4-0-250828",
+  aiImageModel: "doubao-seedream-5-0-flash-260915",
   aiCoverGenerationRetryAttempts: "3",
   aiPosterFallbackEnabled: true,
   ownershipLocalOcrEnabled: false,

@@ -24,7 +24,8 @@ export const externalDownloadSchema = z
       .max(100)
       .refine(
         (value) =>
-          !/[<>:"/\\|?*\x00-\x1f]/u.test(value) &&
+          !/[<>:"/\\|?*]/u.test(value) &&
+          !Array.from(value).some((character) => character.codePointAt(0)! < 32) &&
           !/[. ]$/u.test(value) &&
           !/^(?:\.|\.\.|CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu.test(value),
         "资源名称不能包含路径或非法文件名",
@@ -65,6 +66,7 @@ export const externalDownloadSchema = z
 
 export type ExternalDownloadRequest = z.infer<typeof externalDownloadSchema>;
 export type ExternalDownloadTask = {
+  requesterPlatform?: "youtube-drama";
   taskId: string;
   attempt: number;
   request: ExternalDownloadRequest;
@@ -113,6 +115,7 @@ export class ExternalDownloads {
     private readonly download: (
       request: ExternalDownloadRequest,
       signal: AbortSignal,
+      requesterPlatform?: "youtube-drama",
     ) => Promise<unknown>,
     private readonly notify?: (task: ExternalDownloadTask) => Promise<void>,
     private readonly callbackRetryDelayMs = 1_000,
@@ -128,7 +131,7 @@ export class ExternalDownloads {
       void this.deliver(task.taskId);
   }
 
-  submit(value: unknown) {
+  submit(value: unknown, requesterPlatform?: "youtube-drama") {
     if (this.closed) throw new ExternalApiError(503, "SERVICE_STOPPED", "服务已停止");
     const parsed = externalDownloadSchema.safeParse(value);
     if (!parsed.success)
@@ -141,13 +144,14 @@ export class ExternalDownloads {
     const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
     const existing = this.store.findRequest(request.requestId);
     if (existing) {
-      if (existing.fingerprint !== fingerprint)
+      if (existing.fingerprint !== fingerprint || existing.requesterPlatform !== requesterPlatform)
         throw new ExternalApiError(409, "REQUEST_ID_CONFLICT", "相同 requestId 的请求参数不一致");
       return { task: existing, created: false };
     }
     const now = Date.now();
     const task: ExternalDownloadTask = {
       taskId: randomUUID(),
+      requesterPlatform,
       attempt: 1,
       request,
       fingerprint,
@@ -161,7 +165,7 @@ export class ExternalDownloads {
     return { task: this.store.get(task.taskId)!, created: true };
   }
 
-  retry(taskId: string) {
+  retry(taskId: string, requesterPlatform?: "youtube-drama") {
     if (this.closed) throw new ExternalApiError(503, "SERVICE_STOPPED", "服务已停止");
     const task = this.get(taskId);
     if (isExternalTaskActive(task) || task.status === "completed") return task;
@@ -170,6 +174,7 @@ export class ExternalDownloads {
     const now = Date.now();
     const next: ExternalDownloadTask = {
       ...task,
+      requesterPlatform: requesterPlatform ?? task.requesterPlatform,
       attempt: task.attempt + 1,
       status: "queued",
       error: undefined,
@@ -334,7 +339,7 @@ export class ExternalDownloads {
         this.aborters.set(taskId, aborter);
         this.store.save({ ...task, status: "running", updatedAt: new Date().toISOString() });
         try {
-          const result = await this.download(task.request, aborter.signal);
+          const result = await this.download(task.request, aborter.signal, task.requesterPlatform);
           if (Date.now() >= Date.parse(task.deadlineAt)) {
             this.finish(taskId, "timed_out", {
               code: "DOWNLOAD_TIMEOUT",

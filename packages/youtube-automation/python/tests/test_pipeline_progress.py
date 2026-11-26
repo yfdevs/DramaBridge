@@ -19,6 +19,18 @@ import upload_to_youtube as pipeline
 
 
 class PipelineProgressTests(unittest.TestCase):
+    def test_local_material_disks_and_baidu_cloud_space_have_separate_failures(self):
+        from pipeline_failure import describe_failure
+        local = describe_failure('[BAIDU_NETDISK_DISK_FULL] 本地素材盘空间不足，ENOSPC: write', 'downloading')
+        self.assertEqual(local['code'], 'MATERIAL_DISK_FULL')
+        self.assertIn('本地素材盘', local['title'])
+        self.assertIn('更换素材目录', local['action'])
+        cloud = describe_failure('[BAIDU_NETDISK_CLOUD_FULL] 百度网盘云端空间不足，quotaExceeded', 'downloading')
+        self.assertEqual(cloud['code'], 'NETDISK_CLOUD_FULL')
+        self.assertIn('百度网盘云端', cloud['title'])
+        self.assertNotIn('Google', cloud['reason'] + cloud['action'])
+        self.assertEqual(describe_failure('ENOSPC: write')['code'], 'DISK_FULL')
+
     def test_daily_upload_quota_has_specific_guidance_but_other_429_errors_do_not(self):
         from pipeline_failure import describe_failure
         message = "HttpError 429: Quota exceeded for quota metric 'Video Uploads' and limit 'Video Uploads per day' of service 'youtube.googleapis.com'; rateLimitExceeded"
@@ -67,7 +79,8 @@ class PipelineProgressTests(unittest.TestCase):
                  ('没有进入分享文件列表，timeout', 'NETDISK_PAGE_UNCONFIRMED'),
                  ('分享链接不可用：分享文件已过期', 'NETDISK_SHARE_UNAVAILABLE'),
                  ('百度网盘账号登录已过期，请在百度网盘客户端重新登录后再下载', 'NETDISK_LOGIN_REQUIRED'),
-                 ('百度网盘 CDP 连接 timeout', 'NETDISK_CONNECTION_ERROR')]
+                 ('百度网盘 CDP 连接 timeout', 'NETDISK_CONNECTION_ERROR'),
+                 ('[download-task-failed] 百度网盘客户端下载失败（状态5）', 'NETDISK_DOWNLOAD_FAILED')]
         for message, code in cases:
             with self.subTest(message=message):
                 self.assertEqual(describe_failure(message, stage='downloading')['code'], code)

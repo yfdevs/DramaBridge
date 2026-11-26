@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, cp, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareMacBaiduCdpLauncher } from "./mac-cdp-launcher.js";
 import { extractFile, uncache } from "@electron/asar";
@@ -110,40 +110,62 @@ async function prepare(sourceExecutable: string, cacheRoot: string) {
     sourceExecutable, sourceApp, sourceEntry,
     preloadPath: path.join(dir, "resources", "app", "preload.cjs"),
   });
-  const isReusable = async () => {
+  const isReusable = async (candidate: string) => {
     try {
-      const sources = sourcesFor(directory);
-      return await readFile(path.join(directory, ".ready"), "utf8") === fingerprint
-        && await sha256(path.join(directory, executableName)) === sourceHash
-        && await readFile(path.join(directory, "resources", "app", "main.cjs"), "utf8") === sources.main
-        && await readFile(path.join(directory, "resources", "app", "preload.cjs"), "utf8") === sources.preload
+      const sources = sourcesFor(candidate);
+      return await readFile(path.join(candidate, ".ready"), "utf8") === fingerprint
+        && await sha256(path.join(candidate, executableName)) === sourceHash
+        && await readFile(path.join(candidate, "resources", "app", "main.cjs"), "utf8") === sources.main
+        && await readFile(path.join(candidate, "resources", "app", "preload.cjs"), "utf8") === sources.preload
         && (await Promise.all(identities.map(async identity =>
-          (await stat(path.join(directory, identity.name))).size === identity.size))).every(Boolean);
+          (await stat(path.join(candidate, identity.name))).size === identity.size))).every(Boolean);
     } catch { return false; }
   };
-  if (await isReusable()) return path.join(directory, executableName);
+  if (await isReusable(directory)) return path.join(directory, executableName);
+  await mkdir(cacheRoot, { recursive: true });
+  // A previous recovery may have created a verified copy beside a damaged one.
+  for (const entry of await readdir(cacheRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(`${fingerprint}-`)) continue;
+    const candidate = path.join(cacheRoot, entry.name);
+    if (await isReusable(candidate)) return path.join(candidate, executableName);
+  }
   // Never overwrite a launcher that another client process might be running.
-  if (await stat(directory).then(() => true, () => false)) directory += `-${randomUUID()}`;
-  await mkdir(path.join(directory, "resources", "app"), { recursive: true });
-  for (const entry of runtimeFiles) await copyFile(path.join(sourceDir, entry.name), path.join(directory, entry.name));
-  if (await stat(path.join(sourceDir, "locales")).then(() => true, () => false)) {
-    await cp(path.join(sourceDir, "locales"), path.join(directory, "locales"), { recursive: true });
+  try {
+    await mkdir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    directory += `-${randomUUID()}`;
+    await mkdir(directory);
   }
-  const sources = sourcesFor(directory);
-  await writeFile(path.join(directory, "resources", "app", "main.cjs"), sources.main);
-  await writeFile(path.join(directory, "resources", "app", "preload.cjs"), sources.preload);
-  await writeFile(path.join(directory, "resources", "app", "package.json"), JSON.stringify({
-    name: metadata.name || "baidunetdisk", version: metadata.version || "0.0.0",
-    productName: metadata.productName, main: "main.cjs",
-  }));
-  if (await sha256(path.join(directory, executableName)) !== sourceHash
-    || await sha256(sourceExecutable) !== sourceHash
-    || JSON.stringify(await Promise.all(runtimeFiles.map(entry => fingerprintFile(path.join(sourceDir, entry.name))))) !== JSON.stringify(identities)) {
-    throw new Error("BAIDU_CDP_LAUNCHER_SOURCE_CHANGED: 百度客户端正在更新，请更新完成后重新启动");
+  try {
+    await mkdir(path.join(directory, "resources", "app"), { recursive: true });
+    for (const entry of runtimeFiles) await copyFile(path.join(sourceDir, entry.name), path.join(directory, entry.name));
+    if (await stat(path.join(sourceDir, "locales")).then(() => true, () => false)) {
+      await cp(path.join(sourceDir, "locales"), path.join(directory, "locales"), { recursive: true });
+    }
+    const sources = sourcesFor(directory);
+    await writeFile(path.join(directory, "resources", "app", "main.cjs"), sources.main);
+    await writeFile(path.join(directory, "resources", "app", "preload.cjs"), sources.preload);
+    await writeFile(path.join(directory, "resources", "app", "package.json"), JSON.stringify({
+      name: metadata.name || "baidunetdisk", version: metadata.version || "0.0.0",
+      productName: metadata.productName, main: "main.cjs",
+    }));
+    if (await sha256(path.join(directory, executableName)) !== sourceHash
+      || await sha256(sourceExecutable) !== sourceHash
+      || JSON.stringify(await Promise.all(runtimeFiles.map(entry => fingerprintFile(path.join(sourceDir, entry.name))))) !== JSON.stringify(identities)) {
+      throw new Error("BAIDU_CDP_LAUNCHER_SOURCE_CHANGED: 百度客户端正在更新，请更新完成后重新启动");
+    }
+    await writeFile(path.join(directory, ".ready.tmp"), fingerprint);
+    await rename(path.join(directory, ".ready.tmp"), path.join(directory, ".ready"));
+    return path.join(directory, executableName);
+  } catch (error) {
+    // Only roll back the directory exclusively created by this preparation.
+    const relative = path.relative(path.resolve(cacheRoot), path.resolve(directory));
+    if (relative && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+    throw error;
   }
-  await writeFile(path.join(directory, ".ready.tmp"), fingerprint);
-  await rename(path.join(directory, ".ready.tmp"), path.join(directory, ".ready"));
-  return path.join(directory, executableName);
 }
 
 export function prepareBaiduCdpLauncher(sourceExecutable: string, cacheRoot: string, cdpPort = 9337): Promise<string> {

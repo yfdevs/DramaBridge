@@ -7,12 +7,13 @@ import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
 import { assertLosslessMetadata, compressVideoForPlayback, compressVideoLosslessly, decodedHashes, inspectCompressionVideo, runCompressionBatch, validateCompressionTarget } from "../src/lossless-compression.js";
 
 const run = promisify(execFile);
 const rootRequire = createRequire(new URL("../../../package.json", import.meta.url));
 const tools = {
-  ffmpeg: path.resolve(".cache/ffmpeg-static", process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"),
+  ffmpeg: path.join(fileURLToPath(new URL("../../../.cache/ffmpeg-static/", import.meta.url)), process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"),
   ffprobe: (rootRequire("ffprobe-static") as { path: string }).path,
 };
 const available = existsSync(tools.ffmpeg) && existsSync(tools.ffprobe);

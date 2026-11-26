@@ -81,6 +81,7 @@ const errorCodeDescriptions: Readonly<Record<string, string>> = {
   DRAMA_AI_IMAGE_DATA_URL_INVALID: "AI 图片数据格式无效",
   DRAMA_AI_IMAGE_DOWNLOAD_FAILED: "AI 生成图片下载失败",
   DRAMA_AI_IMAGE_GENERATION_FAILED: "AI 图片生成服务调用失败",
+  DRAMA_AI_IMAGE_BATCH_FAILED: "AI 批量图片生成服务调用失败",
   DRAMA_AI_IMAGE_MODEL_REQUIRED: "请先配置 AI 图片生成模型",
   DRAMA_AI_IMAGE_REQUIRED: "AI 图片分析缺少待处理图片",
   DRAMA_AI_IMAGE_RESPONSE_MISSING: "AI 图片生成服务未返回图片",
@@ -222,7 +223,12 @@ function errorCauseMessages(error: unknown): string[] {
 }
 
 function errorValueMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) {
+    const status = "status" in error ? error.status : undefined;
+    return typeof status === "number" && !/\bHTTP\s*\d{3}\b/i.test(error.message)
+      ? `HTTP ${status}; ${error.message.replace(new RegExp(`^${status}\\s+`), "")}`
+      : error.message;
+  }
   if (typeof error === "string") return error;
   if (typeof error === "object" && error && "message" in error) {
     return primitiveErrorValue((error as { message?: unknown }).message);
@@ -285,7 +291,7 @@ function translateErrorMessage(message: string): string {
     if (actionableMessage) return actionableMessage;
     const description = describeErrorCode(code);
     if (description) {
-      return detail ? `${description}：${translateTechnicalDetail(detail)}` : description;
+      return detail ? `${description}：${translateTechnicalDetail(detail, code.startsWith("DRAMA_AI_"))}` : description;
     }
     const platform = platformForErrorCode(code);
     if (detail) {
@@ -296,7 +302,7 @@ function translateErrorMessage(message: string): string {
     return platform ? `${platform}任务执行失败` : "任务执行失败";
   }
 
-  const translated = translateTechnicalDetail(message);
+  const translated = translateTechnicalDetail(message, true);
   return translated.startsWith("技术信息：") ? `任务执行失败，${translated}` : translated;
 }
 
@@ -427,7 +433,7 @@ function platformForErrorCode(code: string): string | undefined {
   return platformCodePrefixes.find(([prefix]) => code.startsWith(prefix))?.[1];
 }
 
-function translateTechnicalDetail(detail: string): string {
+function translateTechnicalDetail(detail: string, preserveHttpDetail = false): string {
   const normalized = detail.trim();
   if (!normalized) return "";
   if (/不是可用百度网盘 CDP|百度网盘 CDP 核心页面不可用/.test(normalized)) {
@@ -448,7 +454,12 @@ function translateTechnicalDetail(detail: string): string {
   const httpStatus =
     normalized.match(/\bHTTP\s*(\d{3})\b/i)?.[1] ??
     normalized.match(/\b(?:status|statusCode)[=: ]+(\d{3})\b/i)?.[1];
-  if (httpStatus) return httpFailureMessage(Number(httpStatus));
+  if (httpStatus) {
+    const summary = httpFailureMessage(Number(httpStatus));
+    const response = normalized.replace(/^.*?\bHTTP\s*\d{3}\b\s*[;:：,-]?\s*/i, "");
+    const reason = preserveHttpDetail && response !== normalized ? providerErrorDetail(response) : "";
+    return reason ? `${summary}；服务返回：${reason}` : summary;
+  }
   if (/incorrect api key|invalid api key|unauthorized|authentication failed/i.test(normalized)) {
     return "服务鉴权失败，请检查 API Key 是否正确且有效";
   }
@@ -479,6 +490,28 @@ function translateTechnicalDetail(detail: string): string {
     return `技术信息：${normalized}`;
   }
   return normalized;
+}
+
+function providerErrorDetail(response: string): string {
+  if (!response) return "";
+  try {
+    const payload = JSON.parse(response);
+    const error = payload?.error ?? payload;
+    if (typeof error === "string") return error;
+    if (error && typeof error === "object") {
+      const fields = [error.message, error.code, error.param]
+        .filter((value): value is string => typeof value === "string" && Boolean(value.trim()));
+      if (fields.length > 0) {
+        const reason = unique(fields).join("；");
+        return error.code === "InvalidEndpoint.ClosedEndpoint"
+          ? `图片模型端点已关闭或暂时不可用，请在 AI 服务商控制台检查模型服务状态；${reason}`
+          : reason;
+      }
+    }
+  } catch {
+    // Keep plain-text responses and truncated JSON available for diagnosis.
+  }
+  return response;
 }
 
 function httpFailureMessage(status: number): string {

@@ -126,7 +126,11 @@ function updateDescription(status: AppUpdateStatus | null) {
 }
 
 function updateIconClass(status: AppUpdateStatus | null, actionPending: UpdateAction | null) {
-  if (actionPending || status?.state === "checking" || status?.state === "downloading") {
+  if (actionPending === "download" || status?.state === "downloading") {
+    return "text-emerald-500";
+  }
+
+  if (actionPending || status?.state === "checking") {
     return "text-sky-500";
   }
 
@@ -433,7 +437,7 @@ export function AppUpdateControl({
       {progress ? (
         <div className="flex items-center gap-4 py-2">
           <AnimatedCircularProgressBar value={progress.percent}
-            gaugePrimaryColor="var(--color-sky-500)" gaugeSecondaryColor="var(--muted)"
+            gaugePrimaryColor="var(--color-emerald-500)" gaugeSecondaryColor="var(--muted)"
             className={page ? "size-24" : "size-20 text-base"} />
           <div className="grid min-w-0 gap-1.5">
             <span className="text-sm font-medium">{status?.state === "downloaded" ? "下载完成" : "正在下载更新"}</span>

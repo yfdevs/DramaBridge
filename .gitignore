@@ -1,5 +1,20 @@
-# Logs
-logs
+# Dependencies and tooling caches (pnpm must use the global store)
+node_modules/
+.cache/
+.vite/
+.eslintcache
+.stylelintcache
+*.tsbuildinfo
+
+# Build and packaging output (build/ contains tracked application icons)
+dist/
+dist-ssr/
+dist-electron/
+release/
+/output/
+
+# Logs and diagnostic dumps
+logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
@@ -7,26 +22,57 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-dist-electron
-release
-.history
-.cache
+*.stackdump
+
+# Local configuration and credentials; keep configuration templates shareable
 .env
-.auth
-.playwright-mcp
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.*.sample
+!.env.template
+!.env.*.template
 *.local
-*.tsbuildinfo
+.auth/
+.playwright-mcp/
+
+# Test and browser automation output
+coverage/
+.nyc_output/
+playwright-report/
+playwright/.cache/
+playwright/.auth/
+test-results/
+blob-report/
+
+# Python environments and caches
+.venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Temporary files
+/tmp/
+/temp/
+*.tmp
+*.temp
 
 # Editor directories and files
+.history/
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
+._*
+Thumbs.db
+Desktop.ini
 *.suo
 *.ntvs*
 *.njsproj

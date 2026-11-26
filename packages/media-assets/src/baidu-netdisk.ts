@@ -832,7 +832,8 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
       unavailable = 0;
     } catch (error) {
       detail = `无法读取百度网盘封面下载状态：${error instanceof Error ? error.message : String(error)}`;
-      if (++unavailable >= 3) throw new Error(`[poster-download-status] ${detail}。文件：${pendingName}；下载目录：${download.root}。请检查百度网盘客户端后重试`);
+      unavailable += 1;
+      if (unavailable >= 3) throw new Error(`[poster-download-status] ${detail}。文件：${pendingName}；下载目录：${download.root}。请检查百度网盘客户端后重试`, { cause: error });
     }
     if (status) {
       missing = status.found ? 0 : missing + 1;
@@ -1049,6 +1050,9 @@ async function waitForCompleteLocalEpisodeVideos(options: {
       }).catch(() => undefined);
 
       if (taskStatus) {
+        if (!taskStatus.completed && (taskStatus.status === "5" || /失败|错误|failed|error/i.test(taskStatus.status ?? ""))) {
+          throw new Error(`[download-task-failed] 百度网盘客户端下载失败：${options.resourceName}（状态 ${taskStatus.status}）。请检查素材盘剩余空间及客户端错误提示后重试`);
+        }
         localPaths = currentDownloadLocalPaths(
           [options.sourceLocalPath, taskStatus.localPath],
           options.targetRoot,

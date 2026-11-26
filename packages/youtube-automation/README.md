@@ -66,7 +66,7 @@ DramaBridge 的独立 YouTube 平台。复用 `drama-vox` 的 Python 下载、�
 
 Web 监听 IPv4 局域网，无需登录，保留同源检查及接口白名单。访问地址是 HTTP 局域网地址，不包含公网域名或 HTTPS 部署。
 
-前端由根目录 `youtube-web.html` 与桌面页面一起构建到 `dist/`，安装包自动包含这些资源。源码开发时需先运行应用构建生成 Web 静态文件，再打开 Web。
+前端入口位于 `src/pages/youtube-drama/youtube-web.html`，与桌面页面一起构建到 `dist/`，安装包自动包含这些资源。源码开发时需先运行应用构建生成 Web 静态文件，再打开 Web。Vite 开发服务器中的入口地址为 `/src/pages/youtube-drama/youtube-web.html`，应用提供的 Web 地址仍为 `/`（也兼容 `/youtube-web.html`）。
 
 ## 一键准备环境
 

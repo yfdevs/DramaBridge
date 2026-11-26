@@ -226,6 +226,14 @@ test("the serialized list classifier requires share metadata and a finished extr
   assert.equal(ready(state({ url: "https://pan.baidu.com/disk/main#/index", hasShareMetadata: false })), false);
 });
 
+test("single ZIP shares are ready without the all-files navigation", () => {
+  const ready = runInNewContext(`(${isBaiduShareListReady.toString()})`, { URL }) as typeof isBaiduShareListReady;
+  assert.equal(ready(state({ text: "一百碗馄饨暖人心.zip 打开压缩包 保存到网盘", hasFileList: true })), true);
+  assert.equal(ready(state({ text: "正在加载", hasFileList: false })), false);
+  assert.equal(ready(state({ text: "正在加载", hasFileList: true, needsCode: true })), false);
+  assert.equal(ready(state({ text: "文件.zip", hasFileList: true, url: "https://example.com/s/1example" })), false);
+});
+
 test("the real readiness script recognizes an auto-extracting page whose form is hidden", () => {
   const url = new URL("https://pan.baidu.com/share/init?surl=example&pwd=2n63");
   const result = runInNewContext(baiduShareReadyStateExpression(), {

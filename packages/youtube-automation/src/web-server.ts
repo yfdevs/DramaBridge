@@ -11,6 +11,8 @@ type WebOptions = {
   status: () => Json;
   request: (route: string, body?: Json) => Promise<Json>;
 };
+// Vite preserves the HTML entry's source path inside dist/.
+const webEntryFile = "src/pages/youtube-drama/youtube-web.html";
 const json = (response: ServerResponse, code: number, value: unknown) => {
   response.writeHead(code, {
     "Content-Type": "application/json; charset=utf-8",
@@ -55,7 +57,7 @@ export class YoutubeWebServer {
   private async launch(options: WebOptions) {
     if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535)
       throw new Error("Web 端口应为 1–65535");
-    await stat(path.join(options.directory, "youtube-web.html"));
+    await stat(path.join(options.directory, webEntryFile));
     const ips = [
       ...new Set([
         "127.0.0.1",
@@ -143,7 +145,7 @@ export class YoutubeWebServer {
           return;
         }
         let file: string;
-        if (route === "/" || route === "/youtube-web.html") file = "youtube-web.html";
+        if (route === "/" || route === "/youtube-web.html") file = webEntryFile;
         else if (/^\/assets\/[a-zA-Z0-9_.-]+$/.test(route)) file = route.slice(1);
         else {
           json(response, 404, { error: "页面不存在" });

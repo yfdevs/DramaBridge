@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import express, { type ErrorRequestHandler } from "express";
 
 export type LocalApiSettings = { enabled: boolean; port: number };
-export type LocalApiRequest = { method: string; url: URL; body: unknown; signal: AbortSignal };
+export type LocalApiRequest = { method: string; url: URL; body: unknown; signal: AbortSignal; requesterPlatform?: "youtube-drama" };
 export type LocalApiResponse = { status?: number; data: unknown };
 export type LocalApiHandler = (request: LocalApiRequest) => Promise<LocalApiResponse>;
 
@@ -143,7 +143,7 @@ export class LocalApiServer {
       });
     } catch (error) {
       this.lastError = `本机接口启动失败：${(error as NodeJS.ErrnoException).code === "EADDRINUSE" ? `端口 ${settings.port} 已被占用` : String(error)}`;
-      throw new Error(this.lastError);
+      throw new Error(this.lastError, { cause: error });
     }
     await this.closeServer();
     this.port = settings.port;

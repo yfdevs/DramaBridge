@@ -416,6 +416,11 @@ export function compareRemoteVideoDirectoryCandidates(
   left: RemoteVideoDirectoryCandidateScore,
   right: RemoteVideoDirectoryCandidateScore,
 ) {
+  // A full-length compilation can be labelled "有字幕" but contains no
+  // numbered episodes. It must not displace an actual episode directory.
+  if ((left.recognizedVideoCount > 0) !== (right.recognizedVideoCount > 0)) {
+    return Number(right.recognizedVideoCount > 0) - Number(left.recognizedVideoCount > 0);
+  }
   if (left.materialDirectory !== right.materialDirectory) {
     return Number(left.materialDirectory) - Number(right.materialDirectory);
   }
@@ -557,7 +562,8 @@ export function isBaiduShareListReady(state: {
   try {
     const url = new URL(state.url);
     return url.hostname === "pan.baidu.com"
-      && (url.hash.includes("list") || state.text.includes("全部文件"));
+      && (url.hash.includes("list") || state.text.includes("全部文件")
+        || (url.pathname.startsWith("/s/") && state.hasFileList === true));
   } catch { return false; }
 }
 
@@ -1321,6 +1327,10 @@ export async function saveShareToOwnNetdisk(
       "分享页没有解析到可转存文件元数据，无法保存到我的网盘。share/list=" +
         shareListAttempts.slice(-5).join(" | ")
     );
+  }
+  if (transferableFiles.every((item) => Number(item?.isdir ?? item?.is_dir ?? 0) !== 1
+      && /[.](?:zip|rar|7z)$/i.test(fileNameOf(item)))) {
+    throw new Error("BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION: 分享内容是压缩包，当前自动化需要解压后的素材目录。请先解压到网盘目录并使用该目录的分享链接后重试");
   }
   const sourceNames = transferableFiles.map(fileNameOf).filter(Boolean);
   const sourceName =

@@ -1,16 +1,14 @@
-import { createHash } from "node:crypto";
-import path from "node:path";
 import type Database from "better-sqlite3";
 import { openAutomationDatabase } from "../../storage/database";
 import { BaiduNetdiskExternalTasksRepository } from "../../storage/baidu-netdisk/external-tasks-repository";
 import { resolveGlobalPlatformDirectories } from "../../global-app-config";
+import { baiduDownloadMaterialRoot } from "./material-location";
 import { ExternalDownloads } from "./external-downloads";
 import {
   createExternalDownloadRoutes,
   postExternalDownloadCallback,
 } from "./external-download-routes";
 import {
-  BAIDU_NETDISK_EXTERNAL_DIRECTORY,
   ensureBaiduNetdiskShareDownloaded,
   getBaiduNetdiskApiStatus,
   startBaiduNetdiskApiCdp,
@@ -27,7 +25,7 @@ export function createBaiduNetdiskHttpApi() {
     database = openAutomationDatabase().database;
     downloads = new ExternalDownloads(
       new BaiduNetdiskExternalTasksRepository(database),
-      async (request, signal) => {
+      async (request, signal, requesterPlatform) => {
         signal.throwIfAborted();
         const root = resolveGlobalPlatformDirectories("external-api", {
           runDataDir: "",
@@ -42,12 +40,8 @@ export function createBaiduNetdiskHttpApi() {
           downloadEpisodeVideos: request.downloadEpisodeVideos,
           downloadAssetMaterials: request.downloadAssetMaterials,
           requiredPosterImages: request.requiredPosterImages,
-          requesterPlatform: "external-api",
-          localEpisodeVideoRoot: path.join(
-            root,
-            BAIDU_NETDISK_EXTERNAL_DIRECTORY,
-            createHash("sha256").update(request.shareText).digest("hex").slice(0, 16),
-          ),
+          requesterPlatform: requesterPlatform ?? "external-api",
+          localEpisodeVideoRoot: baiduDownloadMaterialRoot(root, request.shareText, requesterPlatform),
           timeoutMs: request.timeoutSeconds * 1_000,
           signal,
         });
@@ -68,9 +62,9 @@ export function createBaiduNetdiskHttpApi() {
     manager,
     status: getBaiduNetdiskApiStatus,
     start: startBaiduNetdiskApiCdp,
-    control: (task, action) => controlExternalBaiduNetdiskDownload(task.request, action),
+    control: (task, action) => controlExternalBaiduNetdiskDownload(task.request, action, task.requesterPlatform ?? "external-api"),
     progress: (task) => {
-      const record = getExternalBaiduNetdiskDownloadRecord(task.request);
+      const record = getExternalBaiduNetdiskDownloadRecord(task.request, task.requesterPlatform ?? "external-api");
       return record
         ? {
             percent: record.progressPercent,

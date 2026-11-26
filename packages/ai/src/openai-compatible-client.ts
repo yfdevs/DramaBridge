@@ -146,6 +146,11 @@ export class OpenAiCompatibleClient implements DramaAiClient {
       throw new Error("DRAMA_AI_IMAGE_COUNT_INVALID");
     const prompt = requiredValue(options.prompt, "DRAMA_AI_PROMPT_REQUIRED");
     const model = options.model?.trim() || this.model;
+    // Flash generates one image per request and rejects sequential-generation parameters.
+    const isSeedreamFlash = /^doubao-seedream-5-0-flash(?:-|$)/i.test(model);
+    if (isSeedreamFlash && count > 1) {
+      throw new Error("DRAMA_AI_IMAGE_BATCH_FAILED: Seedream Flash 每次请求仅支持生成一张图片，请逐张生成");
+    }
     const referenceImages = await Promise.all(
       (options.referenceImages ?? []).map((image) => resolveImageDataUrl(image)),
     );
@@ -165,9 +170,11 @@ export class OpenAiCompatibleClient implements DramaAiClient {
             ? { image: referenceImages }
             : {}),
         size: options.size ?? "2K",
-        sequential_image_generation: count > 1 ? "auto" : "disabled",
-        ...(count > 1 ? { sequential_image_generation_options: { max_images: count } } : {}),
-        stream: false,
+        ...(!isSeedreamFlash ? {
+          sequential_image_generation: count > 1 ? "auto" : "disabled",
+          ...(count > 1 ? { sequential_image_generation_options: { max_images: count } } : {}),
+          stream: false,
+        } : {}),
         response_format: "url",
         watermark: options.watermark ?? false,
       }),
@@ -206,7 +213,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
           prompt,
           response_format: "b64_json",
           size: fallbackSize,
-          stream: false,
+          ...(!isSeedreamFlash ? { stream: false as const } : {}),
         }).withResponse();
         return {
           images: await resolveGeneratedImages(result.data ?? []),
@@ -220,7 +227,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
         prompt,
         response_format: "b64_json",
         size: fallbackSize,
-        stream: false,
+        ...(!isSeedreamFlash ? { stream: false as const } : {}),
       }).withResponse();
       return {
         images: await resolveGeneratedImages(result.data ?? []),

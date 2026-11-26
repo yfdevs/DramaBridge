@@ -18,6 +18,12 @@ def describe_failure(message, stage=None, exit_code=None):
     text = str(message)
     lower = text.lower()
     rules = [
+        ('NETDISK_CLOUD_FULL', ('baidu_netdisk_cloud_full', '百度网盘云端空间不足', '百度网盘空间不足', '百度网盘已满'),
+         '百度网盘云端空间不足', '百度网盘没有足够的云端空间保存或转存素材。', '清理百度网盘空间或扩容后重试；清理本地磁盘无法解决云端空间不足。'),
+        ('MATERIAL_DISK_FULL', ('baidu_netdisk_disk_full', '本地素材盘空间不足'),
+         '本地素材盘空间不足', '素材目录所在的本地磁盘没有足够空间继续下载。', '释放本地素材盘空间或在全局配置中更换素材目录后重试。'),
+        ('NETDISK_DOWNLOAD_FAILED', ('[download-task-failed]', '[poster-download-stopped]'),
+         '百度网盘下载失败', '百度网盘客户端报告下载失败或已停止，具体状态保留在错误详情中。', '在百度网盘客户端核对失败任务的错误原因，处理后重试。'),
         ('UPLOAD_DAILY_QUOTA_EXCEEDED', ('video uploads per day',),
          'YouTube 今日上传额度已用完',
          '当前 Google API 项目的每日视频上传额度已耗尽。使用同一项目的多个频道共用这份额度。',
@@ -38,8 +44,8 @@ def describe_failure(message, stage=None, exit_code=None):
          'YouTube 上传额度不足', 'Google 拒绝了本次上传，当前项目或频道已达到限额。', '检查 YouTube API 配额及频道上传限制，额度恢复后再重试。'),
         ('PERMISSION_DENIED', ('insufficientpermissions', 'insufficient authentication scopes', '缺少 youtube 上传权限', 'accessnotconfigured'),
          'YouTube 上传权限不足', '当前授权没有上传权限，或项目未启用 YouTube API。', '检查项目是否启用 YouTube Data API，并重新授权上传权限。'),
-        ('DISK_FULL', ('no space left', 'disk full', '磁盘空间不足', 'not enough space'),
-         '磁盘空间不足', '无法继续保存处理文件。', '释放运行数据目录所在磁盘的空间后重试。'),
+        ('DISK_FULL', ('no space left', 'disk full', '磁盘空间不足', 'not enough space', 'enospc'),
+         '本地磁盘空间不足', '无法继续保存下载素材或处理文件。', '释放素材目录或运行数据目录所在本地磁盘的空间后重试。'),
         ('OUT_OF_MEMORY', ('out of memory', 'memoryerror', 'bad_alloc', '内存不足'),
          '可用内存不足', '视频处理无法分配足够的内存。', '关闭占用内存较多的程序，减少同时运行的任务后重试。'),
         ('NETWORK_ERROR', ('connectionerror', 'connection reset', 'proxyerror', 'timed out', 'timeout', 'sslerror', '网络连接错误', '无法连接 google', '令牌服务暂时不可用', '授权校验服务暂时不可用'),

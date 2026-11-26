@@ -155,7 +155,7 @@ function options() {
         url: new URL("http://127.0.0.1/api" + request.path),
         body: request.body,
         signal: AbortSignal.timeout(40_000),
-      });
+      }, "youtube-drama");
       return result.data as Json;
     },
     browser: async (request: {
