@@ -15,6 +15,21 @@ import type {
   TencentHuolongTheme,
 } from "../shared/types.js";
 import type { TencentHuolongCoverFiles } from "../shared/covers.js";
+import type { TencentHuolongCreativeMetadata } from "../shared/subtitle.js";
+
+export async function fillTencentHuolongPeriod(page: Page, metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume">) {
+  const field = page.locator('[data-field-name="plot_year_drama"]');
+  if (!await field.isVisible()) return;
+  if (!metadata.era || !metadata.isCostume) throw new Error("TENCENT_HUOLONG_DRAMA_PERIOD_AND_COSTUME_REQUIRED");
+  const values = { 古代: "92630", 近代: "92631", 现代: "92632", 当代: "92633" };
+  const select = field.locator('div[data-value]').first();
+  if (await select.getAttribute("data-value") !== values[metadata.era]) {
+    await field.locator('div[class*="_input_"]').first().click();
+    await page.locator(`[data-value="${values[metadata.era]}"]`).filter({ visible: true }).last().click();
+    await page.waitForFunction(({ value }) => document.querySelector('[data-field-name="plot_year_drama"] div[data-value]')?.getAttribute("data-value") === value, { value: values[metadata.era] });
+  }
+  await checkRadioByFieldName(page, "micro_series_guzhuang", metadata.isCostume === "是" ? 0 : 1);
+}
 
 async function clickFieldOption(page: Page, fieldName: string, text: string) {
   const option = page.locator(`[data-field-name="${fieldName}"]`).getByText(text, { exact: true }).filter({ visible: true });
@@ -41,6 +56,9 @@ async function checkCustomControl(page: Page, input: Locator, description: strin
   ];
   for (const target of targets) {
     if (await target.count() === 0 || !await target.isVisible().catch(() => false)) continue;
+    // The wizard's fixed action bar can cover a control that Playwright still
+    // considers in view. Center it before clicking the custom label.
+    await target.evaluate(element => element.scrollIntoView({ block: "center" }));
     await target.click({ timeout: 5_000 }).catch(() => undefined);
     if (await waitForChecked(page, input)) return;
   }
@@ -583,7 +601,7 @@ export async function fillTencentHuolongAiCreationDeclaration(
   options: TencentHuolongRuntimeOptions,
 ) {
   const confirmation = page.locator(
-    '[data-field-name="cp_statement"] input[type="checkbox"]',
+    '[data-field-name="cp_statement"] input[type="checkbox"],[data-field-name="cp_statement"] input[type="radio"]',
   ).first();
   await checkCustomControl(page, confirmation, "cp_statement=全AI创作内容");
 
@@ -622,7 +640,10 @@ export async function fillTencentHuolongFirstPage(
   keywords: readonly TencentHuolongKeyword[],
   covers: TencentHuolongCoverFiles,
   options: TencentHuolongRuntimeOptions,
+  metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume"> = task.playlet,
 ) {
+  const wizard = await page.getByText("专辑资料", { exact: true }).filter({ visible: true }).count() > 0
+    && await page.getByText("发布配置", { exact: true }).filter({ visible: true }).count() > 0;
   await fillField(page, "user_title", task.playlet.title);
   await fillField(page, "second_title", subtitle);
   await fillField(page, "user_description", task.playlet.summary);
@@ -678,12 +699,10 @@ export async function fillTencentHuolongFirstPage(
   await fillTencentHuolongAiCreationDeclaration(page, options);
 
   await checkNamedRadio(page, "is_ai_real_person_short_drama", task.playlet.isAiRealPersonShortDrama === "是" ? 0 : 1);
-  await clickFieldOption(page, "micro_series_mode", "非独家首播");
-  await clickFieldOption(page, "distribution_platform", "火龙漫剧+腾讯视频");
-  await clickFieldOption(page, "kairos_pay_mode", "免费");
-  await clickFieldOption(page, "pay_model", "免费");
+  if (wizard) await checkNamedRadio(page, "is_content_continuous", 0);
   await chooseTheme(page, task.playlet.themeType, options);
   if (task.playlet.isAiRealPersonShortDrama === "是") {
+    await fillTencentHuolongPeriod(page, metadata);
     if (keywords.length < 2) throw new Error("TENCENT_HUOLONG_DRAMA_KEYWORDS_REQUIRED");
     await selectTencentHuolongKeywords(
       page,
@@ -692,10 +711,20 @@ export async function fillTencentHuolongFirstPage(
     );
   }
 
-  await checkNamedRadio(page, "is_end_update", 0);
   await page.locator('[data-field-name="total_episode"] input[type="number"]').fill(String(task.playlet.episodeCount));
-  await page.locator('[data-field-name="micro_series_duration"] input[type="number"]').fill("1");
   await checkNamedRadio(page, "is_adapted_from_ip", 1);
+
+  if (wizard) await advanceTencentHuolongWizard(page, "micro_series_mode", options);
+  await clickFieldOption(page, "micro_series_mode", "非独家首播");
+  await clickFieldOption(page, "distribution_platform", "火龙漫剧+腾讯视频");
+  await clickFieldOption(page, "kairos_pay_mode", "免费");
+  await clickFieldOption(page, "pay_model", "免费");
+  await checkRadioByFieldName(page, "auth_duration", 0);
+  await checkRadioByFieldName(page, "aboard_area_limit", 2);
+  const broadcastRight = page.locator('[data-field-name="granted_rights"] input[type="checkbox"][name="广播权"]');
+  await checkCustomControl(page, broadcastRight, "granted_rights=广播权");
+
+  if (wizard) await advanceTencentHuolongWizard(page, "budget_str", options);
   await page.locator('[data-field-name="budget_str"] input[type="number"]').fill("1");
   await checkNamedRadio(page, "is_cp_key_record", 1);
   await checkRadioByFieldName(page, "has_own_copyright", 1);
@@ -723,11 +752,27 @@ export async function fillTencentHuolongFirstPage(
     options,
   );
 
-  await checkRadioByFieldName(page, "auth_duration", 0);
-  await checkRadioByFieldName(page, "aboard_area_limit", 2);
-  const broadcastRight = page.locator('[data-field-name="granted_rights"] input[type="checkbox"][name="广播权"]');
-  await checkCustomControl(page, broadcastRight, "granted_rights=广播权");
-  log(options, "[tencent-huolong-drama] 首屏全部必填项已填写");
+  if (wizard) await advanceTencentHuolongWizard(page, "is_end_update", options);
+  await checkNamedRadio(page, "is_end_update", 0);
+  await page.locator('[data-field-name="micro_series_duration"] input[type="number"]').fill("1");
+  log(options, "[tencent-huolong-drama] 专辑资料、合作信息、资质文件和发布配置已填写");
+}
+
+export async function advanceTencentHuolongWizard(
+  page: Page,
+  expectedField: string,
+  options: TencentHuolongRuntimeOptions,
+  timeout = 20_000,
+) {
+  await page.getByRole("button", { name: "下一步", exact: true }).filter({ visible: true }).click({ timeout });
+  try {
+    await page.locator(`[data-field-name="${expectedField}"]`).filter({ visible: true }).first()
+      .waitFor({ state: "visible", timeout });
+  } catch (cause) {
+    const message = await visibleFormErrorMessage(page);
+    throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}${message ? `; ${message}` : ""}`, { cause });
+  }
+  log(options, `[tencent-huolong-drama] 已进入下一步：${expectedField}`);
 }
 
 async function confirmAuthorizationContractIfPresent(
@@ -829,7 +874,9 @@ export async function ensureTencentHuolongVideoUploadStep(
 }
 
 export async function submitAndOpenVideoStep(page: Page, options: TencentHuolongRuntimeOptions) {
-  const button = page.getByRole("button", { name: /^提交并添加(?:视频|合同)$/u }).filter({ visible: true });
+  const wizardSubmit = page.locator('button[dt-mpid="form_submit_click"]').filter({ visible: true });
+  const button = await wizardSubmit.count() > 0 ? wizardSubmit
+    : page.getByRole("button", { name: /^提交并添加(?:视频|合同)$/u }).filter({ visible: true });
   await button.click({ timeout: 20_000 });
   await confirmAuthorizationContractIfPresent(page, options);
   await page.waitForTimeout(500);
@@ -839,7 +886,7 @@ export async function submitAndOpenVideoStep(page: Page, options: TencentHuolong
   log(options, "[tencent-huolong-drama] 已进入添加视频页面");
 }
 
-export async function submitTencentHuolongVideos(page: Page, options: TencentHuolongRuntimeOptions) {
+export async function submitTencentHuolongVideos(page: Page, options: TencentHuolongRuntimeOptions, successTimeoutMs = 60_000, expectedEpisodeCount?: number) {
   const postSubmitSettleMs = 10_000;
   const preciseSubmit = page.locator('button[dt-mpid="video_submit_click"]').filter({ visible: true });
   const submit = await preciseSubmit.count() > 0
@@ -867,8 +914,14 @@ export async function submitTencentHuolongVideos(page: Page, options: TencentHuo
     .catch(() => undefined);
 
   await Promise.race([
-    page.waitForURL((url) => !url.pathname.startsWith("/kairos/publish/cid/vid"), { timeout: 60_000 }),
-    page.getByText("提交成功", { exact: false }).filter({ visible: true }).waitFor({ state: "visible", timeout: 60_000 }),
+    page.waitForURL((url) => /^\/kairos\/list\/?$/.test(url.pathname), { timeout: successTimeoutMs }),
+    page.getByText("提交成功", { exact: false }).filter({ visible: true }).waitFor({ state: "visible", timeout: successTimeoutMs }),
+    page.waitForFunction((expected) => {
+      if (!/^\/kairos\/list\/[^/]+\/?$/.test(location.pathname)) return false;
+      const counts = document.body.innerText.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/);
+      return Boolean(counts && Number(counts[1]) > 0 && counts[1] === counts[2]
+        && (expected === undefined || Number(counts[2]) === expected));
+    }, expectedEpisodeCount, { timeout: successTimeoutMs }),
   ]).catch(async () => {
     const validation = await page.locator('[class*="error"],[role="alert"]').filter({ visible: true }).allInnerTexts();
     const message = validation.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean).join("；");

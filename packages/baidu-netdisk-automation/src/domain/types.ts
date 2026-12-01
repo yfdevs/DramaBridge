@@ -83,6 +83,8 @@ export type BaiduNetdiskShareDownloadOptions = {
 export type BaiduNetdiskRemoteOwnershipFile = {
   /** Selected cover must be downloaded individually into 海报封面. */
   posterFileOnly?: boolean;
+  rootPath?: string;
+  rootFsId?: string | number;
   index?: number;
   name: string;
   path: string;
@@ -153,7 +155,8 @@ export type BaiduNetdiskRemoteOwnershipListing = {
 };
 
 export type BaiduNetdiskRemotePosterListing = {
-  selection?: "unique-root-portrait";
+  resourceNames?: string[];
+  selection?: "unique-root-portrait" | "image-content";
   files: BaiduNetdiskRemoteOwnershipFile[];
   roots: Array<{ path: string; fsId?: number | string }>;
 };
@@ -170,7 +173,7 @@ export type BaiduNetdiskRemoteMetadataListing = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
-  posterDownload?: { root: string; files: Array<{ name: string; size?: number }>; selection?: "unique-root-portrait" };
+  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   share: BaiduNetdiskShareInfo;
   downloadRoot?: string;
   localPath?: string;

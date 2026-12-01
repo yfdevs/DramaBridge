@@ -4,6 +4,8 @@ import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
 import { createAsyncCache } from "../../core/async-cache";
 import {
+  attachLocalMaterialRelease,
+  releaseLocalMaterial,
   ensureAiPoster,
   selectBaiduEpisodePathsWithAi,
   VideoTranscodeQueue,
@@ -35,6 +37,7 @@ import { createElectronPlatformLogger } from "../../platform-logger";
 import { runRuntimeAssetCleanup } from "../../runtime-asset-cleanup";
 import { MaterialDiskCleanup, baiduDownloadFailureReason } from "../../core/material-disk-cleanup";
 import { readStorageDiskStatus } from "../../core/storage-disk";
+import { captureMaterialFileIdentities, matchMaterialFileIdentities, preserveOriginalMaterialTimes, type MaterialFileIdentity } from "../../core/material-file-identities";
 import { BaiduAutoCleanup, type AutoCleanupJournal } from "./auto-cleanup";
 import { BAIDU_NETDISK_EXTERNAL_DIRECTORY } from "./material-location";
 import { resetLocalResourceForRedownload } from "./redownload";
@@ -249,8 +252,13 @@ type ActiveDownloadOperation = {
 const activeDownloadOperations = new Map<string, ActiveDownloadOperation>();
 const appVideoTranscodeQueues = new Map<number, VideoTranscodeQueue>();
 const pendingDownloadPaths = new Set<string>();
-// Reference counts protect shared source materials until downstream tasks succeed.
+// Reference counts protect materials only while their consuming tasks are active.
 const sessionMaterialPaths = new Map<string, number>();
+type MaterialIdentityJournal = { directories: Record<string, MaterialFileIdentity[]> };
+let materialIdentityStore: Store<MaterialIdentityJournal> | undefined;
+function getMaterialIdentityStore(): Store<MaterialIdentityJournal> {
+  return materialIdentityStore ??= createValidatedStore<MaterialIdentityJournal>({ name: "material-file-identities", defaults: { directories: {} } });
+}
 const diskCleanupIntervalMs = 5 * 60 * 1000;
 let diskCleanupTimer: NodeJS.Timeout | null = null;
 let diskCleanupOperation: Promise<void> | null = null;
@@ -269,6 +277,12 @@ function releaseSessionMaterial(localPath: string) {
 }
 const materialDiskCleanup = new MaterialDiskCleanup({
   roots: () => [getGlobalMaterialDirectory()],
+  beforeDelete: async directory => {
+    const files = await captureMaterialFileIdentities(directory);
+    const journal = getMaterialIdentityStore();
+    const previous = journal.get("directories");
+    journal.set("directories", { ...previous, [normalizedPathKey(directory)]: preserveOriginalMaterialTimes(files, previous[normalizedPathKey(directory)] ?? []) });
+  },
   protectedPaths: () => [...pendingDownloadPaths, ...sessionMaterialPaths.keys(),
     ...[...activeDownloadOperations.values()].map(operation => operation.localPath),
     ...[...activeDownloadOperations.keys()].flatMap(id => {
@@ -283,7 +297,7 @@ const materialDiskCleanup = new MaterialDiskCleanup({
     });
     if (result.pressured.length) baiduNetdiskLogger("storage").warn("素材盘占用仍超过80%", {
       directories: result.pressured, deletedCount: result.deleted.length,
-      reason: result.scannedDirectories <= 15 ? "素材文件夹不超过15个，按保留策略不删除" : result.deleted.length === 0 ? "旧目录正在使用或删除失败，具体原因见本次检查记录" : "旧目录已清理，其余占用来自保留资源或其他文件",
+      reason: result.deleted.length === 0 ? "素材正在使用或删除失败，具体原因见本次检查记录" : "闲置素材已清理，其余占用来自正在使用的素材或其他文件",
     });
   },
 });
@@ -317,7 +331,7 @@ async function ensureDownloadDiskSpace(directories: string[], minimumBytes = 102
       await runDiskCleanup();
       const after = await readStorageDiskStatus(directory);
       if (after && after.availableBytes < minimumBytes) {
-        const message = `[BAIDU_NETDISK_DISK_FULL] 百度网盘无法继续下载：素材盘空间不足（${directory}，剩余 ${(after.availableBytes / 1024 ** 3).toFixed(2)} GB）。已按保留最新15个素材文件夹及正在使用资源的规则尝试清理，请释放本地磁盘空间或更换素材目录后重试。`;
+        const message = `[BAIDU_NETDISK_DISK_FULL] 百度网盘无法继续下载：素材盘空间不足（${directory}，剩余 ${(after.availableBytes / 1024 ** 3).toFixed(2)} GB）。已按仅保护正在使用素材的规则尝试清理，请释放本地磁盘空间或更换素材目录后重试。`;
         throw new Error(message);
       }
     }
@@ -500,6 +514,7 @@ export function kuaishouRecreationMaterialRoot() {
 
 export async function uploadKuaishouRecreationVersion(options: {
   createShare?: boolean;
+  createFileShares?: boolean;
   localDirectory: string; remoteDirectory: string; signal?: AbortSignal;
   preferredRemoteDirectory?: string;
   onRemoteDirectorySelected?: (directory: string) => void;
@@ -1138,12 +1153,20 @@ export async function ensureBaiduNetdiskShareDownloaded(
 
   const materialKey = normalizedPathKey(localPath);
   sessionMaterialPaths.set(materialKey, (sessionMaterialPaths.get(materialKey) ?? 0) + 1);
+  const protectResult = (record: BaiduNetdiskDownloadRecord) => {
+    const resource = attachLocalMaterialRelease(record, () => releaseSessionMaterial(localPath));
+    if (!normalizedRequest.requesterPlatform || normalizedRequest.requesterPlatform === "external-api") {
+      releaseLocalMaterial(resource); // Standalone downloads have no active downstream upload.
+    }
+    return resource;
+  };
   if (activeOperation) {
     if (normalizedRequest.onStableEpisodeFiles) {
       activeOperation.stableEpisodeFilesListeners.add(normalizedRequest.onStableEpisodeFiles);
       requestLogger.info("Material processor attached to ongoing download task");
     }
-    return activeOperation.promise.catch(error => { releaseSessionMaterial(localPath); throw error; });
+    return activeOperation.promise.then(protectResult)
+      .catch(error => { releaseSessionMaterial(localPath); throw error; });
   }
 
   const localPathKey = normalizedPathKey(localPath);
@@ -1190,7 +1213,7 @@ export async function ensureBaiduNetdiskShareDownloaded(
   });
   activeDownloadOperations.set(id, { promise, stableEpisodeFilesListeners, localPath });
 
-  return promise;
+  return promise.then(protectResult);
 }
 
 function ensureDownloadRecordId(request: BaiduNetdiskEnsureDownloadedRequest) {
@@ -1279,8 +1302,13 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     ...record,
     state: "downloading",
     skippedExisting: false,
+    progressPercent: 0,
+    transferredBytes: 0,
+    totalBytes: undefined,
+    speedText: undefined,
+    nativeStatus: undefined,
     error: undefined,
-    startedAt: record.startedAt ?? new Date().toISOString(),
+    startedAt: new Date().toISOString(),
     completedAt: undefined,
   });
   let downloadArtifactsCleaned = false;
@@ -1501,6 +1529,12 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
 
     record = await cleanupRecordedRemoteTransfer(record, port, "本地下载及校验完成");
     const completedLocalPath = result.localPath || localPath;
+    let materialFileModifiedTimes: Record<string, number> = {};
+    const identities = getMaterialIdentityStore().get("directories")[normalizedPathKey(completedLocalPath)];
+    if (identities?.length) {
+      materialFileModifiedTimes = await matchMaterialFileIdentities(completedLocalPath, identities);
+      baiduNetdiskLogger("storage").info("重下素材内容校验通过，可沿用旧上传断点", { path: completedLocalPath, matchedFiles: Object.keys(materialFileModifiedTimes).length });
+    }
     const completedAt = new Date();
     await utimes(completedLocalPath, completedAt, completedAt).catch((error) => {
       baiduNetdiskLogger("storage").warn("Unable to refresh playlet directory retention time", {
@@ -1509,7 +1543,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       });
     });
 
-    return upsertDownloadRecord({
+    return Object.assign(upsertDownloadRecord({
       ...record,
       resourceName: request.resourceName,
       episodeCount: result.episodeCount,
@@ -1519,7 +1553,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       skippedExisting: result.skippedExisting,
       error: undefined,
       completedAt: completedAt.toISOString(),
-    });
+    }), { materialFileModifiedTimes });
   } catch (error) {
     // Persist this cause on the download record and propagate it to the
     // platform task's failure feedback; no modal interrupts other tasks.
@@ -1568,7 +1602,7 @@ export async function cleanupBaiduNetdiskPlayletAfterTaskSuccess(
   resource: unknown,
 ): Promise<void> {
   if (resource && typeof resource === "object" && "localPath" in resource && typeof resource.localPath === "string") {
-    releaseSessionMaterial(resource.localPath);
+    releaseLocalMaterial(resource);
     void runDiskCleanup().catch(error => baiduNetdiskLogger("storage").warn("任务完成后的素材盘检查失败", { error }));
   }
   if (!isBaiduNetdiskPlayletCleanupEnabled()) return;

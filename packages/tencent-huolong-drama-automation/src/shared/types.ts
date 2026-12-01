@@ -16,6 +16,8 @@ export const tencentHuolongTaskPayloadSchema = z.object({
   episodeCount: z.coerce.number().int().min(3).max(800),
   baiduPanResourceLink: z.string().trim().optional(),
   protagonistName: z.string().trim().max(9).optional(),
+  era: z.enum(["古代", "近代", "现代", "当代"]).optional(),
+  isCostume: z.enum(tencentHuolongYesNoValues).optional(),
   isAiRealPersonShortDrama: z.enum(tencentHuolongYesNoValues).default("否"),
   themeType: z.enum(tencentHuolongThemeValues),
   keywords: z.array(z.enum(tencentHuolongKeywordValues)).default([]),
@@ -94,6 +96,9 @@ export type TencentHuolongRuntimeOptions = {
     localEpisodeVideoRoot: string;
     episodeCount: number;
     requiredPosterImages?: number;
+    downloadAssetMaterials?: boolean;
+    forceAssetDownload?: boolean;
+    requireAllDiscoveredAssets?: boolean;
     posterFallback?: { title?: string; summary: string };
   }) => Promise<unknown>;
   cleanupBaiduNetdiskResourceAfterTaskSuccess?: (resource: unknown) => Promise<void>;

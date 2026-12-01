@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { mkdtemp, mkdir, readdir, rm } from "node:fs/promises";
 import sharp from "sharp";
 import type { DramaAiClient } from "@dramabridge/ai";
-import { createRecreationBundleTransfer } from "../../electron/platforms/kuaishou-drama/recreation-bundle-workflow";
+import { createRecreationBundleTransfer, createRecreationCoverRecovery } from "../../electron/platforms/kuaishou-drama/recreation-bundle-workflow";
 
 test("AI cover generation overlaps cloud video transfer, shares once after both finish and reuses AI on retry", { timeout: 5000 }, async () => {
   const root = await mkdtemp(path.join(tmpdir(), "cloud-recreation-"));
@@ -42,11 +42,14 @@ test("AI cover generation overlaps cloud video transfer, shares once after both 
       },
       uploadKuaishouRecreationVersion: async options => {
         assert.equal(options.createShare, false, "do not publish an intermediate covers-only link");
+        assert.equal(options.createFileShares, true, "each cover needs its own address");
         assert.deepEqual(await readdir(options.localDirectory), ["封面"]);
         const names = await readdir(path.join(options.localDirectory, "封面"));
         assert.deepEqual(names.sort(), ["原剧.png", "新剧.png"]);
         calls.push("cover-upload");
-        return { remotePath: options.remoteDirectory, shareUrl: "", extractionCode: "", verifiedEntries: names.map(server_filename => ({ server_filename,
+        return { remotePath: options.remoteDirectory, shareUrl: "", extractionCode: "",
+          fileShares: names.map(name => ({ path: options.remoteDirectory + "/封面/" + name, shareUrl: `https://pan.baidu.com/s/${encodeURIComponent(name)}?pwd=abcd` })),
+          verifiedEntries: names.map(server_filename => ({ server_filename,
           path: options.remoteDirectory + "/封面/" + server_filename, fs_id: server_filename, md5: "verified", size: 100, isdir: 0 })) };
       },
       transferKuaishouRecreationVideos: async options => {
@@ -68,7 +71,10 @@ test("AI cover generation overlaps cloud video transfer, shares once after both 
     });
     const input = { title: "原剧", versionTitle: "原剧", versions: ["新剧"], episodeCount: 100,
       shareText: "https://pan.baidu.com/s/1source", onProgress: () => {} };
-    assert.equal((await transfer(input)).shareUrl, "https://pan.baidu.com/s/1bundle");
+    const result = await transfer(input);
+    assert.equal(result.shareUrl, "https://pan.baidu.com/s/1bundle");
+    assert.deepEqual(result.versionCovers?.map(cover => cover.name), ["原剧", "新剧"]);
+    assert.notEqual(result.versionCovers?.[0].coverUrl, result.versionCovers?.[1].coverUrl);
     await transfer(input);
     assert.equal(generated, 1, "retry reuses generated AI cover");
     assert.deepEqual(calls, ["cover-download", "cloud-prepare", "cover-upload", "cloud-transfer", "cover-download", "cloud-prepare", "cover-upload", "cloud-transfer"]);
@@ -82,4 +88,18 @@ test("AI cover generation overlaps cloud video transfer, shares once after both 
     assert.match(String(await failed), /AI unavailable/);
     assert.equal(calls.filter(call => call === "cloud-transfer").length, 2, "failed preparation never generates a final share");
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("old callbacks recover exact prepared cover files without AI or video transfer", async () => {
+  const recovery = createRecreationCoverRecovery({ kuaishouRecreationMaterialRoot: () => "/materials",
+    uploadKuaishouRecreationVersion: async options => {
+      assert.match(options.localDirectory, /封面上传$/);
+      assert.equal(options.createShare, false);
+      assert.equal(options.createFileShares, true);
+      return { remotePath: options.remoteDirectory, shareUrl: "", extractionCode: "", verifiedEntries: [],
+        fileShares: ["别名.png", "原名.jpg"].map((name, index) => ({ path: `${options.remoteDirectory}/封面/${name}`, shareUrl: `https://pan.baidu.com/s/cover${index}` })) };
+    } });
+  assert.deepEqual(await recovery({ originalTitle: "原名", versions: ["别名"], episodeCount: 80, shareText: "https://pan.baidu.com/s/source" }), [
+    { name: "原名", coverUrl: "https://pan.baidu.com/s/cover1" }, { name: "别名", coverUrl: "https://pan.baidu.com/s/cover0" },
+  ]);
 });

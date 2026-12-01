@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
+import { runToolProcess } from "@dramabridge/drama-script-ai";
+import { reviewPinduoduoDramaVideo, renderPinduoduoReviewPrompt, validateReviewUrl } from "../src/video-review/index.js";
+import { downloadReviewVideo } from "../src/video-review/download.js";
+
+test("video downloads validate redirects and reject oversized content before writing", async () => {
+  assert.throws(()=>validateReviewUrl("file:///secret"),/HTTP/);
+  assert.throws(()=>validateReviewUrl("https://user:pass@example.test/a"),/账号/);
+  await assert.rejects(downloadReviewVideo("https://example.test/video","unused",AbortSignal.timeout(3000),async()=>new Response("x",{headers:{"content-length":String(513*1024*1024)}})),/512MB/);
+  await assert.rejects(downloadReviewVideo("https://example.test/video","unused",AbortSignal.timeout(3000),async()=>new Response(null,{status:302,headers:{location:"file:///private"}})),/HTTP/);
+});
+
+test("templates accept caller content and explicit missing-audio coverage",()=>{
+  const prompt=renderPinduoduoReviewPrompt("请分析 {{video_url}}",{url:"https://example.test/video",metadata:"取样4帧",transcript:"",observations:"蓝色画面"});
+  assert.match(prompt,/https:\/\/example.test\/video/);assert.match(prompt,/音频未完成检查/);assert.match(prompt,/蓝色画面/);
+});
+
+test("real FFmpeg video preparation integrates vision, caller templates, tools and saved evidence", async () => {
+  const root = await mkdtemp(path.join(tmpdir(),"drama-review-test-"));
+  const video = path.join(root,"fixture.mp4");
+  const generated=await runToolProcess(resolveFfmpegExecutablePath(),["-hide_banner","-loglevel","error","-f","lavfi","-i","color=c=blue:s=160x280:d=2","-c:v","libx264","-pix_fmt","yuv420p",video],{cwd:root});
+  assert.equal(generated.exitCode,0);
+  const bytes=await readFile(video);
+  const server=createServer((_request,response)=>{response.setHeader("content-type","video/mp4");response.end(bytes);});
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  let vision=0,final=0;const steps:string[]=[];
+  const fetch:typeof globalThis.fetch=async(_input,init)=>{
+    const body=JSON.parse(String(init?.body));
+    const isFinal=body.tools?.length>0;
+    if(isFinal){final++;assert.match(JSON.stringify(body.messages),/自定义分析重点/);assert.ok(body.tools.some((tool:{function:{name:string}})=>tool.function.name==="Bash"));assert.ok(body.tools.some((tool:{function:{name:string}})=>tool.function.name==="AudioTranscribe"));}
+    else{vision++;assert.ok(body.messages.at(-1).content.some((part:{type:string})=>part.type==="image_url"));}
+    return new Response(`data: ${JSON.stringify({id:"test",object:"chat.completion.chunk",model:"test",choices:[{index:0,delta:{role:"assistant",content:isFinal?"# 分析报告\n本次取样未发现明显风险。":"0–2秒：蓝色画面。"},finish_reason:"stop"}]})}\n\ndata: [DONE]\n\n`,{headers:{"content-type":"text/event-stream"}});
+  };
+  try{
+    const result=await reviewPinduoduoDramaVideo({url:`http://127.0.0.1:${address.port}/video.mp4`,promptTemplate:"自定义分析重点"},{outputRoot:path.join(root,"results"),ai:{model:"test",baseUrl:"https://example.test/v1",fetch},onStep:step=>steps.push(`${step.id}:${step.status}`)});
+    assert.equal(vision,1);assert.equal(final,1);assert.equal(result.sampleCount,4);assert.equal(result.audioReviewed,false);assert.ok(result.warnings.some(warning=>/音频未完成/.test(warning)));assert.match(result.evidence[0]!.thumbnail,/^data:image\/jpeg;base64,/);assert.match(await readFile(result.reportPath,"utf8"),/分析报告/);assert.ok(steps.includes("report:completed"));assert.deepEqual(await readFile(video),bytes);
+  }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
+});

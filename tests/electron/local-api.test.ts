@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { downloadResultAvailable } from "../../electron/platforms/baidu-netdisk/download-result-available";
 import { LocalApiServer } from "../../electron/local-api/http-server";
 import {
   ExternalDownloads,
@@ -37,6 +41,41 @@ class MemoryTasks implements ExternalDownloadTaskStore {
     this.tasks.set(task.taskId, structuredClone(task));
   }
 }
+
+test("cleaned completed downloads automatically requeue once and keep their original task identity", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "redownload-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, "source");
+  let attempts = 0;
+  const manager = new ExternalDownloads(new MemoryTasks(), async () => {
+    attempts++;
+    await mkdir(source, { recursive: true });
+    await writeFile(path.join(source, "1.mp4"), "episode 1");
+    await writeFile(path.join(source, "2.mp4"), "episode 2");
+    return { localPath: source, episodeCount: 2 };
+  }, undefined, 1000, downloadResultAvailable);
+  t.after(() => manager.close());
+  const first = manager.submit(request).task;
+  await until(() => manager.get(first.taskId).status === "completed");
+  assert.equal(manager.getAvailable(first.taskId).attempt, 1);
+  assert.equal(manager.submit(request).task.attempt, 1);
+  assert.equal(attempts, 1);
+  await rm(source, { recursive: true });
+  const restarted = manager.getAvailable(first.taskId);
+  assert.equal(restarted.taskId, first.taskId);
+  assert.equal(restarted.attempt, 2);
+  assert.notEqual(restarted.status, "completed");
+  manager.getAvailable(first.taskId);
+  manager.submit(request);
+  await until(() => manager.get(first.taskId).status === "completed");
+  assert.equal(attempts, 2);
+  assert.equal(downloadResultAvailable(manager.get(first.taskId)), true);
+  // An empty/incomplete directory also invalidates an old completed result.
+  await rm(path.join(source, "2.mp4"));
+  assert.equal(downloadResultAvailable(manager.get(first.taskId)), false);
+  assert.equal(manager.retry(first.taskId).attempt, 3);
+  await until(() => manager.get(first.taskId).status === "completed");
+});
 async function listen(server: Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return (server.address() as { port: number }).port;

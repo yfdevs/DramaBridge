@@ -60,7 +60,6 @@ export type WechatVideoServiceStatus = {
 }
 
 export type WechatVideoConfig = {
-  recreationSheetName: string;
   recreationPollSeconds: string;
   dataSyncDownloadDirectory: string;
   dataSyncDryRun: string;
@@ -110,7 +109,6 @@ type WechatVideoStore = {
 }
 
 const defaultWechatVideoConfig: WechatVideoConfig = {
-  recreationSheetName: "微信二创",
   recreationPollSeconds: "30",
   dataSyncDownloadDirectory: "",
   dataSyncDryRun: "false",
@@ -319,7 +317,6 @@ function normalizeConfig(
   }
 
   return {
-    recreationSheetName: config.recreationSheetName?.trim() || "微信二创",
     recreationPollSeconds: normalizeFeishuPollSeconds(config.recreationPollSeconds),
     dataSyncDownloadDirectory: config.dataSyncDownloadDirectory ?? getWechatDataSyncLegacyDirectory(),
     dataSyncDryRun: config.dataSyncDryRun ?? "false",

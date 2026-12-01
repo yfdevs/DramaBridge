@@ -1,6 +1,6 @@
 # 转存、拼多多后端接口文档
 
-本文为接口设计，尚未实现。沿用现有上剧接口的 `page → claim → 回报结果` 形式。接口分两组：视频号/快手/TikTok 的百度转存任务，以及拼多多传剧任务。
+接口已按 [Swagger](http://180.184.76.232:19090/webjars/swagger-ui/index.html) 核对（2026-11-26），沿用现有上剧接口的 `page → claim → 回报结果` 形式。接口分两组：视频号/快手/TikTok 的百度转存任务，以及拼多多传剧任务。
 
 ## 1. 通用约定
 
@@ -9,7 +9,9 @@
 - 响应统一为 `code / msg / data`，code 为 0 表示成功，非 0 表示失败。
 - 分页统一传 page、pageSize，响应为 `data.total`、`data.data`。
 - 领取返回 workerId、attemptCount；进度和结果回报携带这两个字段，防止旧任务覆盖新一轮结果。
-- 本文新增字段需由后端和客户端同步对接；路径与结构参考已有接口，不表示现有接口已支持全部字段。
+- 桌面端在全局配置填写任务后端地址和现有账号密码，使用 `/user/login` 登录及返回的 tokenName/tokenValue 认证。
+- 转存与拼多多任务均由后端保存；客户端仅保留领取身份和待补报结果，不再读取或回写飞书任务表。
+- Swagger 的拼多多 `platformApplyId` 为字符串；当前平台自动化只支持安全整数范围的申报 ID，超出时停止执行。
 
 成功响应：
 
@@ -196,6 +198,9 @@ platform 必填；rpaStatus、originalTitle 可为空，分别表示不限制状
 - 成功/失败返回 `{ "code":0, "msg":"成功", "data":true }`。
 - 回报校验 workerId、attemptCount；同轮次相同结果重复提交直接返回成功，成功结果不能被迟到进度覆盖。
 - 处理完成但回报失败，只补报结果，不重新转存。
+- 快手二创成功回报还包含 `resultJson.versionResults`：原名版 `versionNo=0`，别名按任务顺序从 1 编号；每项必须包含 `name`、`coverUrl`、`shareUrl`，并附 `extractionCode`、`processedEpisodeCount`。`coverUrl` 是该名称对应的、已核验封面文件的独立百度分享链接（含提取码）；各版本 `shareUrl` 共用已核验的素材包分享链接。不能用素材包链接代替每版封面地址，也不能省略原名封面。
+- 旧快手成功检查点缺少版本列表或封面地址时，先核对后台当前领取身份，再复用本地“封面上传”文件补齐封面链接并持久化回报。不会重新生成 AI 封面或转存视频；本地封面丢失时保留检查点并报错。
+- 接口规则核对来源：[Swagger](http://180.184.76.232:19090/webjars/swagger-ui/index.html) 的 `TransferReport`、`TransferVersionResult` 和 `/dramaAiRpa/transfer/rpa/report`（2026-11-30）。新版 `versionSchemaVersion=2` 校验原名及全部别名，版本编号及名称必须与领取清单一致。
 
 ## 5. 拼多多账号与任务
 
@@ -229,6 +234,12 @@ platform 必填；rpaStatus、originalTitle 可为空，分别表示不限制状
 按账号 + 平台申报ID更新或创建任务，返回 createdCount、updatedCount 以及 errors。已导入 Excel 的任务按“账号 + 精确剧名 + 集数”匹配，唯一匹配后绑定申报ID；同名有多个候选则报错。
 
 同步不能覆盖上传状态和断点。申报ID和完整素材链接都齐全才进入 READY；缺少任一项保持 PENDING，不可领取。平台列表的预览链接不能替代 Excel 导入的完整素材链接。
+
+桌面端同步后，会从飞书 `QeuDEm` 工作表的“剧名 / 全集链接”两列精确匹配全集素材，并通过现有 `accountTask/importExcel` 批量补齐 PENDING / READY 任务。该接口支持先同步后补素材，链接保存在任务 `payloadJson.baiduPanResourceLink`。同步和回调 DTO 当前没有链接字段，不能仅给回调添加未知字段来替代素材入库。后续进度、成功及失败回调继续使用领取身份关联同一任务。
+
+全集来源按整表建立索引，多账号共用同一个读取请求；缓存在用户数据目录 `automation.sqlite` 的 `pinduoduo_source_snapshots` / `pinduoduo_source_links` 表中，默认有效期 7 天，重启后在有效期内复用。表格链接、工作表名称、剧名列、全集链接列和缓存天数均可在拼多多“飞书全集素材”中配置；缓存按来源和列设置隔离。App ID / Secret 继续使用全局飞书配置，应用设置继续保存在 electron-store。提供“刷新全集素材缓存”，无需等有效期结束。刷新事务整体成功才替换缓存；过期读取失败不使用过期链接，缓存中缺少剧名不逐剧刷新整表。
+
+“补齐已有任务全集链接”直接查询后台已启用账号的 PENDING / READY 任务，通过现有 importExcel 接口更新匹配的原任务，不要求先重新同步或删除重建。此操作须先停止拼多多服务。当前后台未提供通用素材编辑接口：可以补齐缺失链接，已有不同素材由后台冲突规则拒绝覆盖；RUNNING / SUCCESS / CONFIRM_REQUIRED 等状态不会被批量修改，FAILED 任务重新处理后在领取前核对素材。空链接、同名冲突和无效百度链接不导入，也不使用平台预览链接或其他表的链接替代。已保存相同链接不重复导入。READY 任务领取前再次核对来源，领取后的链接也必须与飞书匹配。
 
 ### 5.3 分页查询
 

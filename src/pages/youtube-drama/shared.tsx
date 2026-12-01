@@ -14,7 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
-import { DangerTriangleIcon as DangerTriangle, BrowserIcon as Chrome } from "@/components/ui/solar-icons";
+import { DangerTriangleIcon as DangerTriangle, GlobeIcon } from "@/components/ui/solar-icons";
 import type { YoutubeModel } from "./use-youtube-runtime";
 
 export function YoutubePageContent({
@@ -111,16 +111,16 @@ export function YoutubeServiceActions({
               <Button
                 variant="outline"
                 size="icon-sm"
-                aria-label="浏览器访问"
+                aria-label="在浏览器中打开"
                 disabled={locked}
                 onClick={() => void run(() => youtubeService.openWeb())}
               />
             }
           >
-            <Chrome aria-hidden="true" />
+            <GlobeIcon aria-hidden="true" />
           </TooltipTrigger>
           <TooltipContent side="bottom" align="end" sideOffset={8}>
-            浏览器访问
+            在浏览器中打开
           </TooltipContent>
         </Tooltip>
       ) : null}

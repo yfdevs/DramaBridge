@@ -35,6 +35,7 @@ export async function uploadBaiduNetdiskDirectory(options: {
   localDirectory: string;
   remoteDirectory: string;
   createShare?: boolean;
+  createFileShares?: boolean;
   preferredRemoteDirectory?: string;
   onRemoteDirectorySelected?: (directory: string) => void | Promise<void>;
   verifiedFiles?: RemoteVerifiedFile[];
@@ -42,7 +43,7 @@ export async function uploadBaiduNetdiskDirectory(options: {
   onFileVerified?: (file: RemoteVerifiedFile) => void;
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
-}): Promise<{ remotePath: string; shareUrl: string; extractionCode: string; verifiedEntries: RemoteUploadEntry[] }> {
+}): Promise<{ remotePath: string; shareUrl: string; extractionCode: string; verifiedEntries: RemoteUploadEntry[]; fileShares?: Array<{ path: string; shareUrl: string }> }> {
   assertRecreationVersionDirectory(options.remoteDirectory);
   if (options.reuseSource)
     validateBaiduVersionReuse(options.reuseSource.remoteDirectory, options.remoteDirectory);
@@ -638,8 +639,27 @@ export async function uploadBaiduNetdiskDirectory(options: {
     };
     options.onProgress?.("复核上传目录，确认全部文件");
     await verifyTree(options.localDirectory, remoteDirectory);
+    const fileShares: Array<{ path: string; shareUrl: string }> = [];
+    if (options.createFileShares) {
+      try {
+        for (const file of verifiedEntries) {
+          options.signal?.throwIfAborted();
+          if (!file.fs_id) throw new Error(`封面缺少文件 ID：${file.path}`);
+          const pwd = randomBytes(2).toString("hex");
+          const shared = await api("/share/set", { fid_list: JSON.stringify([file.fs_id]), schannel: "4", channel_list: "[]", period: "0", pwd });
+          if (typeof shared.link !== "string" || !/^https?:\/\/pan\.baidu\.com\/s\//.test(shared.link) || !shared.shareid)
+            throw new Error(`百度网盘未确认封面分享链接：${file.path}`);
+          const url = new URL(shared.link);
+          url.searchParams.set("pwd", pwd);
+          fileShares.push({ path: file.path, shareUrl: url.toString() });
+        }
+      } finally {
+        // Keep the task surface alive after the last successful share action.
+        if (fileShares.length) await delay(10_000);
+      }
+    }
     if (options.createShare === false)
-      return { remotePath: remoteDirectory, shareUrl: "", extractionCode: "", verifiedEntries };
+      return { remotePath: remoteDirectory, shareUrl: "", extractionCode: "", verifiedEntries, fileShares };
     if (!directoryId) throw new Error("上传目录缺少文件 ID");
     options.onProgress?.("创建版本分享链接");
     const extractionCode = randomBytes(2).toString("hex");
@@ -666,6 +686,6 @@ export async function uploadBaiduNetdiskDirectory(options: {
         `上传及分享已完成，旧目录清理未完成，已保留：${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    return { remotePath: remoteDirectory, shareUrl, extractionCode, verifiedEntries };
+    return { remotePath: remoteDirectory, shareUrl, extractionCode, verifiedEntries, fileShares };
   });
 }

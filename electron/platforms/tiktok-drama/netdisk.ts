@@ -1,24 +1,19 @@
-import { registerFeishuTaskHandlers } from "../../integrations/feishu/task-handlers";
+import { registerTransferTaskHandlers } from "../shared/transfer-handlers";
 import { transferTiktokDramaNetdiskVideos } from "../baidu-netdisk";
 
-let controller: ReturnType<typeof registerFeishuTaskHandlers> | undefined;
+let controller: ReturnType<typeof registerTransferTaskHandlers> | undefined;
 export async function stopTiktokNetdiskTransfer() {
   await controller?.close();
 }
 export function registerTiktokNetdiskHandlers(
-  readConfig: () => { netdiskSheetName: string; netdiskPollSeconds: string },
+  readConfig: () => { netdiskPollSeconds: string },
 ) {
-  controller = registerFeishuTaskHandlers({
+  controller = registerTransferTaskHandlers({
     platform: "tiktok-drama",
     channel: "tiktok-drama:netdisk",
-    label: "TikTok 转存",
-    resultColumn: "单层文件夹链接",
-    includeVersions: false,
-    episodeRatio: 1,
-    plainLink: true,
     readConfig: () => {
       const config = readConfig();
-      return { sheetName: config.netdiskSheetName, pollSeconds: config.netdiskPollSeconds };
+      return { pollSeconds: config.netdiskPollSeconds };
     },
     transfer: ({ title, shareText, episodeCount, onProgress }) =>
       transferTiktokDramaNetdiskVideos({ title, shareText, episodeCount, onProgress }),

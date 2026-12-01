@@ -1,0 +1,91 @@
+import type { Page, Response } from "playwright";
+
+const PUBLISH_PATH = "/mms/backbone/mcn/video/publish";
+
+/** Publishing is accepted only when the platform acknowledges every video. */
+export function verifyPinduoduoPublishResponse(payload: unknown, expectedCount: number): void {
+  const body = payload as { success?: boolean; errorMsg?: string; error_msg?: string; result?: { feedIds?: unknown[]; warnCode?: number; warnMsg?: string } } | null;
+  if (body?.success !== true) {
+    throw new Error(`PINDUODUO_PUBLISH_REJECTED: ${body?.errorMsg || body?.error_msg || "平台未确认发布成功"}`);
+  }
+  const result = body.result;
+  if (result?.warnCode) throw new Error(`PINDUODUO_PUBLISH_WARNING: ${result.warnMsg || `平台警告 ${result.warnCode}`}，请核对发布及短剧绑定结果`);
+  const ids = result?.feedIds;
+  if (!ids || ids.length !== expectedCount || new Set(ids.map(String)).size !== expectedCount ||
+      ids.some(id => !/^[1-9]\d*$/.test(String(id)))) {
+    throw new Error(`PINDUODUO_PUBLISH_RESULT_INCOMPLETE: 期望 ${expectedCount} 条视频，平台返回 ${ids?.length ?? 0} 个视频ID，请核对发布结果`);
+  }
+}
+
+export async function publishAllUploadedVideos(
+  page: Page,
+  onFinalSubmit?: () => void,
+  options: { timeoutMs?: number } = {},
+): Promise<void> {
+  const expectedCount = await page.locator("p", { hasText: /^\s*文件名：/ }).count();
+  const expectedUid = new URL(page.url()).searchParams.get("uid");
+  if (!expectedCount) throw new Error("PINDUODUO_PUBLISH_EMPTY: 没有待发布的视频卡片");
+  const publishButton = page.getByRole("button", { name: "一键发布", exact: true }).filter({ visible: true }).last();
+  await publishButton.waitFor({ state: "visible", timeout: 60_000 });
+
+  let acknowledged = false;
+  let responseError: Error | undefined;
+  let requestObserved = false;
+  const onResponse = (response: Response) => {
+    const url = new URL(response.url());
+    if (url.origin !== "https://mcn.pinduoduo.com" || url.pathname !== PUBLISH_PATH || response.request().method() !== "POST") return;
+    requestObserved = true;
+    void (async () => {
+      const request = response.request().postDataJSON() as { feeds?: unknown[]; uid?: string };
+      if (request.feeds?.length !== expectedCount || !expectedUid || String(request.uid) !== expectedUid) {
+        throw new Error("PINDUODUO_PUBLISH_REQUEST_MISMATCH: 发布请求的账号或视频数量与当前批次不一致");
+      }
+      if (!response.ok()) throw new Error(`PINDUODUO_PUBLISH_HTTP_ERROR: HTTP ${response.status()}，请核对发布结果`);
+      verifyPinduoduoPublishResponse(await response.json(), expectedCount);
+      acknowledged = true;
+    })().catch(error => { responseError = error instanceof Error ? error : new Error(String(error)); });
+  };
+  page.on("response", onResponse);
+  try {
+    await publishButton.click({ timeout: 60_000 });
+    onFinalSubmit?.();
+    const deadline = Date.now() + (options.timeoutMs ?? 120_000);
+    while (Date.now() < deadline) {
+      if (responseError) throw responseError;
+      if (acknowledged) return;
+      const incomplete = page.getByText(/你有未上传完成的作品.*立即发布将会丢失.*继续发布吗？/).filter({ visible: true }).last();
+      if (await incomplete.isVisible().catch(() => false)) {
+        await incomplete.locator("xpath=ancestor::*[.//button][1]").getByRole("button", { name: /^(取消|返回|继续等待|暂不发布)$/ }).first().click();
+        throw new Error("PINDUODUO_UPLOAD_INCOMPLETE_WARNING: 平台提示仍有视频未上传完成，已停止发布");
+      }
+      const validation = page.getByText(/^(请选择内容声明|当前无可发布的视频|请检查是否有图片未上传成功|正在上传中，请稍后操作)$/).filter({ visible: true });
+      if (await validation.count()) {
+        throw new Error(`PINDUODUO_PUBLISH_VALIDATION: ${(await validation.first().innerText()).trim()}`);
+      }
+      // The native agreement is displayed on a new upload page, including later batches.
+      const agreement = page.getByRole("button", { name: "同意并发布", exact: true }).filter({ visible: true });
+      if (await agreement.count() === 1) {
+        await agreement.click();
+        onFinalSubmit?.();
+      } else {
+        const confirm = page.locator('[role="dialog"], [data-testid="beast-core-modal"]').filter({ visible: true })
+          .getByRole("button", { name: /^(确定|确认|确认发布|发布)$/ }).filter({ visible: true });
+        if (await confirm.count() === 1) {
+          await confirm.click();
+          onFinalSubmit?.();
+        }
+        const reminder = page.getByText("发布提醒", { exact: true }).filter({ visible: true });
+        if (await reminder.isVisible().catch(() => false)) {
+          const understood = page.getByRole("button", { name: "我知道了", exact: true }).filter({ visible: true });
+          if (await understood.count() === 1) await understood.click();
+        }
+      }
+      await page.waitForTimeout(250);
+    }
+    throw new Error(requestObserved
+      ? "PINDUODUO_PUBLISH_UNCONFIRMED: 已收到发布响应，但未确认本批全部视频，请核对平台结果"
+      : "PINDUODUO_PUBLISH_UNCONFIRMED: 未收到发布接口响应，请检查页面提示及网络，禁止自动重复发布");
+  } finally {
+    page.off("response", onResponse);
+  }
+}

@@ -4,6 +4,7 @@ import { BaiduNetdiskExternalTasksRepository } from "../../storage/baidu-netdisk
 import { resolveGlobalPlatformDirectories } from "../../global-app-config";
 import { baiduDownloadMaterialRoot } from "./material-location";
 import { ExternalDownloads } from "./external-downloads";
+import { downloadResultAvailable } from "./download-result-available";
 import {
   createExternalDownloadRoutes,
   postExternalDownloadCallback,
@@ -54,6 +55,8 @@ export function createBaiduNetdiskHttpApi() {
         };
       },
       postExternalDownloadCallback,
+      1_000,
+      downloadResultAvailable,
     );
     return downloads;
   };
@@ -65,7 +68,7 @@ export function createBaiduNetdiskHttpApi() {
     control: (task, action) => controlExternalBaiduNetdiskDownload(task.request, action, task.requesterPlatform ?? "external-api"),
     progress: (task) => {
       const record = getExternalBaiduNetdiskDownloadRecord(task.request, task.requesterPlatform ?? "external-api");
-      return record
+      return record?.state === "downloading"
         ? {
             percent: record.progressPercent,
             transferredBytes: record.transferredBytes,

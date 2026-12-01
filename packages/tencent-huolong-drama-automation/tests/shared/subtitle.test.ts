@@ -45,6 +45,8 @@ test("uses backend keywords without calling AI when metadata is complete", async
     protagonistName: "沈悦",
     isAiRealPersonShortDrama: "是",
     keywords: ["都市", "情感"],
+    era: "当代",
+    isCostume: "否",
   }), {});
 
   assert.equal(result.subtitle, "沈悦逆袭人生");
@@ -56,12 +58,14 @@ test("gets protagonist and exactly two platform keywords in one AI call", async 
   const result = await resolveTencentHuolongCreativeMetadata(
     payload({ isAiRealPersonShortDrama: "是" }),
     { aiClient: aiClientReturning(
-      '{"protagonistName":"沈悦","keywords":["都市","情感"]}',
+      '{"protagonistName":"沈悦","keywords":["都市","情感"],"era":"当代","isCostume":false}',
       calls,
     ) },
   );
 
   assert.equal(calls.length, 1);
+  assert.equal(result.era, "当代");
+  assert.equal(result.isCostume, "否");
   assert.match(calls[0]?.prompt ?? "", /主旋律、脱贫攻坚/u);
   assert.equal(result.subtitle, "沈悦逆袭人生");
   assert.deepEqual(result.keywords, ["都市", "情感"]);
@@ -72,7 +76,7 @@ test("falls back to title, summary and theme when AI keyword output is unusable"
   const result = await resolveTencentHuolongCreativeMetadata(
     payload({ protagonistName: "沈悦", isAiRealPersonShortDrama: "是" }),
     { aiClient: aiClientReturning(
-      '{"protagonistName":"沈悦","keywords":["未知标签"]}',
+      '{"protagonistName":"沈悦","keywords":["未知标签"],"era":"当代","isCostume":false}',
       calls,
     ) },
   );
@@ -88,4 +92,18 @@ test("does not request or return keywords for a non-AI-real-person drama", async
   }), {});
 
   assert.deepEqual(result.keywords, []);
+});
+
+test("does not guess an unknown drama period", async () => {
+  await assert.rejects(resolveTencentHuolongCreativeMetadata(payload({ isAiRealPersonShortDrama: "是" }), {
+    aiClient: aiClientReturning('{"protagonistName":"沈悦","keywords":["都市","情感"],"era":null,"isCostume":false}', []),
+  }), /PERIOD_NOT_FOUND/);
+});
+
+test("preserves supplied period and costume when analyzing missing keywords", async () => {
+  const result = await resolveTencentHuolongCreativeMetadata(payload({ isAiRealPersonShortDrama: "是", era: "古代", isCostume: "是" }), {
+    aiClient: aiClientReturning('{"protagonistName":"沈悦","keywords":["都市","情感"],"era":"当代","isCostume":false}', []),
+  });
+  assert.equal(result.era, "古代");
+  assert.equal(result.isCostume, "是");
 });

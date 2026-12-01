@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
-import { ensureRenamedPortraitPosters, listLocalPosterImages } from "@dramabridge/media-assets";
+import { ensureRenamedPortraitPosters, listLocalPosterImages, releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { FeishuTaskTransfer } from "../../integrations/feishu/task-runner";
 import { validateRecreationInput } from "../../integrations/feishu/task-validation";
 
@@ -11,6 +11,32 @@ type Dependencies = Pick<typeof import("../baidu-netdisk"),
   & Pick<typeof import("../../global-app-config"),
   "createConfiguredAiClient" | "getConfiguredAiImageModel" | "getConfiguredAiCoverGenerationRetryAttempts">;
 
+function bundleLocation(root: string, title: string, shareText: string, episodeCount: number, versions: string[]) {
+  const key = createHash("sha256").update(JSON.stringify([title, shareText, episodeCount, versions])).digest("hex").slice(0, 16);
+  return { key, work: path.join(root, title, key) };
+}
+
+function versionCoverLinks(titles: string[], files: Array<{ path: string; shareUrl: string }> | undefined) {
+  return titles.map(name => {
+    const matches = (files ?? []).filter(file => path.posix.basename(file.path, path.posix.extname(file.path)) === name);
+    if (matches.length !== 1 || !matches[0].shareUrl) throw new Error(`缺少对应封面的分享链接：${name}`);
+    return { name, coverUrl: matches[0].shareUrl };
+  });
+}
+
+/** Recover previously prepared covers without regenerating AI or transferring videos. */
+export function createRecreationCoverRecovery(deps: Pick<Dependencies, "kuaishouRecreationMaterialRoot" | "uploadKuaishouRecreationVersion">) {
+  return async (task: { originalTitle: string; shareText: string; episodeCount: number; versions: string[] }) => {
+    validateRecreationInput(task);
+    const { key, work } = bundleLocation(deps.kuaishouRecreationMaterialRoot(), task.originalTitle, task.shareText, task.episodeCount, task.versions);
+    const covers = await deps.uploadKuaishouRecreationVersion({
+      localDirectory: path.join(work, "封面上传"), remoteDirectory: `/快手_二创集合/${task.originalTitle}/封面缓存-${key}-60%`,
+      createShare: false, createFileShares: true,
+    });
+    return versionCoverLinks([task.originalTitle, ...task.versions], covers.fileShares);
+  };
+}
+
 export function createRecreationBundleTransfer(deps: Dependencies): FeishuTaskTransfer {
   const { ensureBaiduNetdiskShareDownloaded, kuaishouRecreationMaterialRoot, uploadKuaishouRecreationVersion,
     transferKuaishouRecreationVideos, createConfiguredAiClient, getConfiguredAiImageModel,
@@ -19,8 +45,7 @@ export function createRecreationBundleTransfer(deps: Dependencies): FeishuTaskTr
     const versions = input.versions ?? [];
     validateRecreationInput({ originalTitle: input.title, episodeCount: input.episodeCount, shareText: input.shareText, versions });
     const count = Math.ceil(input.episodeCount * 0.6);
-    const key = createHash("sha256").update(JSON.stringify([input.title, input.shareText, input.episodeCount, versions])).digest("hex").slice(0, 16);
-    const work = path.join(kuaishouRecreationMaterialRoot(), input.title, key);
+    const { key, work } = bundleLocation(kuaishouRecreationMaterialRoot(), input.title, input.shareText, input.episodeCount, versions);
     const output = path.join(work, "封面上传");
     const progress = (stage: string, completed = 0) => input.onProgress({ stage, completed, total: count });
     progress("准备原版封面（视频将云端转存）");
@@ -36,6 +61,7 @@ export function createRecreationBundleTransfer(deps: Dependencies): FeishuTaskTr
       timeoutMs: 5 * 60_000, pollIntervalMs: 2_000,
     });
     const source = downloaded.localPath;
+    try {
     if (!source) throw new Error("下载未返回本地素材目录");
     const posters = await listLocalPosterImages({ root: source, resourceName: input.title, rootIsResourceDir: true });
     if (!posters[0]) throw new Error("缺少原版封面，无法生成新标题封面");
@@ -77,6 +103,7 @@ export function createRecreationBundleTransfer(deps: Dependencies): FeishuTaskTr
       const covers = await uploadKuaishouRecreationVersion({
         localDirectory: output, remoteDirectory: `/快手_二创集合/${input.title}/封面缓存-${key}-60%`,
         createShare: false,
+        createFileShares: true,
         onProgress: () => parallelProgress(),
       });
       coverStage = "已就绪";
@@ -95,6 +122,10 @@ export function createRecreationBundleTransfer(deps: Dependencies): FeishuTaskTr
       bundleCovers: { directory: path.posix.join(covers.remotePath, "封面"), files: covers.verifiedEntries },
       onProgress: input.onProgress,
     });
-    return { path: result.path, shareUrl: result.shareUrl };
+    return { path: result.path, shareUrl: result.shareUrl,
+      versionCovers: versionCoverLinks([input.title, ...versions], covers.fileShares) };
+    } finally {
+      releaseLocalMaterial(downloaded);
+    }
   };
 }

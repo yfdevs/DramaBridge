@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { WebSocketServer } from "ws";
 import { saveShareToOwnNetdisk } from "../../src/workflows/download-baidu-folder.js";
 
-async function transferFixture(failure: "404" | "500" | "network" | "timeout", accepted: boolean, extension = ".mp4") {
+async function transferFixture(failure: "404" | "500" | "network" | "timeout" | "1504", accepted: boolean | number, extension = ".mp4") {
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   await once(server, "listening");
   const port = (server.address() as { port: number }).port;
@@ -16,6 +16,7 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout", a
   const sourceFile = { fs_id: 11, path: sourcePath + "/" + title + "-第1集" + extension,
     server_filename: title + "-第1集" + extension, isdir: 0, size: 10, md5: "verified-content" };
   let transfers = 0;
+  const acceptedAttempt = typeof accepted === "number" ? accepted : accepted ? 1 : Infinity;
   let verificationReads = 0;
   let clock = Date.now();
   class Clock extends Date { static now() { return clock; } }
@@ -54,7 +55,7 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout", a
             if (url.pathname === "/api/list") {
               if (url.searchParams.get("dir") === "/") return json({ errno: 0, list: [destinationDirectory] });
               if (transfers > 0) verificationReads++;
-              return json({ errno: 0, list: accepted && transfers > 0
+              return json({ errno: 0, list: transfers >= acceptedAttempt
                 ? [{ ...sourceFile, fs_id: 21, path: "/" + title + "/" + sourceFile.server_filename }] : [] });
             }
             if (url.pathname === "/share/transfer") {
@@ -63,6 +64,8 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout", a
               assert.equal(new URLSearchParams(String(init.body)).get("path"), "/" + title);
               if (failure === "network") throw new Error("Failed to fetch");
               if (failure === "timeout") throw new Error("百度网盘接口请求超时（30 秒）");
+              if (failure === "1504") return json({ errno: 1504,
+                errmsg: "请求超时，请稍后再试", request_id: "4052030779740131000" });
               return { ok: false, status: Number(failure), redirected: false, url: url.href,
                 headers: { get: () => "text/html" } };
             }
@@ -83,10 +86,12 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout", a
       const result = await operation;
       assert.equal(result.remoteVideos.files.length, 1);
       assert.equal(result.remoteVideos.files[0].name, title + "-第1集" + extension);
-      assert.equal(transfers, 1, "a verified accepted write must never be replayed after a lost response");
+      assert.equal(transfers, acceptedAttempt, "a verified accepted write must never be replayed after a lost response");
     } else {
-      await assert.rejects(operation, /已尝试5次.*目标目录仍未发现素材/);
-      assert.equal(transfers, 5, "initial call plus four retries must total exactly five writes");
+      await assert.rejects(operation, failure === "1504"
+        ? /已自动重试5次.*目标目录仍未发现素材.*errno=1504.*request_id=4052030779740131000/
+        : /已自动重试5次.*目标目录仍未发现素材/);
+      assert.equal(transfers, 6, "initial call plus five retries must total exactly six writes");
     }
     assert.ok(verificationReads > 0, "uncertain writes must invalidate cached absence and reread destination");
   } finally {
@@ -96,9 +101,11 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout", a
   }
 }
 
-for (const failure of ["404", "500", "network", "timeout"] as const) {
-  test(`injected transfer bounds ${failure} failures to five writes`, () => transferFixture(failure, false));
+for (const failure of ["404", "500", "network", "timeout", "1504"] as const) {
+  test(`injected transfer bounds ${failure} failures to five retries`, () => transferFixture(failure, false));
   test(`injected transfer reconciles accepted ${failure} writes before retry`, () => transferFixture(failure, true));
 }
 
 test("real injected normalized transfer admits MOV without disguising it as MP4", () => transferFixture("404", true, ".mov"));
+
+test("errno 1504 can recover on the fifth retry", () => transferFixture("1504", 6));

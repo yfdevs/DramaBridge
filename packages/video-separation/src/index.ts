@@ -19,13 +19,11 @@ export async function scanEpisodes(directory: string) {
   return files;
 }
 
-export function segmentPlan(duration: number, seconds: number, frameRate?: number) {
+export function segmentPlan(duration: number, seconds: number, _frameRate?: number) {
   if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600)
     throw new Error("时长无效（每集须为 1–3600 秒）");
-  let count = Math.max(1, Math.ceil(duration / seconds - 1e-9));
-  // A sub-frame timestamp remainder (e.g. 3.003s at 29.97fps) cannot
-  // produce another frame. Keep it with the last real segment.
-  if (frameRate && count > 1 && duration - (count - 1) * seconds < 1 / frameRate - 1e-6) count--;
+  // Keep an incomplete final episode with the preceding episode.
+  const count = Math.max(1, Math.floor(duration / seconds + 1e-9));
   return Array.from({ length: count }, (_, index) => ({
     start: index * seconds, duration: index === count - 1 ? duration - index * seconds : seconds,
   }));
@@ -217,6 +215,15 @@ export async function separateVideos(directory: string, seconds: number, progres
       await task.save();
     }
     await task.checkSources();
+    // Remove obsolete generated episodes after all replacement outputs are verified.
+    for (const name of await readdir(task.output)) {
+      const match = /^第([1-9]\d*)集\.mp4$/.exec(name);
+      if (match && Number(match[1]) > plan.length) {
+        await rm(path.join(task.output, name), { force: true });
+        delete task.manifest.outputs![name];
+      }
+    }
+    await task.save();
     log("任务完成", { output: task.output, count: plan.length });
     return { output: task.output, count: plan.length };
   } finally { running.delete(key); }

@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import { isNonRetryableBaiduNetdiskResourceError } from "@dramabridge/media-assets";
 import type { ClaimedMeituanDramaTask, MeituanCreationRuntimeOptions } from "../shared/types.js";
@@ -103,6 +104,7 @@ export async function runPublishTask(
     `[meituan-drama] starting claimed task: accountTaskId=${task.accountTaskId} originalTitle=${task.originalTitle}`,
   );
   const baiduNetdiskResource = await ensureBaiduNetdiskResourceReady(task, options);
+  try {
   log(options, "[meituan-drama] validating local episode videos before publishing");
   await validateLocalEpisodeVideos(task, options);
   log(options, "[meituan-drama] matching local collection cover before publishing");
@@ -119,4 +121,7 @@ export async function runPublishTask(
   await submitPublishStep(page, options);
   log(options, "[meituan-drama] publish task completed");
   return baiduNetdiskResource;
+  } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
+  }
 }

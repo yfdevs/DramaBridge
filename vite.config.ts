@@ -8,7 +8,7 @@ import { runConfig } from "./internal/vite/run";
 import { developmentWatchIgnored } from "./internal/vite/watch";
 
 // https://vitejs.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   run: runConfig,
   staged: stagedConfig,
   fmt: fmtConfig,
@@ -33,5 +33,5 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
-  plugins: [tailwindcss(), react(), createElectronPlugin(__dirname)],
-});
+  plugins: [tailwindcss(), react(), createElectronPlugin(__dirname, command === "serve")],
+}));

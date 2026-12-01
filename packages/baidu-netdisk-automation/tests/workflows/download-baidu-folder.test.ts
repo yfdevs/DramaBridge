@@ -16,12 +16,14 @@ import {
   isAutomationTemporaryTransferPath,
   isBaiduNetdiskIncompleteProgressDirectoryName,
   isBaiduNetdiskOwnershipProofDirectoryName,
+  isBaiduNamedScreenshotCandidate,
   isBaiduNetdiskScreenshotCandidateDirectory,
   isGenericBaiduNetdiskMaterialDirectoryName,
   isSupportedEpisodeVideoFileName,
   matchBaiduLeadingEpisodeIndex,
   planBaiduNetdiskSyncItem,
   resolveBaiduAssetDownloadRoot,
+  resolveBaiduMetadataDownloadRoot,
   isSameBaiduCdpTarget,
   selectTrackedBaiduShareTarget,
   selectLeadingEpisodeFiles,
@@ -33,12 +35,25 @@ import {
 } from "../../src/workflows/download-baidu-folder.js";
 import type { CdpTarget } from "../../src/domain/types.js";
 
+test("single-file metadata downloads preserve character folders and never download the video parent", () => {
+  assert.equal(resolveBaiduMetadataDownloadRoot("D:/materials/剧", "/剧", "/剧/简介.txt"), "D:\\materials\\剧");
+  assert.equal(resolveBaiduMetadataDownloadRoot("D:/materials/剧", "/剧", "/剧/人物/甲/简介.txt"), "D:\\materials\\剧\\人物\\甲");
+  assert.notEqual(resolveBaiduMetadataDownloadRoot("D:/materials/剧", "/剧", "/剧/人物/甲/简介.txt"), resolveBaiduMetadataDownloadRoot("D:/materials/剧", "/剧", "/剧/人物/乙/简介.txt"));
+  assert.throws(() => resolveBaiduMetadataDownloadRoot("D:/materials/剧", "/剧", "/其他剧/简介.txt"), /不在剧目目录内/);
+});
+
 const cdpTarget = (id: string, url: string): CdpTarget => ({
   id,
   type: "webview",
   title: "百度网盘",
   url,
   webSocketDebuggerUrl: `ws://127.0.0.1:9337/devtools/page/${id}`,
+});
+
+test("serialized root screenshot discovery keeps WeChat captures without classifying posters or videos as proofs", () => {
+  const matches = runInNewContext(`(${isBaiduNamedScreenshotCandidate.toString()})`) as typeof isBaiduNamedScreenshotCandidate;
+  for (const name of ["微信图片_20261126171041_101_31.png", "截图 01.JPG", "Screenshot-02.jpeg"]) assert.equal(matches(name), true);
+  for (const name of ["16：9.png", "角色.png", "截图.mp4", "截图.pdf"]) assert.equal(matches(name), false);
 });
 
 test("serialized poster detection accepts the unique root cover in 一元餐盒的代价 without treating proofs or ambiguous images as covers", () => {
@@ -104,6 +119,31 @@ test("mixed ownership folder nominates only a unique generated-image cover candi
   assert.equal(select({ ...base, imageNames: ["ScreenShot_20260917.png"] }).kind, "none");
   assert.equal(select({ ...base, imageNames: [...base.imageNames, "ChatGPT Image 2026年9月18日 10_00_00.png"] }).kind, "none");
   assert.equal(select({ ...base, allowGeneratedInExcludedScope: false }).kind, "none");
+});
+
+test("finished cherry posters inside 工程 override proof scope without accepting screenshots or AI proof files", () => {
+  const select = runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+  const options = { imageNames: ["1.jpg", "14.jpg", "封面1.png", "封面2.png", "海报工程截图.png", "封面生成记录.png"],
+    directoryName: "工程", relativeDirectoryPath: "/两筐樱桃，赔掉一座市场/工程", isResourceRoot: false,
+    excludedScope: true, allowNamedInExcludedScope: true, allowGeneratedInExcludedScope: true };
+  assert.equal(isBaiduNetdiskOwnershipProofDirectoryName(options.directoryName), true);
+  assert.equal(select(options).kind, "named");
+  assert.deepEqual([...select(options).names], ["封面1.png", "封面2.png"]);
+  assert.equal(select({ ...options, imageNames: ["1.jpg", "海报工程截图.png"] }).kind, "none");
+  assert.equal(select({ ...options, directoryName: "AI制作证明", allowNamedInExcludedScope: false,
+    allowGeneratedInExcludedScope: false }).kind, "none");
+  assert.equal(select({ ...options, imageNames: ["何桂英.png", "陆铮.png"] }).kind, "none");
+});
+
+test("abbreviated 漫剧封 filenames win over character portraits and screenshot names never become fallback covers", () => {
+  const select = runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+  const options = { imageNames: ["陈大山.jpg", "陈默.jpg", "抵押宾利换牦牛漫剧封-图片-16-9横向高原雪山场景延展.png"],
+    directoryName: "抵押宾利换牦牛", isResourceRoot: true, excludedScope: false };
+  assert.equal(select(options).kind, "named");
+  assert.deepEqual([...select(options).names], [options.imageNames[2]]);
+  for (const directoryName of ["海报", "普通素材"]) {
+    assert.equal(select({ ...options, directoryName, imageNames: ["封面截图.png", "poster-proof.png"] }).names.length, 0);
+  }
 });
 
 test("keeps tracking the same Baidu target after extraction removes the share id", () => {
@@ -629,4 +669,54 @@ test("native sparse selection downloads the missing episode rather than episodes
   assert.deepEqual(selectLeadingEpisodeFiles(files, undefined, [19, 51]), [files[18], files[50]]);
   for (const numbers of [[], [0], [19, 19]]) assert.throws(() => selectLeadingEpisodeFiles(files, undefined, numbers), /集号无效/);
   assert.throws(() => selectLeadingEpisodeFiles(files, 19, [19]), /集号无效/);
+});
+
+
+test("both reported shares preserve ratio-labelled covers inside engineering folders",()=>{
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ for(const sample of [
+  {directoryName:"封面和工程文件截图",names:["3：4.png","4：3.png"]},
+  {directoryName:"封面和工程文件",names:["竖版封面3：4.png","横板封面4：3.png"]},
+ ]){
+  const result=select({imageNames:["1.png","2.png","第1集工程文件.png",...sample.names],directoryName:sample.directoryName,isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true});
+  assert.equal(result.kind,"named");assert.deepEqual([...result.names],sample.names);
+ }
+ const pending=select({imageNames:["a9f.png","b7c.png"],directoryName:"封面和工程文件",isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true});
+ assert.equal(pending.kind,"content");assert.equal(pending.names.length,2);
+ assert.equal(select({imageNames:["a9f.png"],directoryName:"AI制作证明",isResourceRoot:false,excludedScope:true}).kind,"none");
+});
+
+
+test("titled ratio cover files override inherited ownership scope only inside a cover-labelled directory",()=>{
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ const names=["青岩劫，小女掌荒16：9.png","青岩劫，小女掌荒2：3.png"];
+ const base={imageNames:names,directoryName:"封面-青岩劫，小女掌荒",isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true};
+ assert.equal(select(base).kind,"named");assert.deepEqual([...select(base).names],names);
+ assert.equal(select({...base,directoryName:"人物图片"}).kind,"none");
+});
+
+
+test("dedicated cover children inside ownership folders remain explicit directories",()=>{
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ const base={imageNames:["130feb2e-7903-4b7f-be53-1e40a3942305.png"],directoryName:"封面",isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true};
+ assert.equal(select(base).kind,"directory");assert.equal(select({...base,allowNamedInExcludedScope:false}).kind,"none");
+ assert.equal(select({...base,directoryName:"封面和工程文件"}).kind,"content");
+});
+
+
+test("Chinese 比 ratio names select real poster variants in mixed engineering folders",()=>{
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ const names=["3比4.png","4比3.png","16比9.png","7比10.png"];
+ const result=select({imageNames:[...names,"ai生成记录1.png","剪映工程文件1.png"],directoryName:"封面+工程文件",isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true});
+ assert.equal(result.kind,"named");assert.deepEqual([...result.names],names);
+});
+
+
+test("resource-title image discovery reaches engineering/highlight folders but excludes proof and role scopes",()=>{
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ const options={imageNames:["清水照人心.png","清水照人心-1.png","清水照人心-第1集.png","陈大山.png"],resourceNames:["清水照人心"],directoryName:"工程",relativeDirectoryPath:"工程",isResourceRoot:false,excludedScope:true,allowNamedInExcludedScope:true};
+ assert.equal(select(options).kind,"title");assert.deepEqual([...select(options).names],["清水照人心.png","清水照人心-1.png"]);
+ assert.equal(select({...options,directoryName:"高光",relativeDirectoryPath:"高光",excludedScope:false}).kind,"title");
+ for(const folder of["工程/人物信息","截图","权属"]){assert.equal(select({...options,directoryName:folder.split('/').at(-1)!,relativeDirectoryPath:folder}).kind,"none");}
+ assert.equal(select({...options,directoryName:"AI制作证明",relativeDirectoryPath:"AI制作证明",allowNamedInExcludedScope:false}).kind,"none");
 });

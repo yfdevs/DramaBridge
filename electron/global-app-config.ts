@@ -32,6 +32,9 @@ const MAX_AI_COVER_GENERATION_RETRY_ATTEMPTS = 10;
 export const GLOBAL_DIRECTORIES_REQUIRED_ERROR_CODE = "GLOBAL_APP_DIRECTORIES_REQUIRED";
 
 export type GlobalAppConfig = {
+  backendBaseUrl: string;
+  backendUsername: string;
+  backendPassword: string;
   theme: "system" | "light" | "dark";
   aiApiKey: string;
   aiBaseURL: string;
@@ -48,6 +51,9 @@ export type GlobalAppConfig = {
 };
 
 type StoredGlobalAppConfig = {
+  backendBaseUrl?: string;
+  backendUsername?: string;
+  backendPasswordCiphertext?: string;
   theme?: GlobalAppConfig["theme"];
   aiApiKeyCiphertext: string;
   aiBaseURL: string;
@@ -179,6 +185,9 @@ function applyAppTheme(theme: GlobalAppConfig["theme"]) {
 
 function normalizeGlobalAppConfig(config: Partial<GlobalAppConfig>): GlobalAppConfig {
   return {
+    backendBaseUrl: config.backendBaseUrl?.trim() || "http://180.184.76.232:19090",
+    backendUsername: config.backendUsername?.trim() || "",
+    backendPassword: config.backendPassword || "",
     theme: normalizeTheme(config.theme),
     aiApiKey: config.aiApiKey?.trim() ?? "",
     aiBaseURL: normalizeBaseURL(config.aiBaseURL),
@@ -221,6 +230,9 @@ export function readGlobalAppConfig(): GlobalAppConfig {
   }
 
   return {
+    backendBaseUrl: config.backendBaseUrl?.trim() || "http://180.184.76.232:19090",
+    backendUsername: config.backendUsername || "",
+    backendPassword: decryptApiKey(config.backendPasswordCiphertext || ""),
     theme: normalizeTheme(config.theme),
     aiApiKey: decryptApiKey(config.aiApiKeyCiphertext),
     aiBaseURL: normalizeBaseURL(config.aiBaseURL),
@@ -282,6 +294,9 @@ function saveGlobalAppConfig(config: Partial<GlobalAppConfig>) {
   const normalized = normalizeGlobalAppConfig(config);
 
   getStore().set("config", {
+    backendBaseUrl: normalized.backendBaseUrl,
+    backendUsername: normalized.backendUsername,
+    backendPasswordCiphertext: encryptApiKey(normalized.backendPassword),
     theme: normalized.theme,
     aiApiKeyCiphertext: encryptApiKey(normalized.aiApiKey),
     aiBaseURL: normalized.aiBaseURL,

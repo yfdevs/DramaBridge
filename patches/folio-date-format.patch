@@ -1,0 +1,64 @@
+diff --git a/packages/ui/src/pages/sheet/workbook-engine.ts b/packages/ui/src/pages/sheet/workbook-engine.ts
+--- a/packages/ui/src/pages/sheet/workbook-engine.ts
++++ b/packages/ui/src/pages/sheet/workbook-engine.ts
+@@ -18 +18 @@
+-export { formatCellDisplay } from "@zseven-w/sheet-sdk/numfmt";
++export { formatCellDisplay } from "./cell-number-format";
+diff --git a/packages/ui/src/pages/sheet/cell-number-format.ts b/packages/ui/src/pages/sheet/cell-number-format.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/ui/src/pages/sheet/cell-number-format.ts
+@@ -0,0 +1,21 @@
++import { dateToSerial, formatCellDisplay as originalFormat, formatExcelNumber, parseDateToSerial } from "@zseven-w/sheet-sdk/numfmt";
++import type { EvalValue, SheetCellStyle } from "@zseven-w/sheet-sdk/types";
++
++/** Date formats also apply to imported ISO text; raw content and formulas stay intact. */
++export function formatCellDisplay(raw: string, evaluated: EvalValue | undefined, style?: SheetCellStyle): string {
++  const format = style?.numFmt ?? "";
++  if (format === "@" && !raw.startsWith("=")) return raw;
++  const code = format.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, "");
++  const dateFormat = format === "date" || /y{2,4}|d{2}|h{1,2}:m{1,2}|m{1,2}:s{1,2}/i.test(code);
++  if (!dateFormat || (evaluated && !["string", "empty"].includes(evaluated.kind))) return originalFormat(raw, evaluated, style);
++  const value = evaluated?.kind === "string" ? evaluated.value : raw;
++  let serial = parseDateToSerial(value);
++  if (serial === null && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})$/.test(value) && parseDateToSerial(value.slice(0, 19).replace("T", " ")) !== null) {
++    const date = new Date(value);
++    if (Number.isFinite(date.getTime())) {
++      // Explicit timezone timestamps represent instants. Display their local wall time.
++      serial = dateToSerial(new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds())));
++    }
++  }
++  return serial === null ? originalFormat(raw, evaluated, style) : formatExcelNumber(serial, format === "date" ? "yyyy-mm-dd" : format);
++}
+diff --git a/tests/sheet-date-format.test.ts b/tests/sheet-date-format.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/sheet-date-format.test.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it } from "vite-plus/test";
++import { formatCellDisplay } from "../packages/ui/src/pages/sheet/cell-number-format";
++
++describe("spreadsheet date formatting for imported text", () => {
++  it("applies date, datetime and time masks to date strings without changing the raw value", () => {
++    const raw = "2026-11-30 16:02:04";
++    expect(formatCellDisplay(raw, undefined, { numFmt: "yyyy-mm-dd hh:mm:ss" })).toBe(raw);
++    expect(formatCellDisplay(raw, undefined, { numFmt: "yyyy/mm/dd" })).toBe("2026/11/30");
++    expect(formatCellDisplay(raw, undefined, { numFmt: "hh:mm:ss" })).toBe("16:02:04");
++    expect(formatCellDisplay(raw, undefined, { numFmt: "yyyy年mm月dd日" })).toBe("2026年11月30日");
++    expect(raw).toBe("2026-11-30 16:02:04");
++  });
++  it("renders explicit ISO timestamps in the viewer timezone, including fractional seconds", () => {
++    const raw = "2026-11-30T08:02:04.468Z";
++    const date = new Date(raw), pad = (value: number) => String(value).padStart(2, "0");
++    const expected = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
++    expect(formatCellDisplay(raw, { kind: "string", value: raw }, { numFmt: "yyyy-mm-dd hh:mm:ss" })).toBe(expected);
++  });
++  it("preserves numeric date serials, IDs, invalid text, and formula errors", () => {
++    expect(formatCellDisplay("46356.66810185185", { kind: "number", value: 46356.66810185185 }, { numFmt: "yyyy-mm-dd hh:mm:ss" })).toBe("2026-11-30 16:02:04");
++    expect(formatCellDisplay("7059629232996791535", undefined, { numFmt: "@" })).toBe("7059629232996791535");
++    expect(formatCellDisplay("7059629232996791535", { kind: "number", value: Number("7059629232996791535") }, { numFmt: "@" })).toBe("7059629232996791535");
++    expect(formatCellDisplay("2026-02-30T08:02:04.468Z", undefined, { numFmt: "yyyy-mm-dd" })).toBe("2026-02-30T08:02:04.468Z");
++    expect(formatCellDisplay("不是日期", undefined, { numFmt: "yyyy-mm-dd" })).toBe("不是日期");
++    expect(formatCellDisplay("=INVALID()", { kind: "error", error: "#NAME?" }, { numFmt: "yyyy-mm-dd" })).toBe("#NAME?");
++  });
++});

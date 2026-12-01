@@ -49,3 +49,30 @@ test("captures the website's signed list requests, paginates, and closes its loo
     assert.equal(context.pages().length, 0);
   } finally { await browser.close(); }
 });
+
+
+test("validates institution and creator when user_name is a nickname; rejects a different institution", async () => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const context = await browser.newContext();
+    let agencyName = "明星说";
+    await context.route("https://mcn.pinduoduo.com/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/home/management") {
+        await route.fulfill({ contentType: "text/html", body: `<script>
+          fetch('/api/cafe/login/user_info',{method:'POST'});
+          fetch('/api/cafe/agency/base_info',{method:'POST'});
+          fetch('/api/cafe/anchor/list_signed_anchors',{method:'POST'});
+        </script>` }); return;
+      }
+      if (path.endsWith("user_info")) { await route.fulfill({json: {success: true, result: {user_name: "Lyuf"}}}); return; }
+      if (path.endsWith("base_info")) { await route.fulfill({json: {success: true, result: {agency_name: agencyName}}}); return; }
+      await route.fulfill({json: {success: true, result: {model: [creator], page: 1, page_size: 10, total: 1}}});
+    });
+    const options = {accountPhone: "17732354154", accountProfileName: "明星说", config: {creatorName: "草莓漫剧"}};
+    assert.equal((await resolvePinduoduoCreator(context, options)).anchor_name, "草莓漫剧");
+    agencyName = "其他机构";
+    await assert.rejects(resolvePinduoduoCreator(context, options), /机构与后端账号配置不一致/);
+    assert.equal(context.pages().length, 0);
+  } finally { await browser.close(); }
+});

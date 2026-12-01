@@ -65,7 +65,7 @@ export async function ensureRenamedPortraitPoster(options: {
         prompt,
         size: "1440x2560",
         watermark: false,
-        referenceImages: [{ type: "data-url", dataUrl: referenceDataUrl }],
+        referenceImages: [{ type: "data-url", dataUrl: referenceDataUrl, sourceFile: options.referenceFile }],
       });
       options.signal?.throwIfAborted();
       const image = Buffer.from(result.images[0]?.data ?? []);
@@ -127,7 +127,7 @@ export async function ensureRenamedPortraitPosters(
         options.onLog?.(`AI 批量生成${batch.length}个剧名版本封面`);
         const generated = await options.client.generateImage({
           model: options.model, count: batch.length, size: "1440x2560", watermark: false,
-          referenceImages: [{ type: "data-url", dataUrl: referenceDataUrl }],
+          referenceImages: [{ type: "data-url", dataUrl: referenceDataUrl, sourceFile: options.referenceFile }],
           prompt: [
             `根据同一张原版短剧海报，生成${batch.length}张独立的9:16竖屏成品海报，每个剧名恰好一张。禁止拼图、网格、多版本合成一张。`,
             "保留参考图的人物身份、五官、服装、场景、色调和美术风格；完整替换标题，禁止漏字、改字或保留原标题残影。",

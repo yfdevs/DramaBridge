@@ -129,7 +129,7 @@ function VideoProcessingTasks() {
                 <span className="sr-only">处理说明</span>
               </TooltipTrigger>
               <TooltipContent>
-                {mergeAndSplit ? "合并视频后按设定时长分割，并校验码率。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
+                {mergeAndSplit ? "合并视频后按设定时长分割，末集不足时长则并入上一集，并校验码率。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
                 结果保存到同级新目录，保留原视频
               </TooltipContent>
             </Tooltip>

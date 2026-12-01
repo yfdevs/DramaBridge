@@ -35,7 +35,6 @@ type TiktokDramaCenterRuntime = {
 };
 
 export type TiktokDramaCenterConfig = {
-  netdiskSheetName: string;
   netdiskPollSeconds: string;
   headless: string;
   localEpisodeVideoRoot: string;
@@ -58,7 +57,6 @@ type TiktokDramaCenterStore = {
 };
 
 const defaultTiktokDramaCenterConfig: TiktokDramaCenterConfig = {
-  netdiskSheetName: "tiktok转存",
   netdiskPollSeconds: "30",
   headless: "false",
   localEpisodeVideoRoot: "",
@@ -121,7 +119,6 @@ function normalizeConfig(
   config: Partial<TiktokDramaCenterConfig> & Record<string, string | undefined>,
 ): TiktokDramaCenterConfig {
   return {
-    netdiskSheetName: config.netdiskSheetName?.trim() || "tiktok转存",
     netdiskPollSeconds: normalizeFeishuPollSeconds(config.netdiskPollSeconds),
     headless: config.headless ?? defaultTiktokDramaCenterConfig.headless,
     localEpisodeVideoRoot:

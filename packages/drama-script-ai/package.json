@@ -1,0 +1,31 @@
+{
+  "name": "@dramabridge/drama-script-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "development": "./src/index.ts",
+      "default": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "vp pack",
+    "check": "tsc --noEmit",
+    "test": "tsx --conditions=development --test tests/*.test.ts",
+    "smoke": "tsx scripts/smoke.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.6.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/server-filesystem": "2.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "tsx": "^4.23.12",
+    "typescript": "7.0.2",
+    "vite": "catalog:"
+  }
+}

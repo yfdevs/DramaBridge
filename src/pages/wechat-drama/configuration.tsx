@@ -8,7 +8,6 @@ import {
 import { wechatVideoService, type WechatVideoConfig } from "@/platforms/wechat-drama/service";
 
 const emptyConfig: WechatVideoConfig = {
-  recreationSheetName: "微信二创",
   recreationPollSeconds: "30",
   dataSyncDownloadDirectory: "",
   dataSyncDryRun: "false",
@@ -79,9 +78,9 @@ const sections: ConfigSectionDefinition<WechatVideoConfig>[] = [
   },
   {
     title: "二创任务",
-    description: "飞书连接在全局配置中设置",
+    description: "在全局配置的“任务服务”中设置连接信息",
     fields: [
-      { key: "recreationSheetName", label: "二创工作表名称" },
+
       {
         key: "recreationPollSeconds",
         label: "任务检查间隔",

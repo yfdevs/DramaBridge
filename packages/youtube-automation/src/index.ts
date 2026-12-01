@@ -7,6 +7,10 @@ import { createInterface } from "node:readline";
 export { YoutubeBrowserSessions, studioChannelId, youtubeVideoEditUrl } from "./browser-session.js";
 export type { YoutubeBrowserCredential, YoutubeBrowserStatus } from "./browser-session.js";
 export { applyYoutubeBrowserRights } from "./browser-rights.js";
+export {resolveYoutubeBrowserExecutable,testYoutubeBrowserExecutable} from "./browser-executable.js";
+export { uploadYoutubeInBrowser } from "./browser-upload.js";
+export { verifyYoutubeStudioChannel } from "./studio-verification.js";
+export type { YoutubeBrowserUpload, YoutubeUploadCheckpoint } from "./browser-upload.js";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type YoutubeSettings = { proxy: string; paused: boolean };
@@ -31,6 +35,7 @@ export type YoutubeRuntimeOptions = {
     accountId: string;
     taskId: string;
     videoId?: string;
+    upload?: import("./browser-upload.js").YoutubeBrowserUpload;
   }) => Promise<Json>;
   saveSettings: (settings: Partial<YoutubeSettings>) => void;
   log: (message: string) => void;
@@ -43,7 +48,7 @@ export function allowedYoutubeRequest(route: string, post: boolean) {
     return /^\/api\/(?:tasks(?:\/[a-f0-9-]+)?|accounts|oauth\/status|status|environment)$/.test(
       route,
     );
-  return /^\/api\/(?:tasks(?:\/[a-f0-9-]+\/(?:retry|cancel|pause|resume|delete))?|accounts(?:\/(?:default|[a-f0-9]{32})(?:\/(?:delete|browser\/(?:check|start|save|cancel|forget)))?)?|oauth\/(?:start|cancel|complete|test)|settings|netdisk\/start)$/.test(
+  return /^\/api\/(?:browser-logins\/(?:start|status|confirm|channels|import|cancel)|tasks(?:\/[a-f0-9-]+\/(?:retry|cancel|pause|resume|delete))?|accounts(?:\/(?:default|[a-f0-9]{32})(?:\/(?:delete|browser\/(?:check|start|save|cancel|forget|channels)))?)?|oauth\/(?:start|cancel|complete|test)|settings|netdisk\/start)$/.test(
     route,
   );
 }
@@ -279,7 +284,7 @@ export class YoutubePythonRuntime {
       } else if (data.kind === "browser") {
         if (
           !options.browser ||
-          !["check", "rights"].includes(String(payload.action)) ||
+          !["check", "rights", "upload"].includes(String(payload.action)) ||
           typeof payload.accountId !== "string" ||
           !/^(?:default|[a-f0-9]{32})$/.test(payload.accountId) ||
           typeof payload.taskId !== "string" ||
@@ -293,6 +298,7 @@ export class YoutubePythonRuntime {
           accountId: payload.accountId,
           taskId: payload.taskId,
           ...(typeof payload.videoId === "string" ? { videoId: payload.videoId } : {}),
+          ...(payload.action === "upload" ? {upload: payload.upload as import("./browser-upload.js").YoutubeBrowserUpload} : {}),
         });
       } else {
         const settings: Partial<YoutubeSettings> = {};
@@ -306,6 +312,10 @@ export class YoutubePythonRuntime {
       if (this.child === child && child.stdin.writable)
         child.stdin.write(JSON.stringify({ id: data.id, error: message(error) }) + "\n");
     }
+  }
+
+  browserProgress(taskId: string, percent: number | undefined, message: string) {
+    if (this.child?.stdin.writable) this.child.stdin.write(JSON.stringify({kind:"browser-progress",taskId,percent,message}) + "\n");
   }
 
   async request<T = Json>(route: string, body?: Json): Promise<T> {

@@ -28,7 +28,7 @@ export type PinduoduoCreatorAccount = z.infer<typeof creatorSchema>;
 export function assertPinduoduoLoginPhone(displayedPhone: string, expectedPhone: string): void {
   if (!/^\d{3}[\d*]{4}\d{4}$/.test(displayedPhone) || !/^1\d{10}$/.test(expectedPhone) ||
     [...displayedPhone].some((digit, index) => digit !== "*" && digit !== expectedPhone[index])) {
-    throw new Error("当前拼多多登录账号与飞书配置手机号不一致，请切换到正确账号后重新启动");
+    throw new Error("当前拼多多登录账号与后端配置手机号不一致，请切换到正确账号后重新启动");
   }
 }
 
@@ -73,10 +73,25 @@ export async function resolvePinduoduoCreator(
       return url.origin === PINDUODUO_MCN_ORIGIN && url.pathname === USER_INFO_PATH;
     }, { timeout: 30_000 }) : undefined;
     void loginResponse?.catch(() => undefined);
+    const agencyResponse = options.accountPhone ? page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === PINDUODUO_MCN_ORIGIN && url.pathname === "/api/cafe/agency/base_info";
+    }, { timeout: 30_000 }) : undefined;
+    void agencyResponse?.catch(() => undefined);
     await page.goto(PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
     if (loginResponse) {
       const payload = z.object({ success: z.literal(true), result: z.object({ user_name: z.string() }) }).parse(await (await loginResponse).json());
-      assertPinduoduoLoginPhone(payload.result.user_name, options.accountPhone!);
+      const loginName = payload.result.user_name.trim();
+      if (/^[\d*]+$/.test(loginName)) {
+        assertPinduoduoLoginPhone(loginName, options.accountPhone!);
+      } else {
+        // user_name can be a nickname. Confirm the institution and exact creator instead.
+        const agency = z.object({ success: z.literal(true), result: z.object({ agency_name: z.string().trim().min(1) }) })
+          .parse(await (await agencyResponse!).json());
+        if (!options.accountProfileName?.trim() || agency.result.agency_name !== options.accountProfileName.trim() || !options.config?.creatorName?.trim()) {
+          throw new Error("当前拼多多机构与后端账号配置不一致，或缺少创作者名称，请核对机构与创作者配置后重新启动");
+        }
+      }
     }
     let previousPage = 0;
     while (true) {

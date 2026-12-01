@@ -30,7 +30,7 @@ const requiredMaterialReferences = {
   nonInfringementCommitmentFiles: [DOUYIN_DRAMA_MOCK_DOCUMENT_URL],
 };
 
-test("preserves the backend task redownload switch and rejects ambiguous string values", () => {
+test("preserves backend task upload switches and rejects ambiguous string values", () => {
   for (const value of [undefined, false, true]) {
     const task = normalizeClaimedDouyinDramaTask({
       accountTaskId: 8,
@@ -40,11 +40,16 @@ test("preserves the backend task redownload switch and rejects ambiguous string 
         douyinPlaylet: {
           categories: ["剧情"], audience: "通用",
           baiduNetdiskRedownload: value,
+          allowDuplicateUpload: value,
           ...requiredMaterialReferences,
         },
       },
     });
     assert.equal(task.playlet.baiduNetdiskRedownload, value);
+    assert.equal(task.playlet.allowDuplicateUpload, value);
+    assert.throws(() => douyinDramaTaskPayloadSchema.parse({
+      ...task.playlet, allowDuplicateUpload: "false",
+    }), /boolean/);
     assert.throws(() => douyinDramaTaskPayloadSchema.parse({
       ...task.playlet, baiduNetdiskRedownload: "false",
     }), /boolean/);

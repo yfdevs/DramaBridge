@@ -21,7 +21,8 @@ export const youtubeModeLabels: Record<string, string> = {
 
 export const youtubeActiveStatuses = ["downloading", "processing", "uploading", "waiting"];
 
-export function YoutubeTaskStatus({ status, reason }: { status: string; reason?: string | null }) {
+export function YoutubeTaskStatus({ status, reason, running=true }: { status: string; reason?: string | null;running?:boolean }) {
+  const needsService=!running&&(youtubeActiveStatuses.includes(status)||status==="queued");
   const color =
     status === "completed"
       ? "bg-[var(--youtube-success-bg)] text-[var(--youtube-success-text)]"
@@ -31,8 +32,8 @@ export function YoutubeTaskStatus({ status, reason }: { status: string; reason?:
           ? "bg-[var(--youtube-warning-bg)] text-[var(--youtube-warning-text)]"
           : "bg-muted text-foreground";
   return (
-    <FailureTooltip reason={reason}><Badge variant="secondary" className={`text-xs ${color}`}>
-      {youtubeTaskLabels[status] ?? status}
+    <FailureTooltip reason={needsService?"服务未启动，任务未执行；进度为上次记录":reason}><Badge variant="secondary" className={`text-xs ${color}`}>
+      {needsService?"待启动":youtubeTaskLabels[status] ?? status}
     </Badge></FailureTooltip>
   );
 }

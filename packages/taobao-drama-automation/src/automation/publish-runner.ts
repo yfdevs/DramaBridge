@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import { isNonRetryableBaiduNetdiskResourceError } from "@dramabridge/media-assets";
 import {
@@ -143,6 +144,7 @@ export async function runTaobaoPublishTask(
   await saveTaobaoCredentialState(context, options);
   const materialOptions = { ...options, collectionUploadPlan: uploadPlan };
   const baiduNetdiskResource = await ensureResource(task, materialOptions);
+  try {
   await validateTaobaoEpisodeVideos(task, materialOptions);
   const metadata = await prepareTaobaoEpisodeMetadata(task, materialOptions);
   if (!uploadPlan) {
@@ -169,4 +171,7 @@ export async function runTaobaoPublishTask(
     `[taobao-drama] ${task.originalTitle} ${reused ? "合集复用或补传" : "合集创建"}完成，各集已上传或已确认提交；作品列表可能延迟显示`,
   );
   return baiduNetdiskResource;
+  } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
+  }
 }

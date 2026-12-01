@@ -2,6 +2,7 @@ import type { Json } from "@dramabridge/youtube-automation";
 
 export type YoutubeConfig = {
   pythonExecutable: string;
+  browserExecutablePath:string;
   proxy: string;
   paused: boolean;
   webPort: number;
@@ -30,10 +31,14 @@ export type YoutubeAccount = {
   id: string;
   name: string;
   authorized: boolean;
+  uploadMethod?: "api" | "browser";
   browser?: {
+    channelKey?:string;
+    googleAccount?:string;
     saved: boolean;
     busy: boolean;
     channelId?: string;
+    channelName?: string;
     savedAt?: string;
     checkedAt?: string;
     needsLogin?: boolean;
@@ -41,6 +46,7 @@ export type YoutubeAccount = {
     profileId?: string;
   };
 };
+export type YoutubeSavedLogin = {profileId:string;googleAccount?:string;channelName?:string;savedAt:string;needsLogin?:boolean};
 export type YoutubeTaskFailure = {
   code: string;
   title: string;
@@ -70,12 +76,15 @@ export type YoutubeTask = {
     compress?: boolean;
     accountId?: string;
     accountName?: string;
+    uploadMethod?: "api" | "browser";
+    channelId?: string;
     noUpload?: boolean;
     rightsManagement?: boolean;
   };
   progress?: {
     failure?: YoutubeTaskFailure;
     percent?: number | null;
+    downloadAttempt?: number;
     transferredBytes?: number;
     totalBytes?: number;
     speedText?: string;
@@ -170,6 +179,9 @@ export const youtubeService = {
   saveConfig: (config: Partial<YoutubeConfig>) =>
     invoke<YoutubeConfigResult>("youtube-drama:config:save", config),
   selectPython: () => invoke<string | null>("youtube-drama:config:select-python"),
+  selectBrowser:()=>invoke<string|null>("youtube-drama:config:select-browser"),
+  detectBrowser:()=>invoke<{path:string;name:string}>("youtube-drama:browser:detect"),
+  testBrowser:(file:string)=>invoke<{ok:boolean;message:string;path?:string}>("youtube-drama:browser:test",file),
   importCredentials: () => invoke<{ imported: boolean } | null>("youtube-drama:credentials:import"),
   checkEnvironment: () => invoke<YoutubeEnvironment>("youtube-drama:environment:check"),
   install: () => invoke<{ started: boolean }>("youtube-drama:environment:install"),

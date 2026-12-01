@@ -35,6 +35,7 @@ import {
   setSingleDateByLabelAt,
 } from "./form-controls.js";
 import { resolveUploadAssetFile } from "./upload/remote-assets.js";
+import { describeKuaishouImageInput, setKuaishouImageInput } from "./upload/image-input.js";
 import { fillKuaishouDramaSaleAndEpisodes } from "./episodes.js";
 import { maximizeKuaishouImageCropArea } from "./image-crop.js";
 import {
@@ -106,7 +107,7 @@ async function waitForUploadErrorWindow(page: Page, logLabel: string, timeoutMs:
   await throwIfUploadMessageError(page, logLabel);
 }
 
-async function waitForImageCropDialog(page: Page, logLabel: string) {
+async function waitForImageCropDialog(page: Page, logLabel: string, labelText: string) {
   const cropDialog = page.locator('.ks-dialog[aria-label="图片剪裁"]:visible').last();
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -117,7 +118,8 @@ async function waitForImageCropDialog(page: Page, logLabel: string) {
     await page.waitForTimeout(100);
   }
   await throwIfUploadMessageError(page, logLabel);
-  throw new Error(`KUAISHOU_DRAMA_IMAGE_CROP_DIALOG_NOT_FOUND: ${logLabel}`);
+  const state = await describeKuaishouImageInput(page, labelText).catch(() => null);
+  throw new Error(`KUAISHOU_DRAMA_IMAGE_CROP_DIALOG_NOT_FOUND: ${logLabel}; state=${JSON.stringify(state)}`);
 }
 
 function shouldConfirmImageCropDialog(labelText: string, fallbackBaseName: string, logLabel: string) {
@@ -399,8 +401,8 @@ async function uploadAssetByLabel(
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
       const input = await fileInputByLabel(page, labelText);
-      await input.setInputFiles(filePath, { timeout: 60_000 });
-      const cropDialog = await waitForImageCropDialog(page, logLabel);
+      await setKuaishouImageInput(input, filePath);
+      const cropDialog = await waitForImageCropDialog(page, logLabel, labelText);
       const cropSize = await maximizeKuaishouImageCropArea(page, cropDialog);
       const clickDeadline = Date.now() + 10_000;
       log(

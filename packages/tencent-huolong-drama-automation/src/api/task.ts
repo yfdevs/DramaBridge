@@ -217,6 +217,8 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
         stringValue(playlet.baiduPanResourceLink) ?? stringValue(payload.baiduPanResourceLink),
       protagonistName:
         stringValue(playlet.protagonistName) ?? stringValue(payload.protagonistName),
+      era: stringValue(playlet.era) ?? stringValue(payload.era),
+      isCostume: yesNoValue(playlet.isCostume ?? payload.isCostume),
       isAiRealPersonShortDrama:
         yesNoValue(playlet.isAiRealPersonShortDrama ?? payload.isAiRealPersonShortDrama) ?? "否",
       themeType:

@@ -10,6 +10,8 @@ import {
 } from "winston";
 
 import { conciseLogMessageRules } from "./log-messages.js";
+import { formatErrorMessageLayout, splitAiRequestDiagnostics } from "./error-layout.js";
+export { formatErrorMessageLayout, formatUserFacingError, formatGroupedFailureReport } from "./error-layout.js";
 
 export type AutomationLogLevel = "debug" | "info" | "warn" | "error";
 export type AutomationLogFields = Record<string, unknown>;
@@ -108,6 +110,13 @@ const errorCodeDescriptions: Readonly<Record<string, string>> = {
   KUAISHOU_DRAMA_AI_COVER_GENERATION_FAILED: "快手 AI 封面生成失败",
   KUAISHOU_DRAMA_AI_COVER_RESPONSE_MISSING: "快手 AI 封面生成服务未返回图片",
   KUAISHOU_DRAMA_AI_COVER_VALIDATION_FAILED: "快手 AI 封面验收未通过",
+  KUAISHOU_DRAMA_IMAGE_CROP_DIALOG_NOT_FOUND: "快手封面裁剪窗口未出现",
+  KUAISHOU_DRAMA_IMAGE_CROP_RETRY_EXHAUSTED: "快手封面上传重试后仍未完成",
+  KUAISHOU_DRAMA_IMAGE_CROP_DIALOG_NOT_CLOSED: "快手封面裁剪确认后窗口未关闭",
+  KUAISHOU_DRAMA_IMAGE_CROP_CONFIRM_NOT_FOUND: "快手封面裁剪窗口尚未准备好确认",
+  KUAISHOU_DRAMA_IMAGE_CROP_CONFIRM_TIMEOUT: "快手封面裁剪确认超时",
+  KUAISHOU_DRAMA_IMAGE_UPLOAD_NOT_CONFIRMED: "快手封面上传后未显示有效预览",
+  KUAISHOU_DRAMA_COVER_IMAGES_FAILED: "快手用户版本封面读取失败",
   TENCENT_HUOLONG_DRAMA_AI_COVER_GENERATION_FAILED: "腾讯火龙 AI 封面生成失败",
   TAOBAO_DRAMA_AI_COVER_GENERATION_FAILED: "淘宝短剧 AI 封面生成失败",
   TAOBAO_DRAMA_AI_COVER_RESPONSE_MISSING: "淘宝短剧 AI 封面生成服务未返回图片",
@@ -185,16 +194,23 @@ export function formatAutomationErrorReport(
   error: unknown,
   options: AutomationErrorReportOptions = {},
 ): string {
-  const rawMessages = errorCauseMessages(error);
+  const inputs = errorCauseMessages(error).map(splitAiRequestDiagnostics);
+  const diagnostics = unique(inputs.flatMap((input) => input.diagnostics));
+  const rawMessages = inputs.map((input) => input.message).filter(Boolean);
   const codes = unique(rawMessages.flatMap((message) => extractErrorCodes(message)));
   const translated = unique(
     rawMessages.map((message) => translateErrorMessage(message).replace(/。+$/, "")).filter(Boolean),
   );
   const fallback = options.fallbackMessage?.trim() || "任务执行失败，未获取到具体错误原因";
-  const body =
+  let body = formatErrorMessageLayout(
     translated.length > 0
       ? [translated[0], ...translated.slice(1).map((message) => `根因：${message}`)].join("；")
-      : fallback;
+      : fallback);
+  if (!/请|建议|重试|重新|无需|不会|未执行|原因尚未确认/.test(body)) {
+    const advice = errorRecoveryAdvice(codes);
+    if (advice) body = `${body}\n处理建议：${advice}`;
+    else if (/任务执行失败|未获取到具体错误原因/.test(body)) body += "\n原因尚未确认。\n处理建议：检查平台任务页面的提示；如仍无法确认，请提供任务编号和错误详情联系维护人员";
+  }
   const codeSuffix = codes.length > 0 ? `（错误码：${codes.join(" → ")}）` : "";
   const maxLength = Math.max(120, options.maxLength ?? 1_000);
   const maximumBodyLength = Math.max(1, maxLength - codeSuffix.length);
@@ -202,7 +218,7 @@ export function formatAutomationErrorReport(
     body.length > maximumBodyLength
       ? `${body.slice(0, Math.max(1, maximumBodyLength - 1)).trimEnd()}…`
       : body;
-  return `${limitedBody}${codeSuffix}`;
+  return [formatErrorMessageLayout(`${limitedBody}${codeSuffix}`), ...diagnostics].join("\n\n");
 }
 
 function errorCauseMessages(error: unknown): string[] {
@@ -213,7 +229,10 @@ function errorCauseMessages(error: unknown): string[] {
     if (seen.has(current)) break;
     seen.add(current);
     const message = errorValueMessage(current);
-    if (message) messages.push(sanitizeErrorMessage(message));
+    if (message) {
+      const { message: body, diagnostics } = splitAiRequestDiagnostics(message);
+      messages.push([sanitizeErrorMessage(body), ...diagnostics].join("\n\n"));
+    }
     current =
       typeof current === "object" && "cause" in current
         ? (current as { cause?: unknown }).cause
@@ -225,7 +244,7 @@ function errorCauseMessages(error: unknown): string[] {
 function errorValueMessage(error: unknown): string {
   if (error instanceof Error) {
     const status = "status" in error ? error.status : undefined;
-    return typeof status === "number" && !/\bHTTP\s*\d{3}\b/i.test(error.message)
+    return typeof status === "number" && !/\bHTTP\s*\d{3}\b/i.test(splitAiRequestDiagnostics(error.message).message)
       ? `HTTP ${status}; ${error.message.replace(new RegExp(`^${status}\\s+`), "")}`
       : error.message;
   }
@@ -256,7 +275,8 @@ function sanitizeErrorMessage(message: string): string {
     .replace(ansiEscapePattern, "")
     .split(/\nCall log:|\n=+ logs =+/i)[0]
     .replace(/\n\s*-\s*waiting for[\s\S]*$/i, "")
-    .replace(/\s+/g, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+/g, " ")
     .trim();
 }
 
@@ -264,18 +284,15 @@ function extractErrorCodes(message: string): string[] {
   const codes = message.match(upperErrorCodePattern) ?? [];
   const bracketCode = message.match(bracketErrorCodePattern)?.[1];
   const reportedCodes =
-    message
-      .match(/（错误码：([^）]+)）/)?.[1]
-      ?.split("→")
-      .map((code) => code.trim())
-      .filter(Boolean) ?? [];
+    [...message.matchAll(/(?:（错误码：|(?:^|\n)错误码：)([^）\n]+)）?/g)]
+      .flatMap(match => match[1].split("→").map(code => code.trim()).filter(Boolean));
   return bracketCode ? [bracketCode, ...codes, ...reportedCodes] : [...codes, ...reportedCodes];
 }
 
 function translateErrorMessage(message: string): string {
   if (!message) return "";
-  if (message.includes("（错误码：")) {
-    return message.replace(/（错误码：[^）]+）\s*$/, "").trim();
+  if (message.includes("（错误码：") || /(?:^|\n)错误码：/.test(message)) {
+    return message.replace(/（错误码：[^）]+）/g, "").replace(/(?:^|\n)错误码：[^\n]+/g, "").trim();
   }
 
   const bracketCode = message.match(bracketErrorCodePattern)?.[1];
@@ -307,6 +324,27 @@ function translateErrorMessage(message: string): string {
 }
 
 function translateActionableError(code: string, detail: string): string | undefined {
+  if (/^KUAISHOU_DRAMA_IMAGE_(?:CROP|UPLOAD)/.test(code) && errorCodeDescriptions[code]) {
+    return `${errorCodeDescriptions[code]}。\n处理建议：检查快手页面是否出现裁剪窗口或图片错误提示；更新软件后重试，仍失败请提供任务编号和文件读取诊断。`
+      + (detail ? `\n技术信息：${detail}` : "");
+  }
+  if (code === "poster-candidates-ambiguous") {
+    const candidates = detail.match(/候选[：:]([\s\S]*)/)?.[1]?.trim();
+    return "素材已下载，但没有识别出可用封面。\n"
+      + "原因：图片没有明确标注为封面，现有候选也不符合自动选择规则。\n"
+      + "处理建议：将要使用的图片改名为“封面”，或放入单独的“封面”文件夹后重试。"
+      + (candidates ? `\n候选：${candidates}` : "");
+  }
+  if (code === "poster-landscape-only") return "没有找到可用封面。\n原因：候选图片都是横图，且没有明确标注封面。\n处理建议：开启 AI 封面兜底并补齐剧目简介，或提供一张标注为“封面”的图片后重试";
+  if (/^poster-download-(?:missing|invalid|stopped|status)$/.test(code)) {
+    const reasons: Record<string, string> = {
+      "poster-download-missing": "封面文件尚未下载到本地",
+      "poster-download-invalid": "封面没有下载完整，或图片文件已经损坏",
+      "poster-download-stopped": "百度网盘中的封面下载已暂停或失败",
+      "poster-download-status": "无法获取百度网盘的下载状态",
+    };
+    return `封面准备失败。\n原因：${reasons[code]}。\n处理建议：打开百度网盘客户端，确认已经登录并完成封面下载后重试。\n下载详情：${detail}`;
+  }
   if (code === "BAIDU_NETDISK_CLIENT_RESTART_REQUIRED") {
     return '无法连接百度网盘客户端，暂时不能下载素材。请点击软件顶部的“网盘”状态，打开连接管理，点击“启动并连接”；若客户端已打开，点击“重启连接”。完成网盘登录，确认显示“已连接”后，再重试失败任务。无需修改发布账号';
   }
@@ -418,6 +456,21 @@ function translateActionableError(code: string, detail: string): string | undefi
   return undefined;
 }
 
+function errorRecoveryAdvice(codes: string[]): string | undefined {
+  const code = codes[codes.length - 1] ?? "";
+  if (/TASK_REPORT_FAILED|ACCOUNT_TASK_REPORT_FAILED/.test(code)) return "任务可能已处理完成。请先核对平台结果，再补报任务状态，避免重复发布";
+  if (/AI_.*(?:TEXT_)?VALIDATION_FAILED/.test(code)) return "检查生成封面上的剧名和文字是否正确，修正剧目资料或更换封面后重试";
+  if (/FORM_INVALID|FORM_ERROR|VALIDATION_FAILED|VALIDATION_ERROR/.test(code)) return "打开对应平台的任务页面，按页面提示补齐或修改资料后重试";
+  if (/FILE_NOT_FOUND|FILES_MISSING|COVER_FILE_REQUIRED|COVER_SOURCE_REQUIRED/.test(code)) return "检查素材目录，补齐提示中缺少的视频或封面后重试";
+  if (/ROOT_REQUIRED|DIR_REQUIRED/.test(code)) return "在平台配置中选择有效的本地素材目录后重试";
+  if (/CLAIMED_.*MISMATCH/.test(code)) return "检查当前登录的平台账号是否与任务一致；如一致，请提供任务编号联系维护人员核对";
+  if (/TASK_INVALID|CONFIG_INVALID|PAYLOAD_INVALID|RESPONSE_DATA_REQUIRED/.test(code)) return "检查任务资料是否完整；资料无误仍失败时，请提供任务编号联系维护人员核对后台返回的数据";
+  if (/FIELD_NOT_FOUND|INPUT_NOT_FOUND|OPTION_NOT_FOUND|BUTTON_NOT_FOUND|PAGE_NOT_READY|FORM_NOT_READY|CHECKBOX_NOT_CHECKED/.test(code)) return "确认平台页面已打开且已登录；仍然失败时，请提供页面截图和任务编号，可能需要适配平台页面变化";
+  if (/UPLOAD_FAILED|UPLOAD_TIMEOUT|DOWNLOAD_FAILED|DOWNLOAD_TIMEOUT/.test(code)) return "先检查网络和源文件能否正常打开，再查看平台页面或网盘中的失败提示；确认原因后重试";
+  if (/AI_.*(?:FAILED|INVALID|EMPTY|MISSING)/.test(code)) return "检查 AI 服务配置及任务中的剧名、简介；仍失败时，请将此错误详情提供给维护人员";
+  return undefined;
+}
+
 function describeErrorCode(code: string): string | undefined {
   const exact = errorCodeDescriptions[code];
   if (exact) return exact;
@@ -436,6 +489,10 @@ function platformForErrorCode(code: string): string | undefined {
 function translateTechnicalDetail(detail: string, preserveHttpDetail = false): string {
   const normalized = detail.trim();
   if (!normalized) return "";
+  if (/versionResults|成功版本需包含对应\s*coverUrl|新版快手成功回报/.test(normalized)) {
+    return "任务结果保存失败。\n原因：软件回传的版本信息不完整，后台没有接受本次结果；这不代表视频上传失败。\n"
+      + "处理建议：先核对平台上的实际上传结果，再重启软件补报；如仍失败，请提供任务编号联系维护人员。\n后台提示：" + normalized;
+  }
   if (/不是可用百度网盘 CDP|百度网盘 CDP 核心页面不可用/.test(normalized)) {
     return translateActionableError("BAIDU_NETDISK_CLIENT_RESTART_REQUIRED", "")!;
   }
@@ -475,8 +532,9 @@ function translateTechnicalDetail(detail: string, preserveHttpDetail = false): s
     return "网络或服务响应超时，请稍后重试";
   }
   if (/ENOENT|no such file or directory|file not found/i.test(normalized)) {
-    return `未找到所需文件或目录：${normalized}`;
+    return `未找到所需文件或目录。\n处理建议：检查文件是否已下载、移动或删除，确认素材路径正确后重试。\n文件详情：${normalized}`;
   }
+  if (/ENOSPC|no space left on device|disk full/i.test(normalized)) return "素材保存失败：磁盘空间不足。\n处理建议：清理素材所在磁盘，或在配置中换一个有足够空间的素材目录后重试";
   if (/EACCES|EPERM|permission denied/i.test(normalized)) {
     return "文件访问被拒绝，请检查目录权限或文件是否被其他程序占用";
   }
@@ -484,10 +542,10 @@ function translateTechnicalDetail(detail: string, preserveHttpDetail = false): s
     return `平台提示提交失败：${normalized.replace(/^toast error:\s*/i, "").trim()}`;
   }
   if (/strict mode violation/i.test(normalized)) {
-    return "页面上出现了多个同名控件，自动化无法确定操作目标，平台页面结构可能已变化";
+    return "平台页面上出现了多个相同的按钮或输入框，软件无法确定操作哪一个。\n处理建议：先关闭多余弹窗后重试；仍失败时，请提供页面截图联系维护人员，可能需要适配平台页面变化";
   }
   if (isAscii(normalized)) {
-    return `技术信息：${normalized}`;
+    return `原因尚未确认。\n处理建议：先核对任务页面是否有失败提示；如无法确认，请将任务编号和以下详情提供给维护人员。\n技术信息：${normalized}`;
   }
   return normalized;
 }

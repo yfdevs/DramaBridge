@@ -14,6 +14,62 @@ import {
   listLocalOwnershipMaterials,
 } from "../src/index.js";
 
+test("combines original and standard cover folders without counting duplicate copies as extra remote assets", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "mixed-poster-completion-"));
+  assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep));
+  const resourceName = "混合封面";
+  const original = path.join(root, resourceName, "封面和工程文件");
+  const standard = path.join(root, resourceName, "海报封面");
+  try {
+    await mkdir(original, { recursive: true });
+    await mkdir(standard, { recursive: true });
+    await writeFile(path.join(original, "封面A.png"), "cover A");
+    await writeFile(path.join(standard, "封面A.png"), "cover A");
+    const run = () => ensureBaiduNetdiskEpisodeVideos({
+      shareText: "https://pan.baidu.com/s/test", resourceName, localEpisodeVideoRoot: root,
+      episodeCount: 0, downloadEpisodeVideos: false, forceAssetDownload: true,
+      requireAllDiscoveredAssets: true, stableCompletePolls: 1, pollIntervalMs: 1, timeoutMs: 100,
+      downloadShare: async () => ({
+        share: { link: "https://pan.baidu.com/s/test", pwd: "", name: resourceName },
+        localPath: path.join(root, resourceName), downloadRoot: root,
+        expectedPosterImages: 2, completed: false, skippedExisting: false,
+      }),
+    });
+    await assert.rejects(run(), /超时|不完整|未完成/);
+    await writeFile(path.join(standard, "封面B.png"), "cover B");
+    assert.equal((await run()).completed, true);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a cleaned platform material folder is downloaded again instead of reusing completion", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "material-auto-redownload-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const targetRoot = path.join(root, "materials");
+  const resourceName = "清理后自动重下";
+  const source = path.join(root, "native-download");
+  let downloads = 0;
+  const run = () => ensureBaiduNetdiskEpisodeVideos({
+    shareText: "https://pan.baidu.com/s/test", resourceName, localEpisodeVideoRoot: targetRoot,
+    episodeCount: 2, downloadEpisodeVideos: true, downloadAssetMaterials: false,
+    requiredOwnership: { minimumImages: 0 }, requiredOwnershipFiles: 0, requiredPosterImages: 0,
+    requiredAiProductionProofFiles: 0, stableCompletePolls: 1, pollIntervalMs: 1, timeoutMs: 3000,
+    downloadShare: async () => {
+      downloads++;
+      await mkdir(source, { recursive: true });
+      await writeFile(path.join(source, "第1集.mp4"), "video 1");
+      await writeFile(path.join(source, "第2集.mp4"), "video 2");
+      return { share: { link: "https://pan.baidu.com/s/test", pwd: "", name: resourceName }, localPath: source, completed: true, skippedExisting: false };
+    },
+    getDownloadTaskStatus: async () => ({ found: true, localPath: source, completed: true, tasks: [] }),
+  });
+  assert.equal((await run()).completed, true);
+  assert.equal(downloads, 1);
+  assert.equal((await run()).skippedExisting, true);
+  await rm(path.join(targetRoot, resourceName), { recursive: true, force: true });
+  assert.equal((await run()).completed, true);
+  assert.equal(downloads, 2);
+});
+
 test("native byte totals report full-scale download percentages, including zero and completion", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "drama-baidu-progress-"));
   const downloaded = path.join(root, "download");

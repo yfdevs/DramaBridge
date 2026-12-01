@@ -15,6 +15,8 @@ export type AiImageInput =
   | {
       type: "data-url";
       dataUrl: string;
+      /** Original file for diagnostics when the request uses converted image bytes. */
+      sourceFile?: string;
       detail?: AiImageDetail;
     };
 

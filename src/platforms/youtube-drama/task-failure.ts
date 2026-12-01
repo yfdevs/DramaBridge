@@ -3,6 +3,11 @@ import type { YoutubeTask, YoutubeTaskFailure } from "./service";
 export function youtubeTaskFailure(task: YoutubeTask): YoutubeTaskFailure | null {
   if (!task.error) return null;
   const saved = task.progress?.failure;
+  if (saved?.code === "NETWORK_ERROR" && /locator\.(?:click|fill|waitFor):|page\.waitForFunction:/i.test(saved.detail ?? "")) {
+    return {...saved,code:"BROWSER_FORM_ERROR",title:"YouTube 页面操作未完成",
+      reason:"上传表单中的控件未就绪、被弹窗遮挡或页面结构发生变化",
+      action:"查看保留的 Studio 页面并处理提示；若已生成视频草稿，请先核对草稿，避免重复上传"};
+  }
   const storageSource = [task.error, saved?.detail].filter(Boolean).join("\n");
   if (/BAIDU_NETDISK_CLOUD_FULL|百度网盘(?:云端)?空间不足|百度网盘已满/.test(storageSource)) {
     return {

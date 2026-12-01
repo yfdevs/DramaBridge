@@ -141,6 +141,7 @@ def parse_args(argv=None):
     parser.add_argument("--token-file", type=Path, help="此账号的授权文件路径")
     parser.add_argument("--upload-log", type=Path, help="此账号的已上传记录路径")
     parser.add_argument("--no-browser-auth", action="store_true", help="授权无效时提示在网页更新，不打开服务器浏览器")
+    parser.add_argument("--browser-upload", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--proxy", help="HTTP(S) 代理地址（如 http://127.0.0.1:7890），国内网络访问 Google 必需")
     parser.add_argument("--no-upload", action="store_true", help="只分离重混，不上传")
     parser.add_argument("--batch", action="store_true", help="批量处理目录（输入是目录时自动启用）")
@@ -1002,10 +1003,23 @@ def _upload_processed_video(youtube, source: Path, output: Path, thumbnail_sourc
         if args.force_upload:
             checkpoint.unlink(missing_ok=True)
             checkpoint.with_suffix('.rights.json').unlink(missing_ok=True)
-        video_id, url = upload_video(youtube, output, title, args.description,
-                                     args.tags, args.privacy, checkpoint_path=checkpoint)
+        if getattr(args, 'browser_upload', False):
+            ensure_running()
+            print('DRAMAVOX_BROWSER_UPLOAD ' + json.dumps(dict(file=str(output.resolve()), title=title,
+                description=args.description, tags=args.tags, privacy=args.privacy, uploadKey=key), ensure_ascii=False), flush=True)
+            response = json.loads(sys.stdin.readline())
+            if response.get('error'):
+                raise RuntimeError(response['error'])
+            video_id = response['value']['videoId']
+            url = 'https://youtu.be/' + video_id
+        else:
+            video_id, url = upload_video(youtube, output, title, args.description,
+                                         args.tags, args.privacy, checkpoint_path=checkpoint)
         print(f'视频已上传：{url}', flush=True)
     mark_uploaded(log_path, key, video_id)
+    if getattr(args, 'browser_upload', False):
+        print(f"✅ 上传成功：{url}")
+        return True
 
     _, _, _, thumb_path = cache_paths(thumbnail_source, work_dir)
     try:
@@ -1035,6 +1049,8 @@ def _batch_signature(videos: list[Path]) -> str:
 
 
 def _get_youtube_service(args, script_dir: Path):
+    if getattr(args, 'browser_upload', False):
+        return None
     with timed_stage("authorizing", message="准备 YouTube 授权与连接"):
         client_secret = find_client_secret(args.client_secret, script_dir)
         validate_client_secret(client_secret)

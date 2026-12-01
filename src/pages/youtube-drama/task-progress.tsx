@@ -1,4 +1,5 @@
 import { OverflowText } from "@/components/ui/overflow-text";
+import {YoutubeOverallProgress} from "./overall-progress";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 import { YoutubeTaskStatus, youtubeActiveStatuses } from "./task-status";
 import { youtubeTaskFailure } from "./task-failure";
@@ -7,6 +8,8 @@ import {
   youtubeSpeed,
   youtubeTaskElapsed,
   youtubeTaskPercent,
+  youtubeOverallProgress,
+  youtubeTaskStage,
 } from "./task-progress-data";
 
 export const youtubeStageLabels: Record<string, string> = {
@@ -45,21 +48,25 @@ export function YoutubeTaskProgress({
   open,
   showError = true,
   compact = false,
+  running = true,
 }: {
   task: YoutubeTask;
   open?: () => void;
   showError?: boolean;
   compact?: boolean;
+  running?:boolean;
 }) {
   const progress =
     task.progress ??
     (task.status === "processing"
       ? { stage: "preparing", message: "正在启动处理进程，等待阶段信息" }
       : null);
-  const active = youtubeActiveStatuses.includes(task.status);
+  const needsService=!running&&(youtubeActiveStatuses.includes(task.status)||task.status==="queued");
+  const active = running&&youtubeActiveStatuses.includes(task.status);
   const showDetails = active || task.status === "paused" || task.status === "failed";
   const percent = youtubeTaskPercent(task);
-  const elapsed = youtubeTaskElapsed(task);
+  const overall = youtubeOverallProgress(task);
+  const elapsed = running?youtubeTaskElapsed(task):task.progress?.elapsedSeconds;
   const showProgress = showDetails;
   const transfer =
     typeof progress?.transferredBytes === "number" &&
@@ -72,9 +79,10 @@ export function YoutubeTaskProgress({
       : undefined;
   const speed = youtubeSpeed(progress?.speedText);
   const failure = youtubeTaskFailure(task);
+  const resolvedStage = youtubeTaskStage(task);
   const stage =
-    progress?.stage && showDetails
-      ? `${youtubeStageLabels[progress.stage] ?? "处理中"}${progress.episodeIndex && progress.episodeCount ? ` ${progress.episodeIndex}/${progress.episodeCount} 集` : ""}`
+    resolvedStage && showDetails
+      ? `${task.status === "downloading" && (progress?.downloadAttempt ?? 1) > 1 ? "重新下载素材" : youtubeStageLabels[resolvedStage] ?? "处理中"}${progress?.episodeIndex && progress.episodeCount ? ` ${progress.episodeIndex}/${progress.episodeCount} 集` : ""}`
       : "";
   const stalled = active && (progress?.lastAdvanceSeconds ?? 0) >= 30;
   const shimmerStage =
@@ -86,91 +94,52 @@ export function YoutubeTaskProgress({
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result.completedEpisodes ?? 0}/${task.result.episodeCount} 集`
     : undefined;
   if (compact) {
-    const label = task.status === "failed" ? (failure?.title ?? "处理失败") : stage;
-    const secondary = stalled
-      ? "进度暂无变化"
-      : episodes ?? (progress?.stage === "downloading"
-        ? speed
-        : progress?.etaText
-          ? `剩余 ${progress.etaText}`
-          : undefined);
+    const label = needsService?"启动服务后继续":task.status === "failed" ? (failure?.title ?? "处理失败") : stage;
     return (
       <div
-        className={episodes ? "flex min-w-0 flex-col gap-1 text-xs" : "flex min-w-0 items-center gap-2 text-xs"}
-        title={[
-          stage,
-          episodes,
-          failure ? `${failure.reason}\n${failure.action}` : progress?.message,
-          transfer,
-          speed,
-          progress?.etaText,
-          stalled ? `已 ${Math.floor(progress!.lastAdvanceSeconds!)} 秒未推进` : "",
-        ]
-          .filter(Boolean)
-          .join("\n")}
+        className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs"
       >
-        <div className={`flex h-5 min-w-0 items-center gap-2 ${episodes ? "w-full" : "flex-1"}`}>
           <OverflowText as="span"
+            title={[stage,episodes,failure?`${failure.reason}\n${failure.action}`:progress?.message,transfer,speed].filter(Boolean).join("\n")}
             className={`min-w-0 flex-1 truncate ${task.error ? "text-destructive" : "text-muted-foreground"} ${shimmerStage ? "motion-safe:shimmer" : ""}`}
           >
             {label || "—"}
           </OverflowText>
-          {showProgress && percent !== null && (
-            <span className="shrink-0 tabular-nums">{Number(percent.toFixed(1))}%</span>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+          <YoutubeOverallProgress task={task} running={running} />
+          <span aria-label="任务总进度百分比" className="w-11 shrink-0 text-right tabular-nums">{Number(overall.percent.toFixed(1))}%</span>
         </div>
-        {((showProgress && percent !== null) || secondary) && (
-          <div className={`flex h-4 min-w-0 items-center gap-2 ${episodes ? "w-full" : "flex-1"}`}>
-            {showProgress && percent !== null && (
-              <div
-                role="progressbar"
-                aria-label={`${task.payload.resourceName}当前阶段进度`}
-                aria-valuenow={percent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                className="h-1 min-w-4 flex-1 overflow-hidden rounded-full bg-muted"
-              >
-                <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
-              </div>
-            )}
-            {secondary && (
-              <OverflowText as="span"
-                className={`truncate tabular-nums ${stalled ? "text-[var(--youtube-warning-text)]" : "text-muted-foreground"}`}
-              >
-                {secondary}
-              </OverflowText>
-            )}
-          </div>
-        )}
       </div>
     );
   }
   return (
     <div className="min-w-0 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <YoutubeTaskStatus status={task.status} />
-        {showProgress && percent !== null && (
+        <YoutubeTaskStatus status={task.status} running={running} />
+        {showProgress && (
           <span
             className="tabular-nums text-muted-foreground"
             title={task.status === "completed" ? "任务已完成" : "当前阶段进度"}
           >
-            {Number(percent.toFixed(1))}%
+            {percent === null ? "等待进度" : `${Number(percent.toFixed(1))}%`}
           </span>
         )}
       </div>
-      {showProgress && percent !== null && (
+      {needsService&&<p className="mt-2 text-muted-foreground">服务未启动，任务未执行。当前进度为上次记录，启动服务后继续。</p>}
+      {showProgress && (
         <div
           role="progressbar"
           aria-label={`${task.payload.resourceName}当前阶段进度`}
-          aria-valuenow={percent}
+          aria-valuenow={percent ?? undefined}
+          aria-valuetext={percent === null ? "正在准备，等待进度数据" : undefined}
           aria-valuemin={0}
           aria-valuemax={100}
           className="mt-2 h-1 overflow-hidden rounded-full bg-muted"
         >
-          <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
+          {percent !== null && <div className="h-full rounded-full bg-blue-600 dark:bg-blue-400" style={{ width: `${percent}%` }} />}
         </div>
       )}
-      {progress?.stage && showDetails && (
+      {stage && showDetails && (
         <p className="mt-1.5 font-medium">
           <span className={shimmerStage ? "motion-safe:shimmer" : undefined}>{stage}</span>
         </p>
@@ -183,11 +152,6 @@ export function YoutubeTaskProgress({
           )}
           {transfer && <span>{transfer}</span>}
           {speed && progress?.stage === "downloading" && <span>{speed}</span>}
-          {progress?.etaText && (
-            <span>
-              {progress.etaScope === "item" ? "本集剩余" : "预计剩余"} {progress.etaText}
-            </span>
-          )}
           {progress?.totalItems && !progress.episodeIndex ? (
             <span>
               {progress.completedItems ?? 0} / {progress.totalItems} 项

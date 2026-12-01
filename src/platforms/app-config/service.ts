@@ -4,6 +4,9 @@ export type ExternalApiStatus = { running: boolean; baseUrl?: string; error?: st
 export type ExternalApiConfigResult = { config: ExternalApiConfig; status: ExternalApiStatus };
 
 export type GlobalAppConfig = {
+  backendBaseUrl: string;
+  backendUsername: string;
+  backendPassword: string;
   theme: AppTheme;
   aiApiKey: string;
   aiBaseURL: string;

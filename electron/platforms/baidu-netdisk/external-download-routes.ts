@@ -77,7 +77,7 @@ export function createExternalDownloadRoutes(options: {
     if (match) {
       const taskId = match[1]!;
       if (method === "GET" && !match[2]) {
-        const task = manager().get(taskId);
+        const task = manager().getAvailable(taskId);
         return {
           data: {
             ...publicTask(task),

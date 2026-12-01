@@ -160,7 +160,9 @@ test("retains all eight failed versions in the formatted report", async () => {
     }),
     (error: unknown) => {
       const report = formatAutomationErrorReport(error, { maxLength: 10_000 });
-      assert.ok(report.length > 1_000);
+      assert.equal(report.split("视频上传失败".repeat(80)).length - 1, 1, "identical reasons appear only once");
+      assert.match(report, /失败原因（8 个版本）：\n/);
+      assert.match(report, /受影响版本：\n- 广告版1/);
       for (let index = 1; index <= 8; index += 1)
         assert.ok(report.includes(`广告版${index}“测试剧${index}”`));
       assert.equal(formatAutomationErrorReport(report, { maxLength: 10_000 }), report);

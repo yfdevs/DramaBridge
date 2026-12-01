@@ -18,6 +18,9 @@ def describe_failure(message, stage=None, exit_code=None):
     text = str(message)
     lower = text.lower()
     rules = [
+        ('BROWSER_UPLOAD_UNCONFIRMED', ('上次网页上传结果待核对', '未能识别新视频编号', '浏览器上传超时'),
+         '网页上传结果待核对', '上传页面未返回可确认的保存结果，视频可能已生成草稿或已保存。',
+         '到所选频道的 YouTube Studio 核对视频；已识别的视频会阻止重复上传，请保留任务和错误详情。'),
         ('NETDISK_CLOUD_FULL', ('baidu_netdisk_cloud_full', '百度网盘云端空间不足', '百度网盘空间不足', '百度网盘已满'),
          '百度网盘云端空间不足', '百度网盘没有足够的云端空间保存或转存素材。', '清理百度网盘空间或扩容后重试；清理本地磁盘无法解决云端空间不足。'),
         ('MATERIAL_DISK_FULL', ('baidu_netdisk_disk_full', '本地素材盘空间不足'),
@@ -48,6 +51,8 @@ def describe_failure(message, stage=None, exit_code=None):
          '本地磁盘空间不足', '无法继续保存下载素材或处理文件。', '释放素材目录或运行数据目录所在本地磁盘的空间后重试。'),
         ('OUT_OF_MEMORY', ('out of memory', 'memoryerror', 'bad_alloc', '内存不足'),
          '可用内存不足', '视频处理无法分配足够的内存。', '关闭占用内存较多的程序，减少同时运行的任务后重试。'),
+        ('BROWSER_FORM_ERROR', ('locator.click:', 'locator.fill:', 'locator.waitfor:', 'page.waitforfunction:', 'youtube 未进入视频详情', '等待 youtube 视频选择入口超时'),
+         'YouTube 页面操作未完成', '上传表单中的控件未就绪、被弹窗遮挡或页面结构发生变化。', '查看保留的 Studio 页面并处理提示；若已生成视频草稿，请先核对草稿，避免重复上传。'),
         ('NETWORK_ERROR', ('connectionerror', 'connection reset', 'proxyerror', 'timed out', 'timeout', 'sslerror', '网络连接错误', '无法连接 google', '令牌服务暂时不可用', '授权校验服务暂时不可用'),
          '无法连接 Google', 'Google 连接失败或响应超时，当前结果不能证明授权已失效。', '检查网络和 YouTube 代理设置，连接恢复后重试。'),
         ('DEPENDENCY_MISSING', ('no module named', 'modulenotfounderror', '未找到 ffmpeg', '未找到 ffprobe'),

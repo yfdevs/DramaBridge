@@ -722,7 +722,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
               <span>每页</span>
               <CompactSelect
                 ariaLabel="每页显示数量"
-                className="w-20"
+                className="w-20 data-[size=sm]:h-6 py-0 text-xs [&_svg]:size-3"
                 options={pageSizeOptions.map((size) => ({ value: size, label: `${size} 条` }))}
                 value={pageSize}
                 onValueChange={setPageSize}
@@ -736,7 +736,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
             <div className="flex items-center gap-1">
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon-xs"
                 variant="ghost"
                 disabled={currentPage === 1}
                 aria-label="首页" title="首页"
@@ -746,7 +746,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
               </Button>
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon-xs"
                 variant="outline"
                 disabled={currentPage === 1}
                 aria-label="上一页" title="上一页"
@@ -759,7 +759,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
               </span>
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon-xs"
                 variant="outline"
                 disabled={currentPage === totalPages}
                 aria-label="下一页" title="下一页"
@@ -769,7 +769,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
               </Button>
               <Button
                 type="button"
-                size="icon-sm"
+                size="icon-xs"
                 variant="ghost"
                 disabled={currentPage === totalPages}
                 aria-label="末页" title="末页"

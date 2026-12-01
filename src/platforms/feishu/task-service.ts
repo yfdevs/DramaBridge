@@ -1,3 +1,4 @@
+import { createRpaTasksService } from "../shared/rpa-tasks";
 import type { FeishuRunnerState } from "./task-types";
 
 export type FeishuTaskService = ReturnType<typeof createFeishuTaskService>;
@@ -7,6 +8,7 @@ export function createFeishuTaskService(channel: string) {
     return window.ipcRenderer.invoke(`${channel}:${action}`) as Promise<FeishuRunnerState>;
   };
   return {
+    tasks: createRpaTasksService(channel),
     workspace: () => invoke("workspace"),
     start: () => invoke("start"),
     pause: () => invoke("pause"),

@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import type { TableSnapshot } from "@dramabridge/feishu";
+import type { TableSnapshot } from "@dramabridge/folio";
 import type { AccountSyncState } from "../../../src/platforms/kuaishou-drama/account-sync-service";
 import { trpcIpc as ipcMain } from "../../ipc";
-import { configuredFeishuTables, readFeishuSettings, lockFeishuSettings } from "../../integrations/feishu";
+import { getKuaishouSyncTable, getKuaishouSyncTableInfo } from "./folio";
+import { logMain } from "../../main-logger";
+import { configureKuaishouSyncTable } from "./folio-template";
 import { isPendingSyncTask, runSyncTaskPage, selectSyncSource, type SyncSourceAccount } from "./account-sync-tasks";
 
-const sheetName = "快手账号同步";
 export function syncColumns(table: TableSnapshot) {
   const headers = table.headers.map(item => item.trim());
   for (const name of ["剧名", "来源账号", "同步账号", "同步状态", "备注"]) {
@@ -24,12 +25,17 @@ export async function stopKuaishouAccountSync() {
   await cycle;
   await close?.(); close = undefined;
   state.stopping = false; state.message = "同步已停止";
-  lockFeishuSettings("kuaishou-account-sync", false);
 }
 
 export function registerKuaishouAccountSyncHandlers(options: {
+  listAccounts: () => Promise<SyncSourceAccount[]>;
   prepare: (id: string) => Promise<SyncSourceAccount & { credentialStatePath: string; userDataDir: string }>;
 }) {
+  void getKuaishouSyncTable().then(async table => {
+    const accounts = await options.listAccounts();
+    await configureKuaishouSyncTable(table, accounts);
+  }).catch(error => logMain("error", "Kuaishou Folio table initialization failed", error));
+  ipcMain.handle("kuaishou-drama:account-sync:table", () => getKuaishouSyncTableInfo());
   ipcMain.handle("kuaishou-drama:account-sync:status", () => ({ ...state }));
   ipcMain.handle("kuaishou-drama:account-sync:stop", async () => { await stopKuaishouAccountSync(); return { ...state }; });
   ipcMain.handle("kuaishou-drama:account-sync:start", async (_event, input: unknown) => {
@@ -37,11 +43,10 @@ export function registerKuaishouAccountSyncHandlers(options: {
     if (!Array.isArray(input) || !input.length || input.some(id => typeof id !== "string" || !id.trim())) throw new Error("请选择至少一个来源账号");
     const ids = [...new Set(input as string[])];
     starting = true;
-    lockFeishuSettings("kuaishou-account-sync", true);
     try {
-      const tables = configuredFeishuTables();
-      const url = readFeishuSettings().tableUrl;
-      await tables.read(url, sheetName).then(syncColumns);
+      const tables = await getKuaishouSyncTable();
+      await configureKuaishouSyncTable(tables, await options.listAccounts());
+      await tables.read().then(syncColumns);
       const accounts: Array<SyncSourceAccount & { credentialStatePath: string; userDataDir: string }> = [];
       for (const id of ids) accounts.push(await options.prepare(id));
       const runtime = await import("@dramabridge/kuaishou-drama-automation");
@@ -55,7 +60,6 @@ export function registerKuaishouAccountSyncHandlers(options: {
           if (!state.running) return;
           state.running = false; clearTimeout(timer);
           state.error = `“${account.accountName}”的同步浏览器已关闭，请重新启动同步`;
-          if (!cycle) lockFeishuSettings("kuaishou-account-sync", false);
         });
       }
       if ([...sessions.values()].some(session => !session.isConnected())) throw new Error("来源账号浏览器已关闭，请重新启动同步");
@@ -66,14 +70,15 @@ export function registerKuaishouAccountSyncHandlers(options: {
         const columns = syncColumns(snapshot);
         return isPendingSyncTask({ source: values[columns.source] || "", title: values[columns.title] || "", status: values[columns.status] || "" });
       };
-      const keyFor = (table: TableSnapshot, values: string[], id: string) => {
+      const keyFor = (table: TableSnapshot, row: TableSnapshot["rows"][number], id: string) => {
+        const values = row.values;
         const c = syncColumns(table);
         const targets = [...new Set((values[c.targets] || "").split(/[,，;；\n]+/).map(value => value.trim()).filter(Boolean))].sort();
-        return createHash("sha256").update(JSON.stringify([table.spreadsheet, table.sheet.sheet_id, id, values[c.title]?.trim(), targets])).digest("hex");
+        return createHash("sha256").update(JSON.stringify([table.spreadsheet, table.sheet.sheet_id, row.id, id, values[c.title]?.trim(), targets])).digest("hex");
       };
       const scan = async () => {
         state.error = undefined;
-        const table = await tables.read(url, sheetName);
+        const table = await tables.read();
         const c = syncColumns(table);
         for (const row of table.rows) {
           if (!state.running) break;
@@ -82,9 +87,9 @@ export function registerKuaishouAccountSyncHandlers(options: {
           try { account = selectSyncSource(row.values[c.source] || "", accounts); }
           catch (error) {
             // Re-find the unchanged task before writing a source-selection error.
-            const fresh = await tables.read(url, sheetName);
+            const fresh = await tables.read();
             const fc = syncColumns(fresh);
-            const unchanged = fresh.rows.filter(item => ["title", "source", "targets"].every(key => item.values[fc[key as keyof typeof fc]] === row.values[c[key as keyof typeof c]]));
+            const unchanged = fresh.rows.filter(item => item.id === row.id && ["title", "source", "targets"].every(key => item.values[fc[key as keyof typeof fc]] === row.values[c[key as keyof typeof c]]));
             if (unchanged.length !== 1) throw new Error("来源账号缺失的任务存在重复行或已被修改，请先修正工作表");
             const target = unchanged[0]!;
             if (!isPendingRow(fresh, target.values)) continue;
@@ -98,7 +103,7 @@ export function registerKuaishouAccountSyncHandlers(options: {
             try { return selectSyncSource(values[syncColumns(snapshot).source] || "", accounts)?.accountId === id; }
             catch { return false; }
           };
-          const key = keyFor(table, row.values, id);
+          const key = keyFor(table, row, id);
           let entry = pendingWritebacks.get(key);
           state.current = row.values[c.title]; state.currentAccountName = account.accountName; state.message = `正在同步：${account.accountName} / ${state.current}`;
           if (!entry) {
@@ -115,9 +120,9 @@ export function registerKuaishouAccountSyncHandlers(options: {
             }
             pendingWritebacks.set(key, entry);
           }
-          const fresh = await tables.read(url, sheetName);
+          const fresh = await tables.read();
           const freshColumns = syncColumns(fresh);
-          const rows = fresh.rows.filter(item => isPendingRow(fresh, item.values) && belongsToAccount(fresh, item.values) && keyFor(fresh, item.values, id) === key);
+          const rows = fresh.rows.filter(item => isPendingRow(fresh, item.values) && belongsToAccount(fresh, item.values) && keyFor(fresh, item, id) === key);
           if (!rows.length) { pendingWritebacks.delete(key); continue; }
           const target = rows[0]!;
           await tables.writeCells(fresh, target.number, [
@@ -133,11 +138,10 @@ export function registerKuaishouAccountSyncHandlers(options: {
         cycle = scan().catch(error => { state.error = error instanceof Error ? error.message : String(error); state.message = "读取或回写失败，5 秒后重试"; }).finally(() => {
           cycle = undefined;
           if (state.running) timer = setTimeout(tick, 5_000);
-          else lockFeishuSettings("kuaishou-account-sync", false);
         });
       };
       tick(); return { ...state };
-    } catch (error) { await close?.(); close = undefined; lockFeishuSettings("kuaishou-account-sync", false); throw error; }
+    } catch (error) { await close?.(); close = undefined; throw error; }
     finally { starting = false; }
   });
 }

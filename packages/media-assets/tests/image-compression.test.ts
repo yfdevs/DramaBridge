@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import sharp from "sharp";
+import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import { compressImageForUpload } from "../src/index.js";
 
 test("keeps an image unchanged when it does not exceed the compression threshold", async () => {
@@ -34,6 +35,7 @@ test("compresses an oversized image below the configured target", async () => {
     await sharp({
       create: { width: 1_200, height: 800, channels: 3, background: "#597aa3" },
     }).png({ compressionLevel: 0 }).toFile(inputFile);
+    await writeAiImageSource(inputFile, { name: "原图.png", netdiskPath: "/测试剧/封面/原图.png", originalFile: inputFile });
     const prepared = await compressImageForUpload({
       inputFile,
       outputDir: path.join(directory, "output"),
@@ -44,6 +46,7 @@ test("compresses an oversized image below the configured target", async () => {
     assert.equal(prepared.compressed, true);
     assert.match(prepared.file, /\.jpg$/u);
     assert.ok((await stat(prepared.file)).size <= 80_000);
+    assert.equal((await readAiImageSource(prepared.file))?.netdiskPath, "/测试剧/封面/原图.png");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { isStaleTaskError, type TaskWatchdog } from "@dramabridge/automation-logging";
 import {
   findLocalEpisodeVideos,
@@ -437,7 +438,10 @@ export class TaskWorkerPool {
       },
     ) as Promise<void>;
 
-    return lifecycle;
+    return lifecycle.finally(async () => {
+      await preparation.catch(() => undefined);
+      releaseLocalMaterial(baiduNetdiskResource);
+    });
   }
 
   private async reserveChannelForPublish(worker: AccountWorkerControl, signal = worker.abortController.signal) {

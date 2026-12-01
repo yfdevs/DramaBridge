@@ -21,6 +21,9 @@ catalog:
 minimumReleaseAgeExclude:
   - thinking-orbs@0.1.1
   - electron@44.9.3
+  - '@earendil-works/pi-ai@1.6.1'
+  - '@earendil-works/pi-schema@1.6.1'
+  - '@earendil-works/pi-telemetry@1.6.1'
 overrides:
   # Recharts pins the older shim whose peer range excludes React 19.
   recharts>use-sync-external-store: 1.7.0

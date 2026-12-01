@@ -26,7 +26,7 @@ export async function startPinduoduoDramaRuntime(
   if (!options.userDataDir) {
     throw new Error("Pinduoduo drama userDataDir is required.");
   }
-  if (!options.uploadRecords) throw new Error("请先连接拼多多飞书任务表");
+  if (!options.uploadRecords) throw new Error("请先连接拼多多后端任务服务");
 
   const userDataDir = options.userDataDir;
   let running = true;
@@ -40,6 +40,7 @@ export async function startPinduoduoDramaRuntime(
   const stopController = new AbortController();
   const uploadQueue = new PinduoduoUploadQueue(pinduoduoTaskPollIntervalMs(options));
   let lastSubmitAt = 0;
+  let nextMaintenanceAt = 0;
   const cycleOptions: PinduoduoDramaRuntimeOptions = {
     ...options,
     signal: stopController.signal,
@@ -99,6 +100,17 @@ export async function startPinduoduoDramaRuntime(
             await waitForNextTaskPoll(10_000);
             continue;
           }
+          if (options.backgroundMaintenance && Date.now() >= nextMaintenanceAt) {
+            // Run between upload cycles; never launch a second persistent account context.
+            try {
+              await options.backgroundMaintenance(cycleContext, cycleOptions);
+              nextMaintenanceAt = Date.now() + 30 * 60_000;
+            } catch (error) {
+              nextMaintenanceAt = Date.now() + 5 * 60_000;
+              log(options, "error", "runtime", "background repair collection failed; retry scheduled", { error });
+            }
+            if (!running || stopController.signal.aborted) break;
+          }
           const uploaded = await runApprovedShortplayCycle(cyclePage, cycleContext, cycleOptions, uploadQueue);
           lastError = undefined;
           log(options, "info", "runtime", "approved shortplay cycle completed", { uploaded });
@@ -114,7 +126,7 @@ export async function startPinduoduoDramaRuntime(
           }
         }
         if (!running) break;
-        await waitForNextTaskPoll(cycleFailed ? 15_000 : uploadQueue.nextDelayMs);
+        await waitForNextTaskPoll(Math.min(cycleFailed ? 15_000 : uploadQueue.nextDelayMs, options.backgroundMaintenance ? Math.max(1000, nextMaintenanceAt - Date.now()) : Infinity));
       }
     })();
   }

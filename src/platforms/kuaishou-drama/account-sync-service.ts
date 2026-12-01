@@ -7,6 +7,7 @@ async function invoke<T>(action: string, ...args: unknown[]): Promise<T> {
   return window.ipcRenderer.invoke(`kuaishou-drama:account-sync:${action}`, ...args) as Promise<T>;
 }
 export const kuaishouAccountSyncService = {
+  table: () => invoke<{ url: string; lanUrls: string[] }>("table"),
   status: () => invoke<AccountSyncState>("status"),
   start: (accountIds: string[]) => invoke<AccountSyncState>("start", accountIds),
   stop: () => invoke<AccountSyncState>("stop"),

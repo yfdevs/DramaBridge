@@ -246,7 +246,12 @@ test(
         const sharedId = JSON.parse(form.get("fid_list")!)[0];
         const sharedRoot = [...files.values()].find((file) => file.fs_id === sharedId)!.path;
         const title = path.posix.basename(sharedRoot).replace(/-60%$/, "");
-        assert.ok(files.has(`${sharedRoot}/成片/${title}-第1集.mp4`));
+        if (files.get(sharedRoot)!.isdir) assert.ok(files.has(`${sharedRoot}/成片/${title}-第1集.mp4`));
+        else {
+          assert.equal(sharedRoot, "/快手_二创集合/原剧/封面链接-60%/封面/原剧.png");
+          assert.equal(JSON.parse(form.get("fid_list")!).length, 1, "cover address must share one verified image only");
+          assert.match(form.get("pwd")!, /^[a-f0-9]{4}$/);
+        }
         return { errno: 0, shareid: 123 + shares, link: `https://pan.baidu.com/s/1test${shares}` };
       }
       throw new Error(`Unhandled test URL ${rawUrl}`);
@@ -519,6 +524,16 @@ test(
       assert.equal(unshared.verifiedEntries.length, 3);
       assert.ok(unshared.verifiedEntries.every(file => file.fs_id && file.md5 && file.size > 0));
       assert.equal(fileCommits, 3);
+
+      const coversOnly = path.join(directory, "covers-only");
+      await mkdir(path.join(coversOnly, "封面"), { recursive: true });
+      await writeFile(path.join(coversOnly, "封面", "原剧.png"), cover);
+      const coverResult = await uploadBaiduNetdiskDirectory({ ...options, localDirectory: coversOnly,
+        remoteDirectory: "/快手_二创集合/原剧/封面链接-60%", createShare: false, createFileShares: true, verifiedFiles: [] });
+      assert.equal(coverResult.shareUrl, "", "never share an intermediate cover folder");
+      assert.equal(coverResult.fileShares?.length, 1);
+      assert.equal(coverResult.fileShares?.[0].path, "/快手_二创集合/原剧/封面链接-60%/封面/原剧.png");
+      assert.match(coverResult.fileShares![0].shareUrl, /^https:\/\/pan\.baidu\.com\/s\/1test5\?pwd=[a-f0-9]{4}$/);
 
     } finally {
       for (const socket of sockets.clients) socket.terminate();

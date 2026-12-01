@@ -1,7 +1,7 @@
 import type { ShortplayApplyRecord } from "../app/shortplay-manage-page.js";
 import type { PinduoduoUploadRecord, PinduoduoUploadRecordStage } from "./pinduoduo-upload-records-types.js";
 
-/** Injected by the desktop platform. All durable task state lives in Feishu. */
+/** Injected by the desktop platform. All durable task state lives in the backend. */
 export interface PinduoduoUploadStore {
   resolveResource(id: number): Promise<string>;
   upsertFromApprovedList(records: ShortplayApplyRecord[]): Promise<void>;

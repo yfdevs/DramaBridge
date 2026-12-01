@@ -19,6 +19,8 @@ const targetPlatform = packagingTarget(process.argv.slice(2));
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(rootDir, ".cache", "playwright-browsers");
 // Keep this aligned with Electron externals and dependencies loaded through dynamic require.
 const runtimeDependencyNames = [
+  "@folio/sdk",
+  "@modelcontextprotocol/server-filesystem",
   "@napi-rs/canvas",
   "better-sqlite3",
   "electron-store",
@@ -221,6 +223,7 @@ async function writeHoistedPnpmConfig() {
 
 async function writePackageJson() {
   const packageJson = await readJson(packageJsonPath);
+  const scriptAiPackage = await readJson(path.join(rootDir, "packages", "drama-script-ai", "package.json"));
   const installedPlaywrightPackage = await readJson(
     path.join(rootDir, "node_modules", "playwright", "package.json"),
   );
@@ -232,9 +235,9 @@ async function writePackageJson() {
     const version =
       name === "playwright"
         ? installedPlaywrightPackage.version
-        : packageJson.dependencies?.[name] ?? packageJson.optionalDependencies?.[name];
+        : packageJson.dependencies?.[name] ?? packageJson.optionalDependencies?.[name] ?? scriptAiPackage.dependencies?.[name];
     if (!version) throw new Error(`Runtime dependency is missing from package.json: ${name}`);
-    return [name, version];
+    return [name, name === "@folio/sdk" && version.startsWith("file:") ? `file:${path.resolve(rootDir, version.slice(5)).replaceAll("\\", "/")}` : version];
   }));
 
   await writeFile(path.join(stagingDir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { pinduoduoFullSourceDefaults } from "@/platforms/pinduoduo-drama/defaults";
 import {
   ConfigSection,
   ConfigurationPageFrame,
@@ -11,10 +13,9 @@ import {
 } from "@/platforms/pinduoduo-drama/service";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/notifications";
-import { PINDUODUO_DEFAULT_SOURCE_TABLE_URL } from "@/platforms/pinduoduo-drama/defaults";
 
 const emptyConfig: PinduoduoDramaConfig = {
-  sourceTableUrl: PINDUODUO_DEFAULT_SOURCE_TABLE_URL,
+  ...pinduoduoFullSourceDefaults,
   accountProfileName: "default",
   creatorName: "",
   browserExecutablePath: "",
@@ -29,13 +30,12 @@ const emptyConfig: PinduoduoDramaConfig = {
 
 const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
   {
-    title: "素材来源",
-    description: "",
-    fields: [{
-      key: "sourceTableUrl",
-      label: "飞书表格链接",
-      description: "按剧名查找全集链接，表格只需可读权限",
-    }],
+    title: "全集链接",
+    description: "自动查询进度表和新剧表，按剧名匹配。进度表优先，本地导入优先于飞书。",
+    fields: [
+      { key: "sourceCacheDays", label: "飞书缓存天数", type: "number", suffix: "天", min: 1, step: 1,
+        description: "默认 3 天，到期后重新获取。本地导入长期保留。" },
+    ],
   },
   {
     title: "浏览器",
@@ -64,14 +64,14 @@ const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
         key: "taskPollIntervalMinutes",
         label: "任务检查间隔",
         type: "number",
-        description: "多久检查一次新任务和审核结果",
+        description: "检查新任务和审核结果的频率",
         suffix: "分钟",
         min: 1,
         step: 1,
       },
       {
         key: "videoUploadTimeoutMinutes",
-        label: "上传时限",
+        label: "单剧上传时限",
         type: "number",
         description: "整部剧上传的最长等待时间",
         suffix: "分钟",
@@ -82,7 +82,7 @@ const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
         key: "baiduNetdiskDownloadRetryAttempts",
         label: "网盘下载重试次数",
         type: "number",
-        description: "下载失败后的重试次数",
+        description: "下载失败后重试，填 0 不重试",
         suffix: "次",
         min: 0,
         step: 1,
@@ -97,7 +97,7 @@ const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
         key: "logRetentionDays",
         label: "日志保留天数",
         type: "number",
-        description: "到期自动清理",
+        description: "自动清理超过保留天数的日志",
         suffix: "天",
         min: 1,
         step: 1,
@@ -107,6 +107,8 @@ const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
 ];
 
 export function PinduoduoDramaConfigurationPage() {
+  const [sourceAction, setSourceAction] = useState<"refresh" | "repair" | "import" | null>(null);
+  const [importSummary, setImportSummary] = useState("");
   const {
     config,
     discardChanges,
@@ -135,6 +137,34 @@ export function PinduoduoDramaConfigurationPage() {
     }
   };
 
+  const runSourceAction = async (action: "refresh" | "repair") => {
+    setSourceAction(action);
+    try {
+      if (action === "refresh") {
+        const result = await pinduoduoDramaService.refreshSource();
+        toast.success("飞书链接已更新", { description: `两张表共 ${result.count} 个剧名` });
+      } else {
+        await pinduoduoDramaService.repairTaskResources();
+        toast.success("任务链接已补齐", { description: "未匹配或冲突的剧目请查看日志" });
+      }
+    } catch (error) {
+      toast.error(action === "refresh" ? "刷新缓存失败" : "补齐任务失败", { description: error instanceof Error ? error.message : String(error) });
+    } finally { setSourceAction(null); }
+  };
+
+  const importSourceCsv = async () => {
+    setSourceAction("import");
+    try {
+      const result = await pinduoduoDramaService.importSourceCsv();
+      if (!result) return;
+      const summary = `本次导入 ${result.count} 部，本地共 ${result.total} 部；跳过 ${result.skipped} 行空白或无效链接。`;
+      setImportSummary(summary + (result.conflicts.length ? ` 同名链接冲突 ${result.conflicts.length} 部：${result.conflicts.join("、")}。请修正 CSV 后重新导入，冲突剧目暂不可使用。` : ""));
+      toast.success("全集链接已导入", { description: summary });
+    } catch (error) {
+      toast.error("导入失败", { description: error instanceof Error ? error.message : String(error) });
+    } finally { setSourceAction(null); }
+  };
+
   return (
     <ConfigurationPageFrame
       hasChanges={hasChanges}
@@ -154,6 +184,21 @@ export function PinduoduoDramaConfigurationPage() {
               <Button disabled={loading} onClick={() => void testBrowserPath()} variant="outline">
                 测试浏览器路径
               </Button>
+            ) : section.title === "全集链接" ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button disabled={loading || hasChanges || sourceAction !== null} variant="outline" onClick={() => void importSourceCsv()}>
+                  {sourceAction === "import" ? "导入中…" : "导入 CSV"}
+                </Button>
+                <Button disabled={loading || hasChanges || sourceAction !== null} variant="outline" onClick={() => void runSourceAction("refresh")}>
+                  {sourceAction === "refresh" ? "更新中…" : "更新飞书链接"}
+                </Button>
+                <Button disabled={loading || hasChanges || sourceAction !== null} variant="outline" onClick={() => void runSourceAction("repair")}>
+                  {sourceAction === "repair" ? "补齐中…" : "补齐任务链接"}
+                </Button>
+                <span className="text-xs text-muted-foreground">{hasChanges ? "请先保存配置" : "补齐任务链接前，请先停止拼多多服务"}</span>
+                <p className="w-full text-xs text-muted-foreground">CSV 可同时选择两张表。再次导入更新同名剧，其他剧目保留。</p>
+                {importSummary && <p role="status" className="w-full break-words text-sm">{importSummary}</p>}
+              </div>
             ) : undefined
           }
           onChange={updateConfig}

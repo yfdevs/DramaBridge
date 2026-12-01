@@ -12,3 +12,36 @@ Pinduoduo short-play automation package.
 - Runtime logging: `src/shared/logger.ts`
 
 Business configuration is passed through runtime or API options. The package does not read business settings from environment variables.
+
+
+## 视频分析
+
+`reviewPinduoduoDramaVideo(input, options)` 接收视频 HTTP(S) 链接、`promptTemplate`、`instructions`；由宿主提供 AI 配置、输出目录、取消信号、`onStep` 和可选的 `transcribe(source, output, signal)`。内置模板 `PINDUODUO_REVIEW_TEMPLATES` 包含内容风险初筛、剧情分析与改剧建议。模板支持 `{{video_url}}`、`{{metadata}}`、`{{transcript}}`、`{{observations}}` 占位符，相关上下文也会自动附加。
+
+流程：限量下载（512MB / 20 分钟）→ FFmpeg 均匀取样（默认约 0.5 秒，最多 240 张，长片自动增大间隔）→ 带近似时间位置的拼图 → 可选语音转写 → 分批图片分析 → 综合报告。生成报告时提供内置文件工具、Bash、ViewImage，以及拼多多的 InspectVideo、SampleVideoFrames 和缓存式 AudioTranscribe。视频工具依赖已有 media-assets 的 FFmpeg/ffprobe 和 sharp，不依赖 WorkBuddy 桌面 UI。当前仅分析，不执行视频改写。
+
+桌面入口在拼多多「视频分析」。模型连接配置和提示词通过 electron-store 保存；运行步骤可订阅，支持取消。结果和证据保存在运行数据目录的 `script-ai-output/video-review-<id>/`。报告、取样图、观察记录、转写结果均作为运行产物保存，不是 app 配置。语音识别由桌面侧复用已配置的剪映；未登录或服务不可用会明确返回音频检查缺失，继续分析画面。
+
+这是一套取样初筛，不是逐帧审核或平台通过保证。没有独立 OCR 或声音事件分类器，视觉模型读取可辨识字幕；音频识别失败不视为无风险。文件工具有目录限制，Bash 不是操作系统沙箱。
+
+验证：`pnpm pinduoduo-drama:video-review:test`；`pnpm --filter @dramabridge/drama-script-ai test`。
+
+## 改剧与违规采集
+
+桌面入口为拼多多「改剧」，应用内只显示账号选择、采集步骤、页数进度和新增/更新数量，并使用可减少的状态动效；明细统一在 Folio 中查看编辑。采集复用上传账号的浏览器登录目录，上传服务和采集互斥。选好账号后可“采集近期”或“补查历史”；首次使用需在打开的浏览器中完成登录验证。
+
+`collectPinduoduoRejectedVideos(runtimeOptions, scanOptions)` 解析创作者身份，再进入 `/home/creator/manage?uid=...` 的“未通过”筛选。只监听正常页面发出的 `/mms/backbone/mcn/video/query` 响应，通过页面控件翻页，不重放签名。每页间隔 3.5 秒；`onPage` 成功后才推进历史游标，异常空页、重复页、身份变化或表格写入失败都会中止本批。长列表恢复时通过平台的翻页跳转控件定位历史页，实际定位时间随进度变化。
+
+采集结果写入 Folio「拼多多改剧」，视频 ID 是唯一主键，保存为完整字符串，不另建主键列。归属主体取正常机构信息响应 `/api/cafe/agency/base_info` 的 `agency_name`，例如“明星说”，不使用创作者或来源账号名称代替。保留有业务意义的 16 列：归属主体、剧名、第几集、总集数、视频标题、视频 ID、原因类型、拒绝原因、处理状态、分析与修改方案、修复文件、补传视频 ID、处理备注、发布时间、采集时间、视频链接。重复采集只更新平台信息，不覆盖人工处理列。
+
+剧名与总集数来自平台短剧目录 `/mms/gaia/topic/list`，按完整剧名和集数标识唯一匹配，绝不按列表行号猜测；模糊或没有目录关联的字段留空。目录按需读取并缓存一天，内部创作者 UID 仅用于身份检查和目录缓存，不作为用户表格列。原因类型为多选彩色标签；每次写入根据已采集原因扩充选项，支持用户补充标签。新类型不会被固定选项拒绝。发布时间、采集时间存储为北京时间的 Excel 日期序列，默认显示 `yyyy-mm-dd hh:mm:ss`，可在 Folio 修改显示格式。
+
+缺少视频 ID 或重复视频 ID 会报错，避免错写其他视频。初始宽表自动合并分析与方案后精简，保留已有记录、处理状态和补传 ID；额外业务列按表头补齐。
+
+定时采集默认关闭，启用后默认每 30 分钟查询近期 5 页，再补查一批历史记录（默认 20 页）。桌面应用需保持运行；上传中顺延，采集报错后暂停定时任务，需要排除问题后手动重新开始。历史进度和定时设置通过 electron-store 保存；可以重置所选账号的历史进度，已有表格记录不删除。发布时间不是审核时间，因此不能只检查近期发布。某视频离开“未通过”列表不自动标记为已通过。
+
+Folio 中的视频链接可用于现有“视频分析”页。平台媒体链接有有效期，过期后重新采集。主进程保留按视频 ID 下载的 IPC（最大 512MB，单次 120 秒），文件保存在运行目录 `repair-videos/<feedId>.mp4`。AI 定位为辅助判断；本功能不自动剪辑、删除视频、申诉或补传，补传列用于追踪后续处理。
+
+验证：`pnpm exec tsx --conditions=development --test tests/electron/pinduoduo-repair-table.test.ts`；采集器测试为 `packages/pinduoduo-drama-automation/tests/repair-collector.test.ts`，通过 `PLAYWRIGHT_BROWSERS_PATH` 指向共享 `.cache/playwright-browsers` 后运行。
+
+改剧采集随拼多多服务自动运行，无需独立选择账号或手动启动。每个服务账号启动后先查近期 5 页、补查历史 20 页，完成后间隔 30 分钟重查；失败 5 分钟后重试。采集在上传任务循环之间复用同一个浏览器，新建独立采集页，关闭采集页不会关闭上传页。服务停止时取消采集，不展示采集进度，结果写入 Folio。

@@ -2,13 +2,20 @@ import { existsSync } from "node:fs";
 import { app, shell, session } from "electron";
 import Store from "electron-store";
 import { createRequire } from "node:module";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   YoutubePythonRuntime,
   YoutubeWebServer,
   YoutubeBrowserSessions,
   applyYoutubeBrowserRights,
+  uploadYoutubeInBrowser,
+  verifyYoutubeStudioChannel,
+  type YoutubeBrowserUpload,
+  type YoutubeUploadCheckpoint,
+  resolveYoutubeBrowserExecutable,
+  testYoutubeBrowserExecutable,
   type YoutubeBrowserCredential,
   type Json,
   type YoutubeSettings,
@@ -20,13 +27,16 @@ import { dispatchInternalBaiduRequest } from "../../local-api";
 import { selectDirectory, playwrightBrowsersPath } from "../shared";
 import { youtubeMediaDirectories } from "./media-tools";
 import { readYoutubeSavedData } from "./saved-data";
+import { openYoutubeBrowserStorage, type YoutubeBrowserStorage } from "./browser-storage";
 
 type Config = YoutubeSettings & {
   pythonExecutable: string;
+  browserExecutablePath:string;
   webPort: number;
 };
 const defaults: Config = {
   pythonExecutable: "",
+  browserExecutablePath:"",
   proxy: "http://127.0.0.1:7897",
   paused: false,
   webPort: 18440,
@@ -34,12 +44,20 @@ const defaults: Config = {
 const runtime = new YoutubePythonRuntime();
 const web = new YoutubeWebServer();
 let store: Store<{ config: Config }> | undefined;
-let browserStore: Store<{ accounts: Record<string, YoutubeBrowserCredential> }> | undefined;
-function browserCredentialsStore(): Store<{ accounts: Record<string, YoutubeBrowserCredential> }> {
-  return (browserStore ??= new Store<{ accounts: Record<string, YoutubeBrowserCredential> }>({
-    name: "youtube-drama-browser-credentials",
-    defaults: { accounts: {} },
-  }));
+let browserStore: Store<YoutubeBrowserStorage> | undefined;
+let browserStoreRoot: string | undefined;
+let uploadJournal: Store<{uploads:Record<string,YoutubeUploadCheckpoint>}> | undefined;
+const googleLogins = new Set<string>();
+function browserCredentialsStore(): Store<YoutubeBrowserStorage> {
+  const root=directories().runDataDir;
+  if(!browserStore||browserStoreRoot!==root){
+    browserStore=openYoutubeBrowserStorage(root,()=>{
+      if(!existsSync(path.join(app.getPath("userData"),"youtube-drama-browser-credentials.json")))return {};
+      return new Store<{accounts:Record<string,YoutubeBrowserCredential>}>({name:"youtube-drama-browser-credentials",defaults:{accounts:{}}}).get("accounts");
+    });
+    browserStoreRoot=root;
+  }
+  return browserStore;
 }
 const browserSessions = new YoutubeBrowserSessions(() => {
   return {
@@ -48,7 +66,10 @@ const browserSessions = new YoutubeBrowserSessions(() => {
     },
     directory: path.join(directories().runDataDir, "browser-profiles-v2"),
     proxy: config().proxy,
+    browserExecutablePath:config().browserExecutablePath,
     all: () => browserCredentialsStore().get("accounts"),
+    savedLogins: () => browserCredentialsStore().get("logins"),
+    writeLogin: (id,value) => browserCredentialsStore().set("logins",{...browserCredentialsStore().get("logins"),[id]:value}),
     read: (id: string) => browserCredentialsStore().get("accounts")[id],
     write: (id: string, credential: YoutubeBrowserCredential | undefined) => {
       const accounts = { ...browserCredentialsStore().get("accounts") };
@@ -88,6 +109,9 @@ function logger() {
 }
 
 function validateConfig(value: Config): Config {
+  if(typeof value.browserExecutablePath!=="string"||value.browserExecutablePath.includes("\0")||value.browserExecutablePath.length>4096)
+    throw new Error("请选择有效的浏览器程序路径");
+  value.browserExecutablePath=value.browserExecutablePath.trim().replace(/^"(.*)"$/,"$1");
   if (value.pythonExecutable.includes("\0") || value.pythonExecutable.length > 4096)
     throw new Error("请选择有效的 Python 启动文件");
   if (value.proxy) {
@@ -106,6 +130,7 @@ function validateConfig(value: Config): Config {
   return {
     webPort: value.webPort,
     pythonExecutable: value.pythonExecutable.trim(),
+    browserExecutablePath:value.browserExecutablePath,
     proxy: value.proxy.trim(),
     paused: Boolean(value.paused),
   };
@@ -163,23 +188,48 @@ function options() {
       accountId: string;
       taskId: string;
       videoId?: string;
+      upload?: YoutubeBrowserUpload;
     }) => {
       const assertActive = async () => {
         if (!runtime.status().running) throw new Error("YouTube 服务已停止");
         const task = await runtime.request<{
           status: string;
-          payload: { accountId?: string; rightsManagement?: boolean };
+          payload: { accountId?: string; rightsManagement?: boolean; uploadMethod?: string; channelId?: string;browserChannelKey?:string };
         }>(`/api/tasks/${request.taskId}`);
-        if (
-          !["uploading", "processing"].includes(task.status) ||
-          !task.payload.rightsManagement ||
-          (task.payload.accountId ?? "default") !== request.accountId
-        )
-          throw new Error("任务已停止或账号不匹配，已停止网页操作");
+        if(!["uploading","processing"].includes(task.status))throw new Error(`任务当前状态为 ${task.status}，已停止网页操作`);
+        if(!task.payload.rightsManagement&&task.payload.uploadMethod!=="browser")throw new Error("任务未启用浏览器上传或版权设置，已停止网页操作");
+        if((task.payload.accountId??"default")!==request.accountId)throw new Error("请求频道与任务绑定频道不匹配，已停止网页操作");
+        const bound=browserSessions.status(request.accountId);
+        if (task.payload.uploadMethod === "browser" && (task.payload.browserChannelKey?task.payload.browserChannelKey!==bound.channelKey:task.payload.channelId!==bound.channelId))
+          throw new Error("任务绑定频道已变化，请核对账号后重新添加任务");
       };
       await assertActive();
       if (request.action === "check")
         return (await browserSessions.check(request.accountId, assertActive)) as unknown as Json;
+      if (request.action === "upload") {
+        const upload = request.upload;
+        if (!upload || typeof upload.file !== "string" || typeof upload.uploadKey !== "string" || upload.uploadKey.length > 256 ||
+          typeof upload.title !== "string" || upload.title.length > 100 || typeof upload.description !== "string" || upload.description.length > 5000 ||
+          !["private","unlisted","public"].includes(upload.privacy) || !Array.isArray(upload.tags) || upload.tags.some(tag => typeof tag !== "string")) throw new Error("无效的浏览器上传参数");
+        const root = await realpath(path.join(directories().runDataDir, "work", "tasks", request.taskId));
+        const file = await realpath(upload.file);
+        const relative = path.relative(root, file);
+        if (!relative || relative.startsWith("..") || path.isAbsolute(relative) || !(await stat(file)).isFile()) throw new Error("上传文件不属于当前任务");
+        uploadJournal ??= new Store({name:"youtube-drama-browser-uploads",defaults:{uploads:{}}});
+        const key = `${request.taskId}:${upload.uploadKey}`;
+        const previous = uploadJournal.get("uploads")[key];
+        if (previous?.confirmed) return {videoId:previous.videoId};
+        if (previous) throw new Error(`上次网页上传结果待核对，视频编号 ${previous.videoId}。请先到 Studio 确认，已停止重复上传。`);
+        return browserSessions.withUpload(request.accountId, assertActive, (page, channelId) => uploadYoutubeInBrowser(page, {...upload,file}, {
+          assertActive,
+          revalidateChannel: async () => {
+            await assertActive();
+            await verifyYoutubeStudioChannel(page, channelId);
+          },
+          progress: async (percent,message) => { await assertActive(); runtime.browserProgress(request.taskId,percent,message); },
+          checkpoint: value => uploadJournal!.set("uploads", {...uploadJournal!.get("uploads"),[key]:value}),
+        }));
+      }
       await browserSessions.withVideo(
         request.accountId,
         request.videoId!,
@@ -196,11 +246,13 @@ function options() {
 }
 
 export const stopYoutubeRuntime = () => {
+  googleLogins.clear();
   void browserSessions.close();
   void web.stop();
   runtime.dispose();
 };
 export const stopYoutubeService = async () => {
+  googleLogins.clear();
   await runtime.stop();
   await browserSessions.close();
 };
@@ -214,8 +266,53 @@ export const youtubeRuntimeSummary = () => ({
 export const openYoutubeLogs = () => shell.openPath(logDir());
 
 async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
+  const googleRoute = /^\/api\/browser-logins\/(start|status|confirm|channels|import|cancel)$/.exec(route);
+  if (googleRoute) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("无效的 Google 登录请求");
+    if (googleRoute[1] === "start") {
+      const reuse = body.accountId;
+      if (reuse !== undefined) {
+        const data = await runtime.request<{accounts:{id:string;uploadMethod?:string}[]}>("/api/accounts");
+        if (typeof reuse !== "string" || !data.accounts.some(account => account.id === reuse && account.uploadMethod === "browser")) throw new Error("请选择有效的浏览器登录");
+      }
+      const savedProfile=body.profileId??(reuse===undefined?Object.entries(browserCredentialsStore().get("logins")).sort((a,b)=>b[1].savedAt.localeCompare(a[1].savedAt))[0]?.[0]:undefined);
+      if(savedProfile!==undefined&&(typeof savedProfile!=="string"||!browserCredentialsStore().get("logins")[savedProfile]))throw new Error("保存的 Google 登录不存在");
+      const loginId = randomBytes(16).toString("hex");
+      await browserSessions.startManual(loginId, reuse as string | undefined,savedProfile as string|undefined);
+      googleLogins.add(loginId);
+      return {loginId};
+    }
+    const loginId = body.loginId;
+    if (typeof loginId !== "string" || !googleLogins.has(loginId)) throw new Error("登录会话已结束，请重新登录 Google");
+    if (googleRoute[1] === "status") return browserSessions.manualStatus(loginId) as Json;
+    if (googleRoute[1] === "confirm") return await browserSessions.confirmManual(loginId) as Json;
+    if (googleRoute[1] === "cancel") {
+      await browserSessions.cancel(loginId); googleLogins.delete(loginId); return {cancelled:true};
+    }
+    if (browserSessions.manualStatus(loginId).status !== "ready") throw new Error("请先完成 Google 登录并通过频道验证");
+    if (googleRoute[1] === "channels") return await browserSessions.channels(loginId) as unknown as Json;
+    const keys = body.channelKeys;
+    if (!Array.isArray(keys) || !keys.length || keys.some(key => typeof key !== "string")) throw new Error("请至少选择一个频道");
+    const data = await runtime.request<{accounts:{id:string;name:string;uploadMethod?:string}[]}>("/api/accounts");
+    const result = await browserSessions.importChannels(loginId, keys as string[], async channel => {
+      const existing = data.accounts.find(account => {const state=browserSessions.status(account.id);return account.uploadMethod==="browser"&&
+        ((channel.channelId&&state.channelId===channel.channelId)||(state.profileId===channel.profileId&&state.channelKey===channel.channelKey));});
+      if (existing) {
+        const state = browserSessions.status(existing.id);
+        if (state.busy && state.profileId !== channel.profileId) throw new Error(`频道“${channel.name}”正在执行任务，请稍后同步`);
+        return existing.id;
+      }
+      let name = channel.name.slice(0,60);
+      if (data.accounts.some(account => account.name === name)) name = `${channel.name.slice(0,30)} (${channel.channelId})`;
+      const created = await runtime.request<{id:string;name:string}>("/api/accounts", {name,uploadMethod:"browser"});
+      data.accounts.push({...created,uploadMethod:"browser"});
+      return created.id;
+    });
+    googleLogins.delete(loginId);
+    return result as unknown as Json;
+  }
   const browserRoute =
-    /^\/api\/accounts\/(default|[a-f0-9]{32})\/browser\/(check|start|save|cancel|forget)$/.exec(
+    /^\/api\/accounts\/(default|[a-f0-9]{32})\/browser\/(check|start|save|cancel|forget|channels)$/.exec(
       route,
     );
   if (browserRoute) {
@@ -238,7 +335,12 @@ async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
         reuseAccountId as string | undefined,
       )) as unknown as Json;
     }
-    if (action === "save") return (await browserSessions.save(id)) as unknown as Json;
+    if (action === "channels") return (await browserSessions.channels(id)) as unknown as Json;
+    if (action === "save") {
+      const channelKey = body && typeof body === "object" && !Array.isArray(body) ? body.channelKey : undefined;
+      if (channelKey !== undefined && typeof channelKey !== "string") throw new Error("请选择有效频道");
+      return (await browserSessions.save(id, channelKey as string | undefined)) as unknown as Json;
+    }
     if (action === "cancel") {
       await browserSessions.cancel(id);
       return { cancelled: true };
@@ -257,6 +359,11 @@ async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
   const deleting = /^\/api\/accounts\/(default|[a-f0-9]{32})\/delete$/.exec(route);
   if (deleting && browserSessions.status(deleting[1]).busy)
     throw new Error("浏览器正在执行任务，暂时无法删除账号");
+  if (route === "/api/tasks" && body && typeof body === "object" && !Array.isArray(body) && body.uploadMethod === "browser") {
+    const browser = browserSessions.status(String(body.accountId));
+    if (!browser.saved || browser.needsLogin || (!browser.channelId&&!browser.channelKey)) throw new Error("请先登录 Google 并同步频道");
+    body = {...body,channelId:browser.channelId??"",...(browser.channelKey?{browserChannelKey:browser.channelKey}:{})};
+  }
   const result = await runtime.request(route, body);
   if (deleting) await browserSessions.forget(deleting[1]);
   return attachBrowserStatus(route, result);
@@ -268,9 +375,11 @@ function attachBrowserStatus(route: string, value: Json): Json {
   const data = value as { accounts?: { id: string; [key: string]: Json }[] };
   return {
     ...value,
+    browserLogins:Object.entries(browserCredentialsStore().get("logins")).map(([profileId,login])=>({profileId,googleAccount:login.googleAccount??"",channelName:login.channelName??"",savedAt:login.savedAt,needsLogin:Boolean(login.needsLogin)})).sort((a,b)=>b.savedAt.localeCompare(a.savedAt)),
     accounts: (data.accounts ?? []).map((account) => ({
       ...account,
       browser: browserSessions.status(account.id) as unknown as Json,
+      ...(account.uploadMethod === "browser" ? {authorized:browserSessions.status(account.id).saved && !browserSessions.status(account.id).needsLogin} : {}),
     })),
   };
 }
@@ -304,6 +413,7 @@ export function registerYoutubeHandlers() {
         typeof value.pythonExecutable === "string"
           ? value.pythonExecutable
           : config().pythonExecutable,
+      browserExecutablePath:typeof value.browserExecutablePath==="string"?value.browserExecutablePath:config().browserExecutablePath,
       proxy: typeof value.proxy === "string" ? value.proxy : config().proxy,
       webPort: typeof value.webPort === "number" ? value.webPort : config().webPort,
     });
@@ -315,6 +425,13 @@ export function registerYoutubeHandlers() {
   ipcMain.handle("youtube-drama:config:select-python", async (event) =>
     selectDirectory(event, { title: "选择 Python 3.12 启动文件", properties: ["openFile"] }),
   );
+  ipcMain.handle("youtube-drama:config:select-browser",async(event)=>selectDirectory(event,{title:"选择本地 Chrome 或 Edge 程序",properties:["openFile"],
+    ...(process.platform==="win32"?{filters:[{name:"浏览器程序",extensions:["exe"]}]}:{})}));
+  ipcMain.handle("youtube-drama:browser:detect",()=>resolveYoutubeBrowserExecutable());
+  ipcMain.handle("youtube-drama:browser:test",(_event,file:string)=>{
+    if(typeof file!=="string"||file.length>4096||file.includes("\0"))throw new Error("无效的浏览器路径");
+    return testYoutubeBrowserExecutable(file);
+  });
   ipcMain.handle("youtube-drama:credentials:import", async (event) => {
     if (runtime.status().running)
       throw new Error("请先停止 YouTube 服务，再更换 Google 客户端凭据");

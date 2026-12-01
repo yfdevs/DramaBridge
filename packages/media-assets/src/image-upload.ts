@@ -1,6 +1,7 @@
 import path from "node:path";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
+import { copyAiImageSource } from "@dramabridge/ai";
 
 export type ImageUploadPolicy = {
   maxFileBytes: number;
@@ -111,6 +112,7 @@ async function prepareFixedImageVariant(
     );
   }
   await writeFile(options.outputFile, outputBuffer);
+  await copyAiImageSource(options.inputFile, options.outputFile);
 
   const outputStat = await stat(options.outputFile);
   const metadata = await sharp(options.outputFile, { failOn: "error" }).metadata();
@@ -211,6 +213,7 @@ export async function prepareContainedImageVariant(
     );
   }
   await writeFile(options.outputFile, outputBuffer);
+  await copyAiImageSource(options.inputFile, options.outputFile);
 
   const outputStat = await stat(options.outputFile);
   const metadata = await sharp(options.outputFile, { failOn: "error" }).metadata();
@@ -319,6 +322,7 @@ export async function prepareExtractedImageVariant(
 
   await mkdir(path.dirname(options.outputFile), { recursive: true });
   await writeFile(options.outputFile, outputBuffer);
+  await copyAiImageSource(options.inputFile, options.outputFile);
   const outputStat = await stat(options.outputFile);
   const outputMetadata = await sharp(options.outputFile, { failOn: "error" }).metadata();
   if (outputMetadata.width !== width || outputMetadata.height !== height || outputStat.size <= 0) {
@@ -486,6 +490,7 @@ export async function prepareImageForUpload(options: {
       );
       const outputFile = path.join(options.outputDir, options.outputFileName);
       await writeFile(outputFile, result.data);
+      await copyAiImageSource(options.inputFile, outputFile);
       options.onLog?.(
         `[image-upload] 图片压缩完成：${sourceStat.size} -> ${result.data.length} bytes ` +
           `${sourceDimensions.width}x${sourceDimensions.height} -> ` +

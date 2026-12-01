@@ -1,8 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TableSnapshot } from "@dramabridge/feishu";
-import { indexPinduoduoSource, matchPinduoduoSource, PinduoduoSourceTable, validatePinduoduoSourceUrl } from "../../electron/platforms/pinduoduo-drama/source-table";
+import { indexPinduoduoSource, matchPinduoduoSource, PinduoduoSourceTable, validatePinduoduoSourceUrl, PINDUODUO_FULL_SOURCE_URL, type PinduoduoSourceCache } from "../../electron/platforms/pinduoduo-drama/source-table";
 import { PINDUODUO_DEFAULT_SOURCE_TABLE_URL } from "../../src/platforms/pinduoduo-drama/defaults";
+import { createPinduoduoFullSources } from "../../electron/platforms/pinduoduo-drama/source-table";
+
+test("fixed full sources cover both sheets, prefer progress and persist both caches", async () => {
+  const saved = new Map<string, PinduoduoSourceCache>();
+  const reads: string[] = [];
+  const tables = { read: async (_url: string, title: string, options?: { sheetId?: string; columns?: string[] }) => {
+    reads.push(options?.sheetId ?? "");
+    if (options?.sheetId === "QeuDEm") {
+      assert.equal(title, "拼多多进度表-11月启用");
+      assert.deepEqual(options.columns, ["剧名", "全集链接"]);
+      return fullSheet([["同名剧", "https://pan.baidu.com/s/progress"]]);
+    }
+    assert.equal(options?.sheetId, "5d5b78");
+    assert.equal(title, "拼多多-新剧");
+    assert.deepEqual(options?.columns, ["剧名", "网盘（原链接）"]);
+    return sheet([["", "新剧", "https://pan.baidu.com/s/new", ""], ["", "同名剧", "https://pan.baidu.com/s/other", ""]]);
+  } };
+  const cache = { ttlMs: 3 * 86_400_000, load: (key: string) => saved.get(key), save: (value: PinduoduoSourceCache) => { saved.set(value.key, value); } };
+  const source = createPinduoduoFullSources(tables, cache);
+  assert.equal((await source.read()).size, 2);
+  assert.equal((await source.resolve("同名剧")).shareText, "https://pan.baidu.com/s/progress");
+  assert.equal((await source.resolve("新剧")).shareText, "https://pan.baidu.com/s/new");
+  assert.equal(saved.size, 2);
+  const restarted = createPinduoduoFullSources(tables, cache);
+  await restarted.read();
+  assert.equal(reads.length, 2);
+  await restarted.read(true);
+  assert.equal(reads.length, 4, "explicit refresh updates both sheets");
+  const local = createPinduoduoFullSources({read: async () => { throw new Error("offline"); }}, cache,
+    () => ({key:"local",at:1,entries:[["本地剧",[{number:1,shareText:"https://pan.baidu.com/s/local"}]]]}));
+  assert.equal((await local.resolve("本地剧")).shareText, "https://pan.baidu.com/s/local");
+});
 
 function sheet(rows: string[][]): TableSnapshot {
   return { spreadsheet: "source", sheet: { sheet_id: "5d5b78", title: "拼多多-新剧", grid_properties: { row_count: 10, column_count: 4 } },
@@ -13,6 +45,51 @@ function fullSheet(rows: string[][]): TableSnapshot {
   return { ...sheet(rows), headers: ["剧名", "全集链接"],
     sheet: { ...sheet([]).sheet, sheet_id: "QeuDEm", title: "全集资源" } };
 }
+
+test("full source cache survives restart, coalesces all titles and refreshes after seven days without serving expired links on errors", async t => {
+  let now = 1000, reads = 0, denied = false;
+  t.mock.method(Date, "now", () => now);
+  let saved: PinduoduoSourceCache | undefined;
+  const ttlMs = 7 * 86_400_000;
+  const cache = { ttlMs, load: () => saved, save: (value: PinduoduoSourceCache) => { saved = structuredClone(value); } };
+  const tables = { read: async () => {
+    reads++;
+    if (denied) throw new Error("403");
+    return fullSheet([["剧一", "https://pan.baidu.com/s/one"], ["剧二", "https://pan.baidu.com/s/two"]]);
+  } };
+  const create = () => new PinduoduoSourceTable(tables, PINDUODUO_FULL_SOURCE_URL, "全集链接", "QeuDEm", cache);
+  const initial = create();
+  await Promise.all([initial.resolve("剧一"), initial.resolve("剧二")]);
+  const restarted = create();
+  await Promise.all([restarted.resolve("剧一"), restarted.resolve("剧二")]);
+  assert.equal(reads, 1);
+  now += ttlMs;
+  await Promise.all([restarted.resolve("剧一"), restarted.resolve("剧二")]);
+  assert.equal(reads, 2);
+  now += ttlMs; denied = true;
+  await assert.rejects(restarted.resolve("剧一"), /403/);
+  denied = false;
+  await restarted.resolve("剧一");
+  assert.equal(reads, 4);
+  await assert.rejects(restarted.resolve("不存在"), /未找到/);
+  assert.equal(reads, 4, "missing titles must not trigger another whole-sheet read");
+});
+
+test("configured source uses its own sheet and columns, with explicit refresh even within the cache lifetime", async () => {
+  let reads = 0;
+  const source = new PinduoduoSourceTable({ read: async (url, title, options) => {
+    reads++;
+    assert.match(url, /custom/);
+    assert.equal(title, "我的全集表");
+    assert.deepEqual(options?.columns, ["短剧名称", "百度全集"]);
+    return { ...fullSheet([]), headers: ["短剧名称", "百度全集"], rows: [{ number: 2, values: ["测试剧", `https://pan.baidu.com/s/full${reads}`] }] };
+  } }, "https://tenant.feishu.cn/sheets/custom", "百度全集", undefined, undefined, "短剧名称", "我的全集表");
+  assert.match((await source.resolve("测试剧")).shareText, /full1/);
+  assert.match((await source.resolve("测试剧")).shareText, /full1/);
+  await source.read(true);
+  assert.match((await source.resolve("测试剧")).shareText, /full2/);
+  assert.equal(reads, 2);
+});
 
 test("prefers QeuDEm and does not read the old table when both contain the title", async () => {
   const source = new PinduoduoSourceTable({ read: async (_url, _title, options) => {

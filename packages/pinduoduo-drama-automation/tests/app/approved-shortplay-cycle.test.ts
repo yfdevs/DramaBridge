@@ -266,6 +266,9 @@ test("creates a missing drama with its title, cover, batch binding and agreement
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {
     const page = await browser.newPage();
+    await page.route("https://mcn.pinduoduo.com/home/creator/publish?uid=123", route => route.fulfill({ body: "" }));
+    await page.route("**/mms/gaia/topic/short_play/create", route => route.fulfill({ json: { success: true, result: "923057962697" } }));
+    await page.goto("https://mcn.pinduoduo.com/home/creator/publish?uid=123");
     await page.setContent(`
       <div class="first-card"><button type="button">新建短剧</button></div>
       <div class="create-panel" style="display: none">
@@ -293,7 +296,8 @@ test("creates a missing drama with its title, cover, batch binding and agreement
             panel.querySelector('.cover-state').innerHTML = '<img data-retry-status="success" src="blob:https://mcn.pinduoduo.com/test-cover" style="width: 90px; height: 120px"><div>更换封面</div>';
           }, 200);
         });
-        panel.querySelector('button').addEventListener('click', () => {
+        panel.querySelector('button').addEventListener('click', async () => {
+          await fetch('/mms/gaia/topic/short_play/create', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:panel.querySelector('input[type="text"]').value,anchor_uid:'123'})});
           panel.style.display = 'none';
         });
       </script>
@@ -364,6 +368,9 @@ test("publishes every uploaded video with the global one-click action", async ()
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {
     const page = await browser.newPage();
+    await page.route("https://mcn.pinduoduo.com/home/creator/publish?uid=123", route => route.fulfill({ body: "" }));
+    await page.route("**/mms/backbone/mcn/video/publish", route => route.fulfill({ json: { success: true, result: { feedIds: ["101", "102"] } } }));
+    await page.goto("https://mcn.pinduoduo.com/home/creator/publish?uid=123");
     await page.setContent(`
       <article>
         <p>文件名：果园的天平 - 第1集.mp4</p>
@@ -378,6 +385,7 @@ test("publishes every uploaded video with the global one-click action", async ()
         document.querySelector('.publish-all').addEventListener('click', (event) => {
           event.currentTarget.disabled = true;
           document.body.insertAdjacentHTML('beforeend', '<div>发布成功</div>');
+          fetch('/mms/backbone/mcn/video/publish', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({uid:'123',feeds:[{vid:'1'},{vid:'2'}]})});
         });
       </script>
     `);
@@ -392,7 +400,7 @@ test("publishes every uploaded video with the global one-click action", async ()
   }
 });
 
-test("accepts cleared upload cards as a Pinduoduo publish success signal", async () => {
+test("does not accept cleared upload cards without a platform acknowledgement", async () => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {
     const page = await browser.newPage();
@@ -406,7 +414,7 @@ test("accepts cleared upload cards as a Pinduoduo publish success signal", async
       </script>
     `);
 
-    await publishAllUploadedVideos(page);
+    await assert.rejects(() => publishAllUploadedVideos(page, undefined, { timeoutMs: 1200 }), /PINDUODUO_PUBLISH_UNCONFIRMED/);
 
     assert.equal(await page.locator(".upload-card").count(), 0);
     assert.equal(await page.locator(".publish-all").isEnabled(), true);
@@ -420,6 +428,7 @@ test("never confirms publishing when Pinduoduo reports unfinished uploads", asyn
   try {
     const page = await browser.newPage();
     await page.setContent(`
+      <article><p>文件名：未完成.mp4</p></article>
       <button class="publish-all" type="button">一键发布</button>
       <script>
         window.continuePublishClicked = false;

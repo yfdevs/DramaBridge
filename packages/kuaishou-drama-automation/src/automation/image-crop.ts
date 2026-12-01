@@ -174,7 +174,7 @@ async function dispatchCropDrag(
   dialog: Locator,
   mode: "position-for-max-size" | "resize-to-max-size" | "center",
 ) {
-  await dialog.evaluate((node, dragMode) => {
+  await dialog.evaluate(async (node, dragMode) => {
     const viewport = node.querySelector<HTMLElement>(".vue-cropper .cropper-box");
     const cropBox = node.querySelector<HTMLElement>(".vue-cropper .cropper-crop-box");
     const face = cropBox?.querySelector<HTMLElement>(".cropper-face");
@@ -191,7 +191,7 @@ async function dispatchCropDrag(
     const targetX = viewportRect.left + (viewportRect.width - targetWidth) / 2;
     const targetY = viewportRect.top + (viewportRect.height - targetHeight) / 2;
 
-    const dispatchDrag = (
+    const dispatchDrag = async (
       target: HTMLElement,
       from: { x: number; y: number },
       to: { x: number; y: number },
@@ -211,24 +211,43 @@ async function dispatchCropDrag(
         screenX: point.x,
         screenY: point.y,
       });
+      const settle = () => new Promise<void>((resolve) => {
+        // Background task tabs may suspend animation frames. Keep the wait
+        // bounded there while still allowing Vue's queued updates to flush.
+        const frame = requestAnimationFrame(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+        const timer = setTimeout(() => {
+          cancelAnimationFrame(frame);
+          resolve();
+        }, 80);
+      });
 
       target.dispatchEvent(mouseEvent("mousedown", from, 1));
       for (let step = 1; step <= 6; step += 1) {
         const progress = step / 6;
-        document.dispatchEvent(mouseEvent("mousemove", {
+        window.dispatchEvent(mouseEvent("mousemove", {
           x: from.x + (to.x - from.x) * progress,
           y: from.y + (to.y - from.y) * progress,
         }, 1));
+        // vue-cropper updates geometry in $nextTick. Let each move finish
+        // before reading another geometry or ending the drag.
+        await settle();
       }
-      document.dispatchEvent(mouseEvent("mouseup", to, 0));
+      window.dispatchEvent(mouseEvent("mouseup", to, 0));
+      await settle();
     };
 
     if (dragMode === "resize-to-max-size") {
       const handleRect = resizeHandle.getBoundingClientRect();
-      dispatchDrag(
+      await dispatchDrag(
         resizeHandle,
         { x: handleRect.left + handleRect.width / 2, y: handleRect.top + handleRect.height / 2 },
-        { x: targetX + targetWidth - 2, y: targetY + targetHeight - 2 },
+        // Drag past the boundary and let the component clamp its fixed-ratio
+        // rectangle. A handle's centre is not the crop edge; aiming inside
+        // the edge used to leave a 3+ pixel gap, depending on rounding/zoom.
+        { x: viewportRect.right + 8, y: viewportRect.bottom + 8 },
       );
       return;
     }
@@ -238,9 +257,9 @@ async function dispatchCropDrag(
       x: faceRect.left + faceRect.width / 2,
       y: faceRect.top + faceRect.height / 2,
     };
-    dispatchDrag(face, from, {
-      x: from.x + targetX - cropRect.left,
-      y: from.y + targetY - cropRect.top,
+    await dispatchDrag(face, from, {
+      x: from.x + (dragMode === "center" ? targetX : viewportRect.left - 8) - cropRect.left,
+      y: from.y + (dragMode === "center" ? targetY : viewportRect.top - 8) - cropRect.top,
     });
   }, mode);
 }
@@ -273,17 +292,16 @@ export async function maximizeKuaishouImageCropArea(page: Page, dialog: Locator)
     await page.waitForTimeout(80);
     await dispatchCropDrag(dialog, "resize-to-max-size");
     await page.waitForTimeout(120);
-  } else {
-    await dispatchCropDrag(dialog, "center");
-    await page.waitForTimeout(80);
   }
+  await dispatchCropDrag(dialog, "center");
+  await page.waitForTimeout(80);
 
   const after = await measureCrop(dialog);
   if (!after.widthMax && !after.heightMax) {
     throw new Error(
       `KUAISHOU_DRAMA_CROP_NOT_MAXIMIZED: ` +
-        `crop=${Math.round(after.crop.width)}x${Math.round(after.crop.height)} ` +
-        `viewport=${Math.round(after.viewport.width)}x${Math.round(after.viewport.height)}`,
+        `crop=${after.crop.width.toFixed(2)}x${after.crop.height.toFixed(2)} ` +
+        `viewport=${after.viewport.width.toFixed(2)}x${after.viewport.height.toFixed(2)}`,
     );
   }
   const fitted = await fitImageToCropArea(page, dialog, after);

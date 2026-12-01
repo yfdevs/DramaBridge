@@ -19,6 +19,13 @@ import upload_to_youtube as pipeline
 
 
 class PipelineProgressTests(unittest.TestCase):
+    def test_browser_form_timeouts_are_not_google_network_failures(self):
+        from pipeline_failure import describe_failure
+        failure = describe_failure("locator.click: Timeout 30000ms exceeded. waiting for radio", 'uploading')
+        self.assertEqual(failure['code'], 'BROWSER_FORM_ERROR')
+        self.assertIn('草稿', failure['action'])
+        self.assertEqual(describe_failure('ProxyError: timed out')['code'], 'NETWORK_ERROR')
+
     def test_local_material_disks_and_baidu_cloud_space_have_separate_failures(self):
         from pipeline_failure import describe_failure
         local = describe_failure('[BAIDU_NETDISK_DISK_FULL] 本地素材盘空间不足，ENOSPC: write', 'downloading')

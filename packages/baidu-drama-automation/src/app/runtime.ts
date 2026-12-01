@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import {
@@ -273,6 +274,7 @@ async function runTask(
     );
     return dailyPublishLimitReached;
   } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
     if (!taskPage.isClosed()) await taskPage.close().catch(() => undefined);
   }
 }

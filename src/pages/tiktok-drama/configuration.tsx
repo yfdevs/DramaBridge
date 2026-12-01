@@ -10,7 +10,6 @@ import {
 } from "@/platforms/tiktok-drama/service"
 
 const emptyConfig: TiktokDramaCenterConfig = {
-  netdiskSheetName: "tiktok转存",
   netdiskPollSeconds: "30",
   headless: "false",
   localEpisodeVideoRoot: "",
@@ -21,9 +20,9 @@ const emptyConfig: TiktokDramaCenterConfig = {
 const sections: ConfigSectionDefinition<TiktokDramaCenterConfig>[] = [
   {
     title: "转存任务",
-    description: "飞书连接在全局配置中设置",
+    description: "在全局配置的“任务服务”中设置连接信息",
     fields: [
-      { key: "netdiskSheetName", label: "转存工作表名称" },
+
       { key: "netdiskPollSeconds", label: "任务检查间隔", type: "number", min: 10, suffix: "秒" },
     ],
   },

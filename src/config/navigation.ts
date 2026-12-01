@@ -64,6 +64,8 @@ export type AppRoute =
   | "pinduoduo-drama/service"
   | "pinduoduo-drama/records"
   | "pinduoduo-drama/config"
+  | "pinduoduo-drama/script-ai"
+  | "pinduoduo-drama/repair"
   | "youtube-drama/service"
   | "youtube-drama/config"
   | "youtube-drama/create"
@@ -131,6 +133,8 @@ const appRoutes = [
   "pinduoduo-drama/service",
   "pinduoduo-drama/records",
   "pinduoduo-drama/config",
+  "pinduoduo-drama/script-ai",
+  "pinduoduo-drama/repair",
   "pinduoduo-drama/logs",
 ] as const satisfies readonly AppRoute[];
 
@@ -501,6 +505,8 @@ const platformNavigationGroups: NavigationGroup[] = [
   {
     title: "拼多多",
     items: [
+      { title: "改剧", route: "pinduoduo-drama/repair", icon: List },
+        { title: "视频分析", route: "pinduoduo-drama/script-ai", icon: FineTune },
       {
         title: "实例",
         route: "pinduoduo-drama/service",

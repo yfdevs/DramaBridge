@@ -1,4 +1,5 @@
 import { useNotification } from "@/hooks/use-notification";
+import {youtubeAccountName} from "@/platforms/youtube-drama/names";
 import { useEffect, useState } from "react";
 import {
   Sheet,
@@ -82,10 +83,11 @@ export function YoutubeTaskDetails({
           {current && (
             <>
               <section aria-label="任务进度" className="shrink-0">
-                <YoutubeTaskProgress task={current} showError={false} />
+                <YoutubeTaskProgress task={current} showError={false} running={running} />
               </section>
               <YoutubeEpisodeProgress task={current} />
               <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-5 gap-y-3 text-sm">
+                {!current.payload.noUpload && <><dt className="text-muted-foreground">上传方式</dt><dd>{current.payload.uploadMethod === "browser" ? "浏览器自动化" : "YouTube API"}</dd></>}
                 <dt className="text-muted-foreground">处理方式</dt>
                 <dd>
                   {youtubeModeLabels[current.payload.mode ?? "merge"] ?? current.payload.mode}
@@ -93,7 +95,7 @@ export function YoutubeTaskDetails({
                 {current.payload.accountName && !current.payload.noUpload && (
                   <>
                     <dt className="text-muted-foreground">上传账号</dt>
-                    <dd>{current.payload.accountName}</dd>
+                    <dd>{youtubeAccountName(current.payload.accountName)}</dd>
                   </>
                 )}
                 {current.payload.title &&

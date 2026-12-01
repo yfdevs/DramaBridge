@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
   captureAutomationFailureDiagnostics,
@@ -77,6 +78,11 @@ async function ensureResource(
         localEpisodeVideoRoot: materialRoot(options),
         episodeCount: task.playlet.episodeCount,
         requiredPosterImages: 1,
+        // Existing episodes/posters do not prove that project screenshots have
+        // finished downloading. Scan and wait for the full discovered asset set.
+        downloadAssetMaterials: true,
+        forceAssetDownload: true,
+        requireAllDiscoveredAssets: true,
         posterFallback: { title: task.playlet.title, summary: task.playlet.summary },
       });
     } catch (error) {
@@ -173,6 +179,8 @@ async function runTask(
       `[tencent-huolong-drama] 失败诊断目录：${diagnostics?.directory ?? "不可用"}`,
     );
     throw error;
+  } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
   }
 }
 

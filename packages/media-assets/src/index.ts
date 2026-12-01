@@ -3,7 +3,11 @@ import { copyFile, link, mkdir, open, readFile, readdir, rename, rm, stat, write
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { DramaAiClient } from "@dramabridge/ai";
+import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import sharp from "sharp";
+import { isPosterRatioName, isResourceTitleImageName, recognizePosterCandidates } from "./poster-recognition.js";
+export { inspectImageGeneration, classifyImageGenerationMetadata } from "./image-forensics.js";
+export { recognizePosterCandidates } from "./poster-recognition.js";
 export { ensureRenamedPortraitPoster, ensureRenamedPortraitPosters, renamedPortraitPosterRecipe } from "./renamed-portrait-poster.js";
 export { cinematicPosterArtDirection } from "./poster-art-direction.js";
 
@@ -808,6 +812,9 @@ export async function listLocalPosterImages(options: {
   const namedCandidates: LocalPosterImageFile[] = [];
   const directoryCandidates: LocalPosterImageFile[] = [];
   const rootCandidates: LocalPosterImageFile[] = [];
+  const contentCandidates: LocalPosterImageFile[] = [];
+  const titleCandidates: LocalPosterImageFile[] = [];
+  const resourceNames = [options.resourceName, path.basename(resourceDir)];
   const seenFiles = new Set<string>();
 
   for (const dir of await recursiveDirs(resourceDir)) {
@@ -815,15 +822,33 @@ export async function listLocalPosterImages(options: {
     if (relativeDirectoryParts.some((part) =>
       part === dramaPosterOriginalImageDirectoryName || part === dramaPosterTextDirectoryName
     )) continue;
+    const directoryScope = [path.basename(resourceDir), ...relativeDirectoryParts];
+    // Match remote discovery: explicit finished covers can live in 工程, but
+    // numbered proof images must not inherit a poster ancestor's meaning.
+    if (directoryScope.some(part => /ai制作证明/iu.test(part.replace(/\s+/g, "")))) continue;
+    const inOwnershipScope = directoryScope.some(isOwnershipDirectoryName);
+    const posterPattern = /封面|海报|漫剧封(?:[-_\s（(]|$)|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i;
+    const proofPattern = /截图|截屏|证明|制作记录|生成记录|创作记录|制作过程|生成过程|创作过程|screenshot|screen[ _-]?shot|proof/iu;
     const entries = (await readdir(dir, { withFileTypes: true }).catch(() => []))
-      .filter((entry) => entry.isFile() && ownershipImageExtensions.has(path.extname(entry.name).toLowerCase()))
+      .filter((entry) => entry.isFile() && ownershipImageExtensions.has(path.extname(entry.name).toLowerCase()) && !proofPattern.test(entry.name))
       .sort((left, right) => left.name.localeCompare(right.name, "zh-CN", { numeric: true }));
-    const namedMatches = entries.filter((entry) => /封面|海报|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i.test(entry.name));
+    const namedMatches = entries.filter((entry) => posterPattern.test(entry.name)
+      || isPosterRatioName(entry.name, posterPattern.test(path.basename(dir))));
+    const titleParts = relativeDirectoryParts.filter(Boolean);
+    const roleScope = titleParts.some(part => /角色头像|人物图片|人物形象|主形象|演员头像|avatar|^(?:角色|人物|演员)(?:素材|设定|信息)?$/iu.test(part));
+    const proofOnlyScope = titleParts.some(part => proofPattern.test(part) && !posterPattern.test(part));
+    const titleAllowed = !roleScope && !proofOnlyScope && (!inOwnershipScope
+      || titleParts.some(part => /工程/iu.test(part) || posterPattern.test(part)));
+    const titleMatches = titleAllowed ? entries.filter(entry => isResourceTitleImageName(entry.name, resourceNames)) : [];
     const fromFileName = namedMatches.length > 0;
-    const fromDirectory = /封面|海报|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i.test(path.basename(dir));
-    const fromRoot = !fromFileName && !fromDirectory && dir === resourceDir && entries.length > 0
+    const fromDirectory = posterPattern.test(path.basename(dir)) && !proofPattern.test(path.basename(dir))
+      && (!inOwnershipScope || !isOwnershipDirectoryName(path.basename(dir)));
+    const fromTitle = !fromFileName && !fromDirectory && titleMatches.length > 0;
+    const fromRoot = !fromFileName && !fromDirectory && !fromTitle && dir === resourceDir && entries.length > 0
       && !isOwnershipDirectoryName(path.basename(resourceDir)) && !/ai制作证明/i.test(path.basename(resourceDir));
-    let selectedEntries = namedMatches;
+    const fromContent = !fromFileName && !fromDirectory && !fromTitle && inOwnershipScope;
+    let selectedEntries = fromTitle ? titleMatches : namedMatches;
+    if (fromContent) selectedEntries = entries;
     if (fromRoot) selectedEntries = entries;
     if (!fromFileName && fromDirectory) {
       for (const entry of entries) {
@@ -843,7 +868,7 @@ export async function listLocalPosterImages(options: {
       if (fromRoot && (!metadata?.width || !metadata?.height)) continue;
       const swapsOrientation = [5, 6, 7, 8].includes(metadata?.orientation ?? 1);
       seenFiles.add(resolved);
-      (fromFileName ? namedCandidates : fromRoot ? rootCandidates : directoryCandidates).push({
+      (fromFileName ? namedCandidates : fromRoot ? rootCandidates : fromTitle ? titleCandidates : fromContent ? contentCandidates : directoryCandidates).push({
         name: entry.name,
         file,
         size: fileStat.size,
@@ -860,13 +885,23 @@ export async function listLocalPosterImages(options: {
   const sortedNamedCandidates = sortCandidates(namedCandidates);
   const sortedDirectoryCandidates = sortCandidates(directoryCandidates).sort((left, right) =>
     Number((right.height ?? 0) > (right.width ?? 0)) - Number((left.height ?? 0) > (left.width ?? 0)));
+  const selectedTitleCandidates = await recognizePosterCandidates(sortCandidates(titleCandidates), false, false, resourceNames);
   const selectedRootCandidates = rootCandidates.length <= 1
     ? rootCandidates.filter(file => !/角色|头像|avatar/iu.test(file.name))
-    : selectUniqueRootPortrait(rootCandidates);
-  if (options.includeAllMatches) {
-    return [...sortedNamedCandidates, ...sortedDirectoryCandidates, ...selectedRootCandidates];
+    : await recognizePosterCandidates(rootCandidates);
+  let selectedContentCandidates = await recognizePosterCandidates(contentCandidates, false);
+  if (!selectedContentCandidates.length) {
+    const mixedCoverCandidates = contentCandidates.filter(file => {
+      const parts = [path.basename(resourceDir), ...path.relative(resourceDir, path.dirname(file.file)).split(path.sep)];
+      return !parts.some(part => /角色|头像|人物形象|主形象|演员头像|avatar/iu.test(part))
+        && parts.some(part => /封面|海报|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/iu.test(part));
+    });
+    selectedContentCandidates = await recognizePosterCandidates(mixedCoverCandidates, false, true);
   }
-  const selected = sortedNamedCandidates[0] ?? sortedDirectoryCandidates[0] ?? selectedRootCandidates[0];
+  if (options.includeAllMatches) {
+    return [...sortedNamedCandidates, ...sortedDirectoryCandidates, ...selectedTitleCandidates, ...selectedContentCandidates, ...selectedRootCandidates];
+  }
+  const selected = sortedNamedCandidates[0] ?? sortedDirectoryCandidates[0] ?? selectedTitleCandidates[0] ?? selectedContentCandidates[0] ?? selectedRootCandidates[0];
   return selected ? [selected] : [];
 }
 
@@ -976,15 +1011,17 @@ export async function standardizePosterImagesToRoot(options: {
   const sources = await Promise.all(options.files.map(async (source) => ({
     source,
     buffer: await readFile(source.file),
+    provenance: await readAiImageSource(source.file),
   })));
   await rm(targetDir, { recursive: true, force: true });
   await mkdir(targetDir, { recursive: true });
   const standardized: LocalPosterImageFile[] = [];
-  for (const [{ source, buffer }, index] of sources.map((item, index) => [item, index] as const)) {
+  for (const [{ source, buffer, provenance }, index] of sources.map((item, index) => [item, index] as const)) {
     const extension = path.extname(source.file).toLowerCase() || ".jpg";
     const suffix = index === 0 ? "" : String(index + 1);
     const target = path.join(targetDir, `${options.resourceName} - 海报${suffix}${extension}`);
     await writeFile(target, buffer);
+    await writeAiImageSource(target, provenance ?? { name: source.name, originalFile: source.file });
     const targetStat = await stat(target);
     standardized.push({
       name: path.basename(target),
@@ -1718,3 +1755,4 @@ export async function collectEpisodeDirectorySummaries(options: {
       right.matchedMp4.length - left.matchedMp4.length || left.dir.localeCompare(right.dir),
   );
 }
+export { attachLocalMaterialRelease, releaseLocalMaterial } from "./material-use.js";

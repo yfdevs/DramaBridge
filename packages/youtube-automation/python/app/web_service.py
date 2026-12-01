@@ -90,12 +90,17 @@ def validate_task(body):
     if body.get("compress") and mode != "mute":
         raise ValueError("仅静音模式支持压缩")
     account_id = 'default' if body.get('noUpload') else body.get("accountId", "default")
+    upload_method = body.get('uploadMethod', 'api')
+    if upload_method not in {'api', 'browser'}:
+        raise ValueError('请选择有效的上传方式')
     if not isinstance(account_id, str) or not re.fullmatch(r"default|[a-f0-9]{32}", account_id):
         raise ValueError("请选择有效的上传账号")
     return dict(resourceName=name, shareText=share, episodeCount=count, timeoutSeconds=timeout,
                 title=title, description=description, tags=tags, privacy=privacy,
                 mode=mode, compress=body.get("compress", False), fast=body.get("fast", False), noUpload=body.get("noUpload", False), accountId=account_id,
-                rightsManagement=body.get("rightsManagement", False))
+                rightsManagement=body.get("rightsManagement", False), uploadMethod=upload_method,
+                channelId=body.get('channelId') if upload_method == 'browser' else None,
+                **({'browserChannelKey': body['browserChannelKey']} if upload_method == 'browser' and body.get('browserChannelKey') else {}))
 
 
 class Store:
@@ -119,6 +124,8 @@ class Store:
             account_columns = {row[1] for row in db.execute("PRAGMA table_info(youtube_accounts)")}
             if 'deleted' not in account_columns:
                 db.execute("ALTER TABLE youtube_accounts ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+            if 'upload_method' not in account_columns:
+                db.execute("ALTER TABLE youtube_accounts ADD COLUMN upload_method TEXT NOT NULL DEFAULT 'api'")
             db.execute("INSERT OR IGNORE INTO youtube_accounts(id,name,created) VALUES (?, ?, ?)",
                        ("default", "默认账号（原授权）", now()))
             columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
@@ -156,7 +163,7 @@ class Store:
         if not isinstance(account_id, str):
             raise ValueError("请选择有效的上传账号")
         with self.connect() as db:
-            row = db.execute("SELECT id,name,created FROM youtube_accounts WHERE id=? AND deleted=0", (account_id,)).fetchone()
+            row = db.execute("SELECT id,name,created,upload_method AS uploadMethod FROM youtube_accounts WHERE id=? AND deleted=0", (account_id,)).fetchone()
         if not row:
             raise ValueError("上传账号不存在，请重新选择")
         return dict(row)
@@ -174,11 +181,13 @@ class Store:
 
     def accounts(self):
         with self.connect() as db:
-            rows = db.execute("SELECT id,name,created FROM youtube_accounts WHERE deleted=0 ORDER BY created,id").fetchall()
+            rows = db.execute("SELECT id,name,created,upload_method AS uploadMethod FROM youtube_accounts WHERE deleted=0 ORDER BY created,id").fetchall()
         return [{**dict(row), "authorized": (credential_path(self.directory.parent, 'token.json') if row['id'] == 'default' else
                 self.directory / 'youtube-accounts' / row['id'] / 'token.json').is_file()} for row in rows]
 
-    def save_account(self, name, account_id=None):
+    def save_account(self, name, account_id=None, upload_method='api'):
+        if upload_method not in {'api', 'browser'}:
+            raise ValueError('无效的账号类型')
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60 or any(ord(c) < 32 for c in name):
             raise ValueError("账号名称需为 1–60 个字符，不能包含控制字符")
         if account_id is not None:
@@ -190,7 +199,7 @@ class Store:
                 raise ValueError("账号名称已存在，请换一个名称")
             if account_id is None:
                 account_id = uuid.uuid4().hex
-                db.execute("INSERT INTO youtube_accounts(id,name,created) VALUES (?, ?, ?)", (account_id, name.strip(), now()))
+                db.execute("INSERT INTO youtube_accounts(id,name,created,upload_method) VALUES (?, ?, ?, ?)", (account_id, name.strip(), now(), upload_method))
             else:
                 db.execute("UPDATE youtube_accounts SET name=? WHERE id=?", (name.strip(), account_id))
         return {**self.account(account_id), "authorized": self.account_token_path(account_id).is_file()}
@@ -218,7 +227,9 @@ class Store:
                 payload['accountName'] = ''
             else:
                 account = self.account(payload["accountId"])
-                if account['id'] != 'default' and not self.account_token_path(account['id']).is_file():
+                if account['uploadMethod'] != payload['uploadMethod']:
+                    raise ValueError('上传方式与所选频道的账号类型不一致')
+                if payload['uploadMethod'] == 'api' and account['id'] != 'default' and not self.account_token_path(account['id']).is_file():
                     raise ValueError("所选上传账号尚未授权，请先在服务设置中完成授权")
                 payload['accountName'] = account['name']
             created = now()
@@ -385,6 +396,30 @@ class Netdisk:
         return result.get("data", {})
 
 
+def local_download_available(source, expected_count=None):
+    if source is None:
+        return False
+    source = Path(source)
+    extensions = {'.mp4', '.wmv', '.mov', '.avi', '.m4v', '.mkv'}
+    try:
+        if source.is_file():
+            return source.suffix.lower() in extensions and source.stat().st_size > 0 and (expected_count or 1) <= 1
+        if not source.is_dir():
+            return False
+        required = expected_count or 1
+        count = 0
+        for file in source.rglob('*'):
+            if any(part.startswith('.') for part in file.relative_to(source).parts):
+                continue
+            if file.is_file() and file.suffix.lower() in extensions and file.stat().st_size > 0:
+                count += 1
+                if count >= required:
+                    return True
+        return False
+    except OSError:
+        return False
+
+
 class Worker:
     def __init__(self, store, client_factory=Netdisk, poll_seconds=3):
         self.store = store
@@ -420,12 +455,17 @@ class Worker:
         process = self.process
         if process and process.poll() is None:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, **hidden_process_options())
+                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=8, **hidden_process_options())
             else:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
+        if process:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError('暂停请求已登记，但处理进程未能退出，请停止服务后重试') from exc
 
     def pause_remote(self, task):
         if not task or not task["remote_id"] or task["local_path"]:
@@ -536,6 +576,7 @@ class Worker:
         client = self.client_factory(base)
         waiting_logged = False
         evaluate_retries = 0
+        missing_material_retries = 0
         deadline = time.monotonic() + payload["timeoutSeconds"] + 300
         while not self.halted(task):
             if time.monotonic() > deadline:
@@ -567,8 +608,10 @@ class Worker:
                     if self.halted(task):
                         return None
                     waiting_logged = False
-                    self.store.update(task["id"], status="downloading", error=None,
-                                      progress={"stage": "downloading", **(remote.get("progress") or {})})
+                    if remote['status'] != 'completed':
+                        self.store.update(task["id"], status="downloading", error=None,
+                                          progress={**(remote.get("progress") or {}), "stage": "downloading",
+                                                    "downloadAttempt": max(remote.get('attempt') or 1, missing_material_retries + 1)})
                 status = remote["status"]
                 if status == 'failed':
                     message = (remote.get('error') or {}).get('message', '')
@@ -583,9 +626,20 @@ class Worker:
                         raise RuntimeError(message)
                 if status == "completed":
                     path = Path(remote["result"]["localPath"])
-                    if not path.exists():
-                        raise RuntimeError(f"下载记录已完成，但本地文件不存在：{path}。请在网盘应用确认下载目录")
-                    self.store.update(task["id"], local_path=str(path))
+                    if not local_download_available(path, payload.get('episodeCount')):
+                        if missing_material_retries >= 3:
+                            raise RuntimeError(f"已自动重新下载3次，但本地素材仍不可用：{path}；请检查素材目录配置和清理任务")
+                        missing_material_retries += 1
+                        self.store.log(task['id'], f'本地素材已被清理或不完整，自动重新下载（{missing_material_retries}/3）：{path}\n')
+                        generation = uuid.uuid4().hex
+                        self.store.update(task['id'], remote_id=None, local_path=None, remote_paused=0, download_generation=generation,
+                                          status='downloading', error=None,
+                                          progress={'stage': 'downloading', 'message': '素材已被清理，正在重新下载',
+                                                    'downloadAttempt': missing_material_retries + 1})
+                        task.update(remote_id=None, local_path=None, remote_paused=0, download_generation=generation, _retry_remote=False)
+                        continue
+                    self.store.update(task["id"], local_path=str(path), status='processing', error=None,
+                                      progress={'stage': 'waiting_resources', 'message': '素材已就绪，等待处理'})
                     return path
                 if status in {"failed", "timed_out", "interrupted"}:
                     message = (remote.get('error') or {}).get('message', '')
@@ -661,7 +715,10 @@ class Worker:
                 return
             heartbeat_thread.start()
             self.store.log(task["id"], f"\n[{now()}] 开始 / 恢复任务\n")
-            if not task['payload'].get('noUpload'):
+            if not task['payload'].get('noUpload') and task['payload'].get('uploadMethod', 'api') == 'browser':
+                self.store.update(task['id'], status='processing', progress={'stage': 'authorizing', 'message': '检查 Google 登录及上传频道'})
+                self.check_browser_credentials(task)
+            elif not task['payload'].get('noUpload'):
                 self.store.update(task['id'], status='processing', progress={'stage': 'authorizing', 'message': '检查上传账号授权'})
                 check = test_authorization(self.store.account_token_path(task['payload'].get('accountId', 'default')),
                                            self.store.settings()['proxy'])
@@ -678,7 +735,7 @@ class Worker:
             # A failed remote task is retried at most once per explicit local attempt.
             task["_retry_remote"] = bool(task["remote_id"])
             local = Path(task["local_path"]) if task["local_path"] else None
-            if not local or not local.exists():
+            if task.get('remote_id') or not local_download_available(local, task['payload'].get('episodeCount')):
                 while not self.halted(task):
                     if self.download_gate.acquire(timeout=.2):
                         try:
@@ -734,6 +791,9 @@ class Worker:
     def check_browser_credentials(self, task):
         raise ValueError('版权勾选需要部署端浏览器服务，请启动 DramaBridge 服务并在账号管理导入 Cookie')
 
+    def upload_browser(self, task, request):
+        raise ValueError('浏览器上传需要 DramaBridge 桌面服务')
+
     def apply_browser_rights(self, task, video_id):
         raise ValueError('浏览器版权自动化仅支持 DramaBridge 桌面服务')
 
@@ -785,6 +845,8 @@ class Worker:
             account_id = payload.get('accountId', 'default')
             args += ['--token-file', str(self.store.account_token_path(account_id)),
                      '--upload-log', str(self.store.account_log_path(account_id)), '--no-browser-auth']
+            if payload.get('uploadMethod', 'api') == 'browser':
+                args.append('--browser-upload')
         if local.is_dir():
             args.append("--recursive")
         for enabled, flag in ((payload["mode"] == "episodes", "--episodes"),
@@ -816,7 +878,7 @@ class Worker:
                     self.job = ProcessJob()
                     # The desktop bridge consumes stdin on another thread. Inheriting that
                     # Windows pipe can block CPython initialization before the first log.
-                    process = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                    process = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.PIPE if payload.get('uploadMethod') == 'browser' else subprocess.DEVNULL,
                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                text=True, encoding="utf-8", errors="replace", creationflags=flags,
                                                start_new_session=os.name != "nt")
@@ -833,11 +895,21 @@ class Worker:
           with process:
             # Demucs emits carriage-return progress, so read bounded chunks of lines.
             while True:
-                line = process.stdout.readline(2000)
+                line = process.stdout.readline(65536)
                 if not line:
                     break
                 if self.halted(task):
                     break
+                if line.startswith('DRAMAVOX_BROWSER_UPLOAD '):
+                    try:
+                        request = json.loads(line[len('DRAMAVOX_BROWSER_UPLOAD '):])
+                        response = {'value': self.upload_browser(task, request)}
+                    except Exception as exc:
+                        response = {'error': str(exc)}
+                    if not self.halted(task):
+                        process.stdin.write(json.dumps(response) + '\n')
+                        process.stdin.flush()
+                    continue
                 reported_failure = parse_failure(line)
                 if reported_failure:
                     failure = reported_failure
@@ -1070,7 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.send_json(test_authorization(self.store.account_token_path(body.get('accountId', 'default')), self.store.settings()["proxy"]))
             elif path == "/api/accounts":
-                self.send_json(self.store.save_account(body.get('name')), 201)
+                self.send_json(self.store.save_account(body.get('name'), upload_method=body.get('uploadMethod', 'api')), 201)
             elif re.fullmatch(r"/api/accounts/(default|[a-f0-9]{32})/delete", path):
                 controller = getattr(self.server, 'worker', None)
                 authorization = getattr(self.server, 'authorization', None)

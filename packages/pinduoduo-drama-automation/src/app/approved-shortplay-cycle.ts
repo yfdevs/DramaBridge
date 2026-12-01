@@ -1,3 +1,7 @@
+import { publishAllUploadedVideos } from "./publish-videos.js";
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
+import { assertPinduoduoDramaTitle, confirmPinduoduoDramaCreation } from "./create-drama-result.js";
+export { publishAllUploadedVideos } from "./publish-videos.js";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { createHash } from "node:crypto";
 import { stat, readdir } from "node:fs/promises";
@@ -410,6 +414,7 @@ export async function createDramaAndBindAllUploadedVideos(
   coverFile: string,
   onCoverUploadProgress?: (elapsedSeconds: number, completed: boolean) => void,
 ): Promise<void> {
+  assertPinduoduoDramaTitle(dramaTitle);
   await firstCard.getByRole("button", { name: "新建短剧", exact: true }).click();
   const titleInput = page
     .getByPlaceholder("请输入短剧的标题", { exact: true })
@@ -420,6 +425,8 @@ export async function createDramaAndBindAllUploadedVideos(
     'xpath=ancestor::div[.//button[.//span[normalize-space()="确认创建"]]][1]',
   );
   await titleInput.fill(dramaTitle);
+  await titleInput.press("Tab");
+  if (await titleInput.inputValue() !== dramaTitle) throw new Error("PINDUODUO_DRAMA_TITLE_MISMATCH: 页面标题与任务剧名不一致");
   await panel
     .locator('input[data-testid="beast-core-upload-input"][type="file"][accept*=".jpg"]')
     .first()
@@ -453,64 +460,13 @@ export async function createDramaAndBindAllUploadedVideos(
   const agreementCheckbox = panel
     .getByText("我已阅读并同意", { exact: true })
     .locator('xpath=ancestor::label[@data-testid="beast-core-checkbox"][1]');
-  await ensureBeastCheckboxChecked(page, agreementCheckbox, "我已阅读并同意");
+  if (await agreementCheckbox.isVisible().catch(() => false)) {
+    await ensureBeastCheckboxChecked(page, agreementCheckbox, "我已阅读并同意");
+  }
 
   const confirmButton = panel.getByRole("button", { name: "确认创建", exact: true });
   await confirmButton.waitFor({ state: "visible", timeout: 10_000 });
-  await confirmButton.click({ timeout: 10_000 });
-  await titleInput.waitFor({ state: "hidden", timeout: 30_000 });
-}
-
-export async function publishAllUploadedVideos(page: Page, onFinalSubmit?: () => void): Promise<void> {
-  const uploadedVideoCards = page.locator("p", { hasText: /^\s*文件名：/ });
-  const uploadedVideoCardCount = await uploadedVideoCards.count();
-  const publishButton = page
-    .getByRole("button", { name: "一键发布", exact: true })
-    .filter({ visible: true })
-    .last();
-  await publishButton.waitFor({ state: "visible", timeout: 60_000 });
-  await publishButton.click({ timeout: 60_000 });
-  onFinalSubmit?.();
-
-  await page.waitForTimeout(1_000);
-  const incompleteWarning = page
-    .getByText(/你有未上传完成的作品.*立即发布将会丢失.*继续发布吗？/)
-    .filter({ visible: true })
-    .last();
-  if (await incompleteWarning.isVisible().catch(() => false)) {
-    const warningContainer = incompleteWarning.locator('xpath=ancestor::*[.//button][1]');
-    const cancelButton = warningContainer
-      .getByRole("button", { name: /取消|返回|继续等待|暂不发布/ })
-      .filter({ visible: true })
-      .first();
-    if (await cancelButton.isVisible().catch(() => false)) {
-      await cancelButton.click().catch(() => undefined);
-    }
-    throw new Error(
-      "PINDUODUO_UPLOAD_INCOMPLETE_WARNING: 平台提示仍有视频未上传完成，已停止发布",
-    );
-  }
-
-  const dialogConfirm = page
-    .locator('[role="dialog"], [class*="modal" i], [class*="Modal" i]')
-    .last()
-    .getByRole("button", { name: /^(确定|确认|确认发布|发布)$/ })
-    .first();
-  if (await dialogConfirm.isVisible().catch(() => false)) {
-    await dialogConfirm.click();
-    onFinalSubmit?.();
-  }
-
-  const successDeadline = Date.now() + 60_000;
-  while (Date.now() < successDeadline) {
-    const bodyText = await page.locator("body").innerText().catch(() => "");
-    if (/发布成功|已发布/.test(bodyText)) return;
-    if (uploadedVideoCardCount > 0 && (await uploadedVideoCards.count()) === 0) return;
-    if (!(await publishButton.isVisible().catch(() => false))) return;
-    if (!(await publishButton.isEnabled().catch(() => false))) return;
-    await page.waitForTimeout(250);
-  }
-  throw new Error("点击一键发布后未检测到成功信号");
+  await confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle);
 }
 
 async function syncApprovedUploadRecords(
@@ -553,6 +509,7 @@ async function processUploadRecord(
   }
 
   let stage: PinduoduoUploadRecordStage = "DOWNLOAD";
+  let baiduNetdiskResource: unknown;
   let progress: PinduoduoUploadProgress = {
     title: record.title, phase: "downloading", total: record.episodeCount ?? 0,
     uploaded: Math.min((record.uploadedBatchCount ?? 0) * 50, record.episodeCount ?? 0),
@@ -566,12 +523,12 @@ async function processUploadRecord(
     report({});
     throwIfRuntimeStopped(options);
     const shareText = await repository.resolveResource(record.platformApplyId);
-    if (!shareText.trim()) throw new Error("来源表未返回有效的全集网盘链接");
+    if (!shareText.trim()) throw new Error("后端未返回有效的全集网盘链接");
     await repository.markDownloading(record.platformApplyId);
-    log(options, "info", "runtime", "approved shortplay full resource resolved from Feishu", {
+    log(options, "info", "runtime", "approved shortplay full resource resolved from backend", {
       platformApplyId: record.platformApplyId,
       title: record.title,
-      resourceSource: "FEISHU",
+      resourceSource: "BACKEND",
     });
     let downloadPath: string | undefined;
     if (options.ensureBaiduNetdiskResource) {
@@ -591,6 +548,7 @@ async function processUploadRecord(
         },
         signal: options.signal,
       });
+      baiduNetdiskResource = downloadResult;
       downloadPath = downloadResult.localPath;
     }
     throwIfRuntimeStopped(options);
@@ -613,7 +571,8 @@ async function processUploadRecord(
     const manifest = createHash("sha256");
     for (const file of files) {
       const info = await stat(file);
-      manifest.update(JSON.stringify([basename(file), info.size, info.mtimeMs]));
+      const originalTime = (baiduNetdiskResource as { materialFileModifiedTimes?: Record<string, number> } | undefined)?.materialFileModifiedTimes?.[file];
+      manifest.update(JSON.stringify([basename(file), info.size, Number.isFinite(originalTime) ? originalTime : info.mtimeMs]));
     }
     const completedBatchCount = await repository.prepareUploadBatches(
       record.platformApplyId,
@@ -829,6 +788,7 @@ async function processUploadRecord(
     });
     return false;
   } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
     options.onUploadProgress?.(undefined);
   }
 }
@@ -840,7 +800,7 @@ export async function runApprovedShortplayCycle(
   queue = new PinduoduoUploadQueue(pinduoduoTaskPollIntervalMs(options)),
 ): Promise<number> {
   const repository = options.uploadRecords;
-  if (!repository) throw new Error("拼多多必须连接飞书任务表，不能使用本地任务数据库");
+  if (!repository) throw new Error("拼多多必须连接后端任务服务，不能使用本地任务数据库");
   throwIfRuntimeStopped(options);
   let uploadOptions: PinduoduoDramaRuntimeOptions | undefined;
   return queue.run({

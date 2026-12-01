@@ -19,8 +19,6 @@ export function canCleanupPlayletDirectory(candidate: string, records: MaterialR
   return recognizedLegacyDrama || records.some(record => record.state === "completed" && record.localPath && key(record.localPath) === key(candidate));
 }
 
-export const materialDirectoryRetentionCount = 15;
-
 export type MaterialCleanupResult = {
   dryRun: boolean;
   scannedDirectories: number;
@@ -37,12 +35,14 @@ export type MaterialCleanupDependencies = {
   protectedPaths: () => Iterable<string>;
   disk?: typeof readStorageDiskStatus;
   report: (result: MaterialCleanupResult) => void;
+  beforeDelete?: (directory: string) => Promise<void>;
 };
 
 type Candidate = { directory: string; root: string; modified: number; dev: number; ino: number };
 
 // The configured material root is the cleanup boundary. Its direct child folders
-// are managed as resources without consulting task records or inspecting files.
+// are managed as resources without relying on historical task state. A caller
+// can save lightweight integrity metadata before an idle folder is removed.
 export class MaterialDiskCleanup {
   private operation: Promise<MaterialCleanupResult> | undefined;
   constructor(private readonly deps: MaterialCleanupDependencies) {}
@@ -78,14 +78,11 @@ export class MaterialDiskCleanup {
     }
     for (const entries of volumes.values()) {
       entries.sort((a, b) => b.modified - a.modified || a.directory.localeCompare(b.directory));
-      const retained = entries.slice(0, materialDirectoryRetentionCount);
-      result.retainedDirectoryCount += retained.length;
-      for (const candidate of retained) result.skipped.push({ path: candidate.directory, reason: "保留最新15个素材文件夹" });
       const probe = entries[0].root;
       const initial = await disk(probe);
       if (!initial) { result.failures.push(`无法读取素材盘容量：${probe}`); continue; }
-      if (initial.usedPercent < 80) continue;
-      for (const candidate of entries.slice(materialDirectoryRetentionCount).reverse()) {
+      if (initial.usedPercent < 80) { result.retainedDirectoryCount += entries.length; continue; }
+      for (const candidate of entries.slice().reverse()) {
         try {
           // Verify the absolute deletion target is still a direct child of the
           // same configured root; never follow a replaced junction or symlink.
@@ -97,10 +94,22 @@ export class MaterialDiskCleanup {
             result.skipped.push({ path: candidate.directory, reason: "扫描期间目录发生变化" }); continue;
           }
           if ([...this.deps.protectedPaths()].some(protectedPath => overlaps(candidate.directory, protectedPath))) {
+            result.retainedDirectoryCount++;
             result.skipped.push({ path: candidate.directory, reason: "正在使用，暂不删除" }); continue;
           }
           result.planned.push(candidate.directory);
           if (!dryRun) {
+            await this.deps.beforeDelete?.(candidate.directory);
+            // Snapshotting can take time: a new task may have acquired the folder.
+            if ([...this.deps.protectedPaths()].some(value => overlaps(candidate.directory, value))) {
+              result.retainedDirectoryCount++;
+              result.skipped.push({ path: candidate.directory, reason: "校验期间任务开始使用，暂不删除" });
+              continue;
+            }
+            const finalInfo = await lstat(candidate.directory);
+            if (key(await realpath(candidate.directory)) !== key(candidate.directory) || !finalInfo.isDirectory() || finalInfo.isSymbolicLink() || finalInfo.dev !== candidate.dev || finalInfo.ino !== candidate.ino || finalInfo.mtimeMs !== candidate.modified) {
+              result.skipped.push({ path: candidate.directory, reason: "校验期间目录发生变化" }); continue;
+            }
             await rm(candidate.directory, { recursive: true, force: true });
             result.deleted.push(candidate.directory);
           }

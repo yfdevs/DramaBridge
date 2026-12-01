@@ -7,10 +7,18 @@ import { scanTranscriptionEpisodes, selectTranscriptionEpisodes, transcribeEpiso
 import { emitIpcEvent, trpcIpc as ipc } from "../../ipc";
 import { resolveGlobalPlatformDirectories } from "../../global-app-config";
 
+let configuredExecutable: () => string = () => "";
+export async function transcribeJianyingVideo(source: string, outputRoot: string, signal: AbortSignal) {
+  const apps = path.join(path.dirname(app.getPath("appData")), "Local", "JianyingPro", "Apps");
+  const runtime = await findTranscriptionRuntime(apps, configuredExecutable());
+  return (await transcribeVideo({ source, outputRoot, runtime, signal })).text;
+}
+
 let controller: AbortController | undefined;
 export function stopJianyingTranscription() { controller?.abort(); }
 
 export function registerJianyingTranscription(getExecutable: () => string) {
+  configuredExecutable = getExecutable;
   let state: TranscriptionState = { status: "idle", message: "选择一个视频，识别其中的语音并生成文字。" };
   let selecting = false;
   let fullText = "";

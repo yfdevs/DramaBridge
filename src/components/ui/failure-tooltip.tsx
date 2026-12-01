@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { formatUserFacingError } from "@dramabridge/automation-logging/error-layout";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 export function FailureTooltip({ reason, children }: { reason?: string | null; children: ReactNode }) {
@@ -8,7 +9,7 @@ export function FailureTooltip({ reason, children }: { reason?: string | null; c
       {children}
     </TooltipTrigger>
     <TooltipContent className="max-h-[50vh] max-w-[min(36rem,calc(100vw-2rem))] overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
-      {reason}
+      {formatUserFacingError(reason)}
     </TooltipContent>
   </Tooltip>;
 }

@@ -1,12 +1,15 @@
 import { EmptyStateCard } from "@/components/ui/empty-state-card";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { useYoutubeRuntime } from "./use-youtube-runtime";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/notifications";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import googleMark from "@/assets/google-mark.svg";
 import {
   Table,
   TableHeader,
@@ -39,7 +42,7 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import { youtubeService, isYoutubeWeb, type YoutubeOauth } from "@/platforms/youtube-drama/service";
-import { YoutubeServiceActions, YoutubeServiceRequired, YoutubePageContent } from "./shared";
+import { YoutubeServiceActions, YoutubeServiceRequired, YoutubePageContent, YoutubeSelect } from "./shared";
 
 export function YoutubeAccountsPage() {
   const model = useYoutubeRuntime();
@@ -47,6 +50,9 @@ export function YoutubeAccountsPage() {
   const [callbackUrl, setCallbackUrl] = useState("");
   const [authorizationUrl, setAuthorizationUrl] = useState("");
   const [name, setName] = useState("");
+  const [category, setCategory] = useState("api");
+  const [channels, setChannels] = useState<Array<{name:string;key:string}>>([]);
+  const [selectedChannels, setSelectedChannels] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const [creating, setCreating] = useState(false);
   const [addError, setAddError] = useState("");
@@ -56,34 +62,77 @@ export function YoutubeAccountsPage() {
   const [authorization, setAuthorization] = useState("all");
   const [checkingBrowser, setCheckingBrowser] = useState("");
   const [loginAccount, setLoginAccount] = useState<{ id: string; name: string } | null>(null);
-  const [reuseAccountId, setReuseAccountId] = useState("");
+  const [pendingLogin, setPendingLogin] = useState<string | null>(null);
+  const [loginPhase, setLoginPhase] = useState("waiting");
   const [loginOpened, setLoginOpened] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
-  const browserAction = (action: "start" | "save" | "cancel" | "forget") => {
+  const openGoogleLogin = (accountId?: string,profileId?:string) => {
+    setLoginBusy(true);
+    setLoginError("");
+    void run(async () => {
+      const result = await youtubeService.request<{loginId:string}>("/api/browser-logins/start", accountId ? {accountId} : profileId?{profileId}:{});
+      setPendingLogin(result.loginId); setLoginPhase("waiting");
+      setChannels([]); setSelectedChannels([]); setCategory("browser");
+    }).finally(() => setLoginBusy(false));
+  };
+  useEffect(() => {
+    if (!pendingLogin) return;
+    let disposed=false,inFlight=false;
+    const poll=async()=>{
+      if (inFlight || disposed) return;
+      inFlight=true;
+      try {
+        const state=await youtubeService.request<{status:string;error?:string}>("/api/browser-logins/status",{loginId:pendingLogin});
+        if (disposed) return;
+        setLoginPhase(state.status);
+        if(state.error)setLoginError(state.error);
+        if (state.status === "ready") {
+          setLoginPhase("loading-channels");
+          const items=await youtubeService.request<Array<{name:string;key:string}>>("/api/browser-logins/channels",{loginId:pendingLogin});
+          if (disposed) return;
+          setChannels(items);setSelectedChannels(items.map(item=>item.key));
+          setLoginAccount({id:pendingLogin,name:"Google 登录"});setLoginOpened(true);setPendingLogin(null);
+        } else if (state.status === "failed") {
+          setLoginError(state.error || "尚未完成 Google 登录");
+        }
+      } catch(error) {
+        if (!disposed) {setLoginError(error instanceof Error?error.message:"登录状态检查失败");setPendingLogin(null);}
+        await youtubeService.request("/api/browser-logins/cancel",{loginId:pendingLogin}).catch(()=>{});
+      }
+      finally {inFlight=false;}
+    };
+    void poll();const timer=window.setInterval(()=>void poll(),1500);
+    return()=>{disposed=true;window.clearInterval(timer);};
+  },[pendingLogin]);
+  const browserAction = (action: "import" | "cancel" | "channels") => {
     if (!loginAccount || loginBusy) return;
     const id = loginAccount.id;
     setLoginBusy(true);
     setLoginError("");
     void run(async () => {
       try {
-        const result = await youtubeService.request<{ channelId?: string }>(
-          `/api/accounts/${id}/browser/${action}`,
-          action === "start" && reuseAccountId ? { reuseAccountId } : {},
+        if (action === "channels") {
+          const items = await youtubeService.request<Array<{name:string;key:string}>>("/api/browser-logins/channels", {loginId:id});
+          setChannels(items); setSelectedChannels(items.map(item => item.key)); return;
+        }
+        const result = await youtubeService.request<{ count?: number;failed?:{key:string;name:string;message:string}[] }>(
+          `/api/browser-logins/${action}`,
+          action === "import" ? {loginId:id,channelKeys:selectedChannels} : {loginId:id},
         );
-        if (action === "start") {
-          setLoginOpened(true);
-          setNotice("浏览器已打开，请在运行 DramaBridge 的电脑上登录并进入目标频道的 Studio");
-        } else if (action === "save") {
-          setNotice(`浏览器登录已保存，绑定频道：${result.channelId ?? ""}`);
+        if (action === "import") {
+          if(result.failed?.length){
+            const remaining=result.failed.map(item=>item.key);
+            setChannels(current=>current.filter(item=>remaining.includes(item.key)));setSelectedChannels(remaining);
+            setLoginError(`已保存 ${result.count??0} 个频道；${result.failed.map(item=>`${item.name}：${item.message}`).join("；")}。可取消勾选，或切换有权限的账号后重试。`);
+            return;
+          }
+          setNotice(`已同步 ${result.count ?? 0} 个频道，共用一个 Google 登录`);
           setLoginAccount(null);
           setLoginOpened(false);
         } else if (action === "cancel") {
           setLoginAccount(null);
           setLoginOpened(false);
-        } else {
-          setLoginOpened(false);
-          setNotice("网页授权已清除，可重新用浏览器登录");
         }
       } catch (error) {
         setLoginError(error instanceof Error ? error.message : "操作失败，请重试");
@@ -93,10 +142,11 @@ export function YoutubeAccountsPage() {
   const filtered = accounts.filter(
     (account) =>
       account.name.toLocaleLowerCase().includes(keyword.trim().toLocaleLowerCase()) &&
+      (account.uploadMethod ?? "api") === category &&
       (authorization === "all" || account.authorized === (authorization === "authorized")),
   );
   const list = useYoutubePagination(filtered);
-  const disabled = locked || model.loading || !status.running;
+  const disabled = locked || model.loading || !status.running || pendingLogin !== null;
   const saveName = (id: string) => {
     if (disabled || !editedName.trim()) return;
     void run(async () => {
@@ -105,6 +155,10 @@ export function YoutubeAccountsPage() {
       setNotice("账号名称已更新");
     });
   };
+  const checkBrowser=(id:string)=>{
+    setCheckingBrowser(id);
+    void run(async()=>{await youtubeService.request(`/api/accounts/${id}/browser/check`,{});setNotice("已核对频道及登录状态");}).finally(()=>setCheckingBrowser(""));
+  };
   const add = (event: FormEvent) => {
     event.preventDefault();
     if (disabled || creating || !name.trim()) return;
@@ -112,7 +166,7 @@ export function YoutubeAccountsPage() {
     setAddError("");
     void run(async () => {
       try {
-        await youtubeService.request("/api/accounts", { name: name.trim() });
+        await youtubeService.request("/api/accounts", { name: name.trim(), uploadMethod:"api" });
         setName("");
         setAdding(false);
         setNotice("账号已添加");
@@ -129,6 +183,24 @@ export function YoutubeAccountsPage() {
       <YoutubeServiceActions model={model} title="YouTube 账号管理" />
       <YoutubePageContent variant="accounts">
         <YoutubeServiceRequired model={model} />
+        {pendingLogin && <Alert variant={loginPhase==="failed"?"destructive":"default"} role={loginPhase==="failed"?"alert":"status"} className="p-4">
+          <AlertTitle>{loginPhase === "loading-channels" ? "正在读取频道" : loginPhase === "verifying" ? "正在验证登录" : loginPhase === "failed" ? "需要确认账号或频道" : "等待浏览器登录"}</AlertTitle>
+          <AlertDescription className="mt-1 max-w-prose break-words">
+            {loginPhase==="failed" ? loginError||"请在浏览器中选择频道后重试。" : loginPhase==="waiting" ? "在浏览器中登录 Google 并选择频道，然后继续。" : "请稍候，验证完成后将显示可同步的频道。"}
+          </AlertDescription>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={locked||loginPhase==="verifying"||loginPhase==="loading-channels"} onClick={()=>void run(async()=>{
+            setLoginError("");setLoginPhase("verifying");
+            try{await youtubeService.request("/api/browser-logins/confirm",{loginId:pendingLogin});}
+            catch(error){setLoginPhase("waiting");setLoginError(error instanceof Error?error.message:"确认失败，请手动关闭专用浏览器窗口后重试");}
+          })}>{loginPhase==="verifying"||loginPhase==="loading-channels"?"处理中…":loginPhase==="failed"?"重试验证":"已登录，继续"}</Button>
+          <Button size="sm" variant="ghost" onClick={()=>void run(async()=>{
+            await youtubeService.request("/api/browser-logins/cancel",{loginId:pendingLogin});setPendingLogin(null);
+          })}>取消登录</Button>
+          <span className="text-xs text-muted-foreground">登录资料已保留</span>
+          </div>
+        </Alert>}
+        {!pendingLogin && !loginAccount && loginError && <Alert variant="destructive"><AlertTitle>操作未完成</AlertTitle><AlertDescription className="break-words">{loginError}</AlertDescription></Alert>}
         {oauth?.status === "pending" && (
           <div
             role="status"
@@ -194,6 +266,10 @@ export function YoutubeAccountsPage() {
         )}
         <section aria-label="YouTube 账号列表" aria-busy={model.loading} className="min-w-0">
           <FilterToolbar label="账号筛选" className="pb-3">
+            <div className="w-40 shrink-0">
+              <YoutubeSelect label="账号类型" value={category} onChange={value => {setCategory(value);list.reset();}}
+                options={[{value:"api",label:"API 账号"},{value:"browser",label:"浏览器频道"}]} />
+            </div>
             <FilterSearchField
               label="搜索账号"
               placeholder="搜索账号名称"
@@ -224,27 +300,47 @@ export function YoutubeAccountsPage() {
               ]}
             />
             <span className="ml-auto text-xs text-muted-foreground">
-              共 {accounts.length} 个账号
+              {category === "browser"
+                ? `共 ${accounts.filter(account => account.uploadMethod === "browser").length} 个浏览器频道`
+                : `共 ${accounts.filter(account => (account.uploadMethod ?? "api") === category).length} 个 API 账号`}
             </span>
+            <Tooltip>
+            <TooltipTrigger render={<Button
+              size="icon-sm"
+              variant="outline"
+              aria-label="登录 Google"
+              disabled={disabled}
+              onClick={() => openGoogleLogin()}
+            />}>
+              <img src={googleMark} alt="" aria-hidden="true" className="size-4" />
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={8}>登录 Google，批量同步频道</TooltipContent>
+            </Tooltip>
             <Button
               size="sm"
               disabled={disabled}
               onClick={() => {
+                if (category === "browser") { openGoogleLogin(); return; }
                 setName("");
                 setAddError("");
                 toast.dismiss(undefined, { immediate: true });
                 setAdding(true);
               }}
             >
-              添加账号
+              {category === "browser" ? model.browserLogins.length?"同步频道":"登录 Google" : "添加 API 账号"}
             </Button>
           </FilterToolbar>
+          {category==="browser"&&model.browserLogins.length>0&&<div className="mb-4 flex flex-wrap items-center gap-2">
+            <Badge variant="secondary">当前 Google 登录</Badge>
+            <span className="break-all text-sm">{model.browserLogins[0]?.googleAccount||`Google 登录 ${model.browserLogins[0]?.profileId.slice(0,8)}`}</span>
+            <span className="text-xs text-muted-foreground">所有频道共用此登录</span>
+          </div>}
           <Table aria-label="YouTube 账号列表" aria-busy={model.loading} className="min-w-[720px] table-fixed">
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[28%]">账号名称</TableHead>
-                <TableHead className="w-[27%]">视频上传授权</TableHead>
-                <TableHead className="w-[27%]">网页操作授权</TableHead>
+                <TableHead className={category==="browser"?"w-[34%]":"w-[28%]"}>{category === "browser" ? "频道名称" : "账号名称"}</TableHead>
+                <TableHead className={category==="browser"?"w-[16%]":"w-[27%]"}>{category==="browser"?"同步状态":"上传授权"}</TableHead>
+                <TableHead className={category==="browser"?"w-[26%]":"w-[27%]"}>{category === "browser" ? "频道标识" : "频道"}</TableHead>
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
@@ -297,11 +393,14 @@ export function YoutubeAccountsPage() {
                         title={account.name}
                         className="block max-w-64 truncate text-sm font-medium"
                       >
-                        {account.name}
+                        {account.uploadMethod==="browser"?account.name.replace(/\s*[(（]\s*[)）]\s*$/u,""):account.name}
                       </span>
                     )}
+                    {account.uploadMethod==="browser"&&account.browser?.googleAccount&&account.browser.googleAccount!==model.browserLogins[0]?.googleAccount&&
+                      <span className="mt-1 block truncate text-xs text-muted-foreground">{account.browser.googleAccount}</span>}
                   </TableCell>
                   <TableCell>
+                    {account.uploadMethod === "browser" ? <Badge variant="secondary">{account.authorized ? "已同步" : "待登录"}</Badge> : (
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge variant="secondary" className="shrink-0 text-xs">
                         {account.authorized ? "已授权" : "未授权"}
@@ -347,57 +446,20 @@ export function YoutubeAccountsPage() {
                         </Button>
                       </div>
                     </div>
+                    )}
                   </TableCell>
                   <TableCell>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="secondary" className="shrink-0 text-xs">
-                        {account.browser?.needsLogin
-                          ? "已失效"
-                          : account.browser?.saved
-                            ? "已保存"
-                            : "未授权"}
-                      </Badge>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={disabled || account.browser?.busy}
-                          onClick={() => {
-                            setLoginError("");
-                            setReuseAccountId("");
-                            setLoginOpened(false);
-                            setLoginAccount({ id: account.id, name: account.name });
-                          }}
-                        >
-                          浏览器登录
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={disabled || account.browser?.busy || !account.browser?.saved}
-                          title={
-                            !account.browser?.saved
-                              ? "请先完成浏览器登录并保存"
-                              : "验证登录状态及绑定频道"
-                          }
-                          onClick={() => {
-                            setCheckingBrowser(account.id);
-                            void run(async () => {
-                              await youtubeService.request(
-                                `/api/accounts/${account.id}/browser/check`,
-                                {},
-                              );
-                              setNotice("浏览器登录有效，已核对绑定频道");
-                            }).finally(() => setCheckingBrowser(""));
-                          }}
-                        >
-                          {checkingBrowser === account.id ? "检查中…" : "检查"}
-                        </Button>
-                      </div>
-                    </div>
+                    {account.uploadMethod !== "browser" ? <span className="text-xs text-muted-foreground">Google API 授权频道</span> : (
+                    <span className="block truncate text-xs text-muted-foreground" title={account.browser?.channelKey||account.browser?.channelId}>
+                      {account.browser?.channelKey||account.browser?.channelId||"待识别"}
+                    </span>
+                    )}
                   </TableCell>
                   <TableCell className="[&>div]:justify-end">
                     <div className="flex flex-wrap items-center gap-1">
+                      {account.uploadMethod==="browser"&&<Button size="sm" variant="ghost"
+                        disabled={disabled||account.browser?.busy||!account.browser?.saved||Boolean(checkingBrowser)}
+                        onClick={()=>checkBrowser(account.id)}>{checkingBrowser===account.id?"检查中…":"检查"}</Button>}
                       <Button
                         size="sm"
                         variant="ghost"
@@ -455,7 +517,7 @@ export function YoutubeAccountsPage() {
           </Table>
           <YoutubeListPagination list={list} />
         </section>
-        {!isYoutubeWeb && (
+        {!isYoutubeWeb && category === "api" && (
           <p className="text-xs leading-5 text-muted-foreground">
             Google 凭据：{" "}
             <Link
@@ -482,7 +544,7 @@ export function YoutubeAccountsPage() {
       >
         <DrawerContent className="youtube-theme duration-250 ease-out data-[swipe-axis=x]:[--drawer-content-width:100%] data-[swipe-axis=x]:sm:[--drawer-content-width:28rem]">
           <DrawerHeader className="px-6 pt-6 pb-5">
-            <DrawerTitle>添加账号</DrawerTitle>
+            <DrawerTitle>添加 API 账号</DrawerTitle>
           </DrawerHeader>
           <form onSubmit={add} className="flex min-h-0 flex-1 flex-col" aria-busy={creating}>
             <div className="flex-1 space-y-3 overflow-y-auto px-6">
@@ -539,49 +601,30 @@ export function YoutubeAccountsPage() {
       >
         <DrawerContent className="youtube-theme overflow-hidden data-[swipe-axis=x]:[--drawer-content-width:100%] data-[swipe-axis=x]:sm:[--drawer-content-width:36rem]">
           <DrawerHeader className="gap-2 px-6 pt-5 pb-4">
-            <DrawerTitle>浏览器登录</DrawerTitle>
+            <DrawerTitle>同步 Google 频道</DrawerTitle>
             <DrawerDescription>
-              账号：{loginAccount?.name}。请在运行 DramaBridge
-              的电脑上完成登录，登录状态仅保存在该电脑
+              登录一次 Google，即可批量添加其管理的 YouTube 频道。
             </DrawerDescription>
           </DrawerHeader>
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 pb-5">
             <p className="text-sm leading-6 text-muted-foreground">
-              电脑需安装 Google Chrome。打开浏览器后，在 Google 页面手动登录，切换到目标频道并进入
-              YouTube Studio，再点击“保存”。同一 Google 账号下的其他频道可以复用已有登录
+              YouTube 登录已确认。请选择要维护的频道，已有频道会更新登录，不会重复创建。
             </p>
-            {!accounts.find((account) => account.id === loginAccount?.id)?.browser?.saved && (
-              <div className="space-y-2">
-                <label htmlFor="youtube-reuse-login" className="text-sm font-medium">
-                  使用的浏览器登录
-                </label>
-                <select
-                  id="youtube-reuse-login"
-                  className="h-9 w-full rounded-md border bg-background px-3 text-sm"
-                  value={reuseAccountId}
-                  disabled={loginBusy || loginOpened}
-                  onChange={(event) => setReuseAccountId(event.target.value)}
-                >
-                  <option value="">新建专用浏览器登录</option>
-                  {accounts
-                    .filter(
-                      (account) =>
-                        account.id !== loginAccount?.id &&
-                        account.browser?.saved &&
-                        !account.browser?.needsLogin,
-                    )
-                    .map((account) => (
-                      <option key={account.id} value={account.id}>
-                        复用 {account.name} 的登录
-                      </option>
-                    ))}
-                </select>
-              </div>
-            )}
             {loginOpened && (
-              <p role="status" className="text-sm">
-                浏览器已打开。完成登录并进入目标频道的 Studio 后，点击“保存”
-              </p>
+              <div className="space-y-3">
+                <Button variant="outline" disabled={loginBusy} onClick={() => browserAction("channels")}>读取频道</Button>
+                {channels.length > 0 && <fieldset disabled={loginBusy} className="space-y-2">
+                  <legend className="mb-2 text-sm font-medium">选择频道（{selectedChannels.length}/{channels.length}）</legend>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selectedChannels.length === channels.length}
+                    onChange={event => setSelectedChannels(event.target.checked ? channels.map(channel => channel.key) : [])} />全选频道</label>
+                  <div className="max-h-80 overflow-y-auto rounded-md border p-3 space-y-3">
+                    {channels.map(channel => <label key={channel.key} className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={selectedChannels.includes(channel.key)} onChange={event => setSelectedChannels(current => event.target.checked ? [...current,channel.key] : current.filter(key => key !== channel.key))} />
+                      <span>{channel.name.replace(/(?:\s*[(（]\s*[)）])+\s*$/u,"").trim()}</span><span className="ml-auto text-xs text-muted-foreground">{channel.key}</span>
+                    </label>)}
+                  </div>
+                </fieldset>}
+              </div>
             )}
             {loginError && (
               <p role="alert" className="break-words text-sm text-destructive">
@@ -589,35 +632,18 @@ export function YoutubeAccountsPage() {
               </p>
             )}
             <p className="text-xs leading-5 text-muted-foreground">
-              视频上传仍需单独完成 Google
-              官方上传授权。登录失效或遇到安全验证时，请在浏览器内手动处理
+              浏览器上传无需 API 授权。遇到登录验证时，请在浏览器内完成。
             </p>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-destructive"
-              disabled={loginBusy}
-              onClick={() => browserAction("forget")}
-            >
-              清除网页授权
-            </Button>
           </div>
           <DrawerFooter className="flex-row justify-end gap-2 border-t px-6 py-4">
             <Button variant="ghost" disabled={loginBusy} onClick={() => browserAction("cancel")}>
               取消
             </Button>
             <Button
-              variant="outline"
-              disabled={disabled || loginBusy}
-              onClick={() => browserAction("start")}
+              disabled={disabled || loginBusy || !loginOpened || !selectedChannels.length}
+              onClick={() => browserAction("import")}
             >
-              {loginBusy ? "处理中…" : "打开登录浏览器"}
-            </Button>
-            <Button
-              disabled={disabled || loginBusy || !loginOpened}
-              onClick={() => browserAction("save")}
-            >
-              保存
+              {loginBusy ? "处理中…" : `保存所选频道${selectedChannels.length ? `（${selectedChannels.length}）` : ""}`}
             </Button>
           </DrawerFooter>
         </DrawerContent>

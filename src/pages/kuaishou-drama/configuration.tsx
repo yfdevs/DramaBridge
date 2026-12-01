@@ -7,7 +7,6 @@
 import { kuaishouDramaService, type KuaishouDramaConfig } from "@/platforms/kuaishou-drama/service";
 
 const emptyConfig: KuaishouDramaConfig = {
-  recreationSheetName: "快手二创",
   recreationPollSeconds: "30",
   accountProfileName: "default",
   apiBaseUrl: "http://180.184.76.232:19090",
@@ -24,13 +23,8 @@ const emptyConfig: KuaishouDramaConfig = {
 const configSections: ConfigSectionDefinition<KuaishouDramaConfig>[] = [
   {
     title: "二创任务",
-    description: "飞书连接在全局配置中设置",
+    description: "在全局配置的“任务服务”中设置连接信息",
     fields: [
-      {
-        key: "recreationSheetName",
-        label: "二创工作表名称",
-        description: "与飞书中的工作表名一致",
-      },
       {
         key: "recreationPollSeconds",
         label: "任务检查间隔",

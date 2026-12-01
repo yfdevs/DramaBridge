@@ -6,6 +6,7 @@ import type {
 } from "openai/resources/chat/completions";
 
 import { resolveImageDataUrl } from "./image-input.js";
+import { withAiRequestDiagnostics } from "./request-diagnostics.js";
 import type {
   AiCompletionResult,
   AiGenerationOptions,
@@ -86,6 +87,14 @@ export class OpenAiCompatibleClient implements DramaAiClient {
   }
 
   async generateText(options: TextGenerationOptions): Promise<AiCompletionResult> {
+    return withAiRequestDiagnostics({ operation: "文本生成", baseURL: this.baseURL,
+      model: options.model?.trim() || this.model, prompt: options.prompt.trim(),
+      systemPrompt: options.systemPrompt?.trim(),
+      parameters: { max_tokens: options.maxTokens, temperature: options.temperature },
+    }, this.apiKey, () => this.generateTextRequest(options));
+  }
+
+  private async generateTextRequest(options: TextGenerationOptions): Promise<AiCompletionResult> {
     validateGenerationOptions(options);
     const prompt = requiredValue(options.prompt, "DRAMA_AI_PROMPT_REQUIRED");
     const messages: ChatCompletionMessageParam[] = [];
@@ -106,6 +115,14 @@ export class OpenAiCompatibleClient implements DramaAiClient {
   }
 
   async analyzeImages(options: ImageAnalysisOptions): Promise<AiCompletionResult> {
+    return withAiRequestDiagnostics({ operation: "图片分析", baseURL: this.baseURL,
+      model: options.model?.trim() || this.model, prompt: options.prompt.trim(),
+      systemPrompt: options.systemPrompt?.trim(), images: options.images,
+      parameters: { max_tokens: options.maxTokens, temperature: options.temperature },
+    }, this.apiKey, () => this.analyzeImagesRequest(options));
+  }
+
+  private async analyzeImagesRequest(options: ImageAnalysisOptions): Promise<AiCompletionResult> {
     validateGenerationOptions(options);
     const prompt = requiredValue(options.prompt, "DRAMA_AI_PROMPT_REQUIRED");
     if (options.images.length === 0) throw new Error("DRAMA_AI_IMAGE_REQUIRED");
@@ -141,6 +158,14 @@ export class OpenAiCompatibleClient implements DramaAiClient {
   }
 
   async generateImage(options: ImageGenerationOptions): Promise<AiImageGenerationResult> {
+    return withAiRequestDiagnostics({ operation: "图片生成", baseURL: this.baseURL,
+      model: options.model?.trim() || this.model, prompt: options.prompt.trim(), images: options.referenceImages,
+      parameters: { size: options.size ?? "2K", count: options.count ?? 1,
+        watermark: options.watermark ?? false, fallbackSize: openAiLandscapeSize(options.size) },
+    }, this.apiKey, () => this.generateImageRequest(options));
+  }
+
+  private async generateImageRequest(options: ImageGenerationOptions): Promise<AiImageGenerationResult> {
     const count = options.count ?? 1;
     if (!Number.isInteger(count) || count < 1 || count > 15 - (options.referenceImages?.length ?? 0))
       throw new Error("DRAMA_AI_IMAGE_COUNT_INVALID");
@@ -195,7 +220,9 @@ export class OpenAiCompatibleClient implements DramaAiClient {
 
     const providerError = await providerResponse.text().catch(() => "");
     // Multiple prompts cannot safely fall back to OpenAI's n copies of one prompt.
-    if (count > 1) throw new Error(`DRAMA_AI_IMAGE_BATCH_FAILED: HTTP ${providerResponse.status}; ${providerError.slice(0, 500)}`);
+    if (count > 1) throw Object.assign(new Error(`DRAMA_AI_IMAGE_BATCH_FAILED: HTTP ${providerResponse.status}; ${providerError.slice(0, 500)}`), {
+      status: providerResponse.status, request_id: providerResponse.headers.get("x-request-id") ?? undefined,
+    });
     try {
       const fallbackSize = openAiLandscapeSize(options.size);
       if (referenceImages.length > 0) {
@@ -239,7 +266,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
         new Error(
           `DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP ${providerResponse.status}; ${providerError.slice(0, 500)}`,
         ),
-        { cause: fallbackError },
+        { cause: fallbackError, status: providerResponse.status, request_id: providerResponse.headers.get("x-request-id") ?? undefined },
       );
     }
   }

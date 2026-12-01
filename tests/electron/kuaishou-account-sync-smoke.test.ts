@@ -6,13 +6,15 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { _electron } from "playwright";
 
-test("account sync page selects multiple sources and reports missing Feishu settings", { timeout: 60_000 }, async () => {
+test("account sync page opens its Folio LAN address externally without embedding a web page", { timeout: 60_000 }, async () => {
   const root = process.cwd();
   await mkdir(path.join(root, ".cache"), { recursive: true });
   const directory = await mkdtemp(path.join(root, ".cache", "kuaishou-sync-smoke-"));
   const bootstrap = path.join(directory, "bootstrap.mjs");
   await writeFile(bootstrap, `import { app } from 'electron';
     app.setPath('userData', ${JSON.stringify(directory)});
+    const { default: Store } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("electron-store")).href)});
+    new Store({name:'folio'}).set('port',0);
     app.on('browser-window-created', (_event, window) => window.hide());
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, ...args) => String(url).includes('/kuaishou/accountConfig/page')
@@ -23,6 +25,7 @@ test("account sync page selects multiple sources and reports missing Feishu sett
   const application = await _electron.launch({ executablePath: createRequire(import.meta.url)("electron"), args: [bootstrap], env });
   try {
     const page = await application.firstWindow();
+    page.setDefaultTimeout(10_000);
     const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
     await page.waitForSelector(".app-workspace");
     await page.evaluate(() => {
@@ -37,13 +40,26 @@ test("account sync page selects multiple sources and reports missing Feishu sett
     assert.equal(await workspace.getByRole("checkbox", { name: "选择账号 来源账号一", exact: true }).isChecked(), true);
     assert.equal(await workspace.getByRole("checkbox", { name: "选择账号 来源账号二", exact: true }).isChecked(), true);
     assert.equal(await start.isEnabled(), true);
-    await workspace.getByRole("button", { name: "取消选择", exact: true }).click();
+    await workspace.getByRole("checkbox", { name: "选择账号 来源账号一", exact: true }).uncheck();
+    await workspace.getByRole("checkbox", { name: "选择账号 来源账号二", exact: true }).uncheck();
     assert.equal(await start.isDisabled(), true);
-    await workspace.getByRole("checkbox", { name: "全选当前结果中的启用账号", exact: true }).check();
+    await workspace.getByRole("checkbox", { name: "选择账号 来源账号一", exact: true }).check();
+    await workspace.getByRole("checkbox", { name: "选择账号 来源账号二", exact: true }).check();
     assert.equal(await workspace.getByRole("checkbox", { name: "选择账号 来源账号一", exact: true }).isChecked(), true);
     assert.equal(await workspace.getByRole("checkbox", { name: "选择账号 来源账号二", exact: true }).isChecked(), true);
-    await start.click();
-    await page.getByRole("alert").filter({ hasText: "App ID" }).last().waitFor();
+    const info = await page.evaluate(() => window.ipcRenderer.invoke("kuaishou-drama:account-sync:table")) as { url: string; lanUrls: string[] };
+    assert.match(info.url, /^http:\/\/127\.0\.0\.1:\d+\/sheets\//);
+    assert.equal(await page.locator("iframe").count(), 0);
+    await application.evaluate(({ shell }) => {
+      shell.openExternal = async (url: string) => { (globalThis as typeof globalThis & { openedFolio?: string }).openedFolio = url; };
+    });
+    if (info.lanUrls.length) {
+      await page.getByRole("button", { name: "打开 Folio 协作空间", exact: true }).click();
+      const opened = await application.evaluate(() => (globalThis as typeof globalThis & { openedFolio?: string }).openedFolio);
+      assert.equal(opened, `${new URL(info.lanUrls[0]!).origin}/`);
+      const defaults = await (await fetch(new URL("/api/guest-name", opened))).json() as { name: string };
+      assert.ok(defaults.name);
+    }
     for (const [width,height,name] of [[1280,900,"desktop"],[800,720,"compact"]] as const) {
       await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size[0],size[1]), [width,height]);
       await page.screenshot({ path: path.join(root, `.cache/kuaishou-account-sync-${name}.png`) });
@@ -59,5 +75,12 @@ test("account sync page selects multiple sources and reports missing Feishu sett
     await page.locator("html.dark").waitFor();
     await page.screenshot({ path: path.join(root, ".cache/kuaishou-account-sync-dark.png") });
     assert.deepEqual(errors, []);
+  } catch (error) {
+    const page = application.windows()[0];
+    if (page) {
+      await page.screenshot({ path: path.join(root, ".cache/kuaishou-folio-smoke-failure.png") }).catch(() => undefined);
+      console.error(await page.locator("body").innerText().catch(() => "No renderer text"));
+    }
+    throw error;
   } finally { await application.close(); }
 });

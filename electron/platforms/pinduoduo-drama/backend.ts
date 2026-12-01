@@ -1,0 +1,201 @@
+import { randomUUID } from "node:crypto";
+import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import ExcelJS from "exceljs";
+import type { PinduoduoUploadStore, PinduoduoUploadRecord } from "@dramabridge/pinduoduo-drama-automation";
+import { claimIdentity, type RpaBackend, type RpaClaim, type RpaTask, type PublishResult } from "../shared/rpa-backend";
+
+export type PinduoduoBackendAccount = { id: string; name: string; creatorName: string; phone: string; enabled: boolean };
+export type PublishCheckpoint = { claim: RpaClaim; result: PublishResult; pending?: { path: string; body: object }; terminal?: boolean };
+export type PublishJournal = { load(): Record<string, PublishCheckpoint>; save(value: Record<string, PublishCheckpoint>): void };
+const prefix = "/pinduoduoDramaRpa";
+function clientResult(result: PublishResult = {}): PublishResult {
+  const output: PublishResult = {};
+  for (const key of ["stage", "manifest", "totalBatchCount", "uploadedBatchCount", "pendingPublishBatch"] as const) {
+    if (Object.prototype.hasOwnProperty.call(result, key)) Object.assign(output, { [key]: result[key] });
+  }
+  return output; // Human publishConfirmations belong exclusively to the backend.
+}
+
+/** Backend owns task locks and checkpoints; the journal only retains unacknowledged callbacks. */
+export class PinduoduoBackend {
+  constructor(private api: RpaBackend, private journal: PublishJournal,
+    private source?: { read?(): Promise<unknown>; resolve(title: string): Promise<{ shareText: string }> }) {}
+
+  private async completeResources(account: PinduoduoBackendAccount, ids?: Set<string>) {
+    if (!this.source || ids?.size === 0) return;
+    const tasks = (await this.tasks({ pinduoduoAccountId: account.id }))
+      .filter(task => (!ids || ids.has(task.platformApplyId ?? "")) && ["PENDING", "READY"].includes(task.rpaStatus));
+    if (!tasks.length) return;
+    // Load the entire index once. A document permission/network error must not
+    // turn into one failed remote read for every drama in the list.
+    await this.source.read?.();
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("拼多多全集素材");
+    sheet.addRow(["剧名", "集数", "发布账号", "百度网盘链接", "平台申报ID"]);
+    const errors: string[] = [];
+    for (const task of tasks) {
+      try {
+        const { shareText } = await this.source.resolve(task.originalTitle);
+        if (shareText === task.payloadJson?.baiduPanResourceLink) continue;
+        sheet.addRow([task.originalTitle, task.episodeCount ?? task.payloadJson?.episodeCount, account.name, shareText, task.platformApplyId]);
+      } catch (error) {
+        // Missing/ambiguous titles stay pending; other dramas may still upload.
+        // resolveResource checks again before a READY task can be claimed.
+        console.warn("[pinduoduo-source]", error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (sheet.rowCount > 1) {
+      const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
+      const form = new FormData();
+      form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "pinduoduo-full-resources.xlsx");
+      const result = await this.api.request<{ failCount?: number; errors?: Array<{ message?: string }> }>(`${prefix}/accountTask/importExcel`, form);
+      errors.push(...(result.errors ?? []).map(item => item.message || "全集素材保存失败"));
+      if (result.failCount && !result.errors?.length) errors.push(`${result.failCount} 条全集素材保存失败`);
+    }
+    if (errors.length) throw new Error(errors.join("；"));
+  }
+  async accounts() { return this.api.request<PinduoduoBackendAccount[]>(`${prefix}/account/list`, { enabled: true }); }
+  async repairResources() {
+    for (const account of await this.accounts()) await this.completeResources(account);
+  }
+  async prepare() {
+    // Final callbacks do not require an enabled publishing account or browser login.
+    for (const [key, value] of Object.entries(this.journal.load())) {
+      if (key.startsWith(this.api.config.baseUrl.replace(/\/+$/, "") + "/") && value.pending && value.terminal) await this.flush(key);
+    }
+    await this.accounts();
+  }
+  async available(account: PinduoduoBackendAccount) {
+    const current = (await this.accounts()).find(item => item.id === account.id);
+    if (!current || current.phone !== account.phone || current.name !== account.name || current.creatorName !== account.creatorName) throw new Error(`账号“${account.name}”已停用或修改，请停止并重新启动`);
+    return true;
+  }
+  private tasks(filter = {}) { return this.api.all<RpaTask>(`${prefix}/accountTask/page`, filter); }
+  private record(task: RpaTask, accounts: PinduoduoBackendAccount[]): PinduoduoUploadRecord & { accountTaskId: number } {
+    const statuses: Record<string, PinduoduoUploadRecord["status"]> = { SUCCESS: "UPLOADED", RUNNING: "UPLOADING" };
+    const id = Number(task.platformApplyId);
+    return { accountTaskId: task.id, platformApplyId: id, title: task.originalTitle, episodeCount: task.episodeCount ?? task.payloadJson?.episodeCount,
+      accountProfileName: accounts.find(account => account.id === task.pinduoduoAccountId)?.name ?? task.pinduoduoAccountId,
+      attempts: task.attemptCount ?? 0, status: statuses[task.rpaStatus] ?? task.rpaStatus as PinduoduoUploadRecord["status"],
+      demoUrl: task.payloadJson?.baiduPanResourceLink, resourceSource: "BACKEND", errorMessage: task.errorMessage,
+      stage: task.resultJson?.stage as PinduoduoUploadRecord["stage"], totalBatchCount: task.resultJson?.totalBatchCount,
+      uploadedBatchCount: task.resultJson?.uploadedBatchCount, createdAt: task.claimTime ?? "", updatedAt: task.reportTime ?? "" };
+  }
+  async list() { const [tasks, accounts] = await Promise.all([this.tasks(), this.api.request<PinduoduoBackendAccount[]>(`${prefix}/account/list`, {})]); return tasks.map(task => this.record(task, accounts)); }
+  async resetFailed(account?: string, id?: number) {
+    const accounts = await this.api.request<PinduoduoBackendAccount[]>(`${prefix}/account/list`, {});
+    const tasks = (await this.tasks()).filter(task => task.rpaStatus === "FAILED" && (!account || accounts.some(a => a.id === task.pinduoduoAccountId && a.name === account)) && (id === undefined || task.platformApplyId === String(id)));
+    if (!tasks.length) return 0;
+    const result = await this.api.request<Array<{ success: boolean; message?: string }>>(`${prefix}/accountTask/updateStatus`, { ids: tasks.map(task => task.id), rpaStatus: "READY", remark: "客户端重新处理" });
+    const failed = result.filter(item => !item.success);
+    if (failed.length) throw new Error(failed.map(item => item.message || "任务不能重试").join("；"));
+    return result.length;
+  }
+  async confirmPublication(account: string, id: number, published: boolean) {
+    const accounts = await this.api.request<PinduoduoBackendAccount[]>(`${prefix}/account/list`, {});
+    const matches = (await this.tasks()).filter(task => task.platformApplyId === String(id) && accounts.some(a => a.id === task.pinduoduoAccountId && a.name === account));
+    const task = matches[0];
+    if (matches.length !== 1 || !task || task.rpaStatus !== "CONFIRM_REQUIRED" || !task.resultJson?.pendingPublishBatch) throw new Error("该任务没有唯一的待确认发布批次");
+    await this.api.request(`${prefix}/accountTask/confirmPublish`, { accountTaskId: task.id, batchNo: task.resultJson.pendingPublishBatch, published, remark: "已由用户核对平台发布结果" });
+  }
+  private key(account: string, id: number) { return `${this.api.config.baseUrl.replace(/\/+$/, "")}/${account}/${id}`; }
+  private save(key: string, value?: PublishCheckpoint) { const all = this.journal.load(); if (value) all[key] = value; else delete all[key]; this.journal.save(all); }
+  private async flush(key: string) {
+    const entry = this.journal.load()[key];
+    if (!entry?.pending) return;
+    await this.api.request(entry.pending.path, entry.pending.body);
+    if (entry.terminal) this.save(key); else { delete entry.pending; this.save(key, entry); }
+  }
+  forAccount(account: PinduoduoBackendAccount): PinduoduoUploadStore {
+    const own = () => Object.entries(this.journal.load()).filter(([key]) => key.startsWith(this.key(account.id, 0).slice(0, -1)));
+    const entry = (id: number) => {
+      const value = this.journal.load()[this.key(account.id, id)];
+      if (!value) throw new Error("任务尚未成功领取，禁止执行或回报");
+      return value;
+    };
+    const send = async (id: number, endpoint: string, fields: object, result?: PublishResult, terminal = false) => {
+      const key = this.key(account.id, id);
+      const before = this.journal.load()[key];
+      if (!before) return; // A failed claim must never modify somebody else's task.
+      if (before.pending) {
+        const wasTerminal = before.terminal;
+        await this.flush(key);
+        if (wasTerminal) return;
+      }
+      const current = entry(id);
+      const next = result ?? current.result;
+      const body = { ...claimIdentity(current.claim), ...fields, resultJson: next };
+      this.save(key, { claim: current.claim, result: next, pending: { path: `${prefix}/rpa/${endpoint}`, body }, terminal });
+      await this.flush(key);
+    };
+    const progress = (id: number, patch: PublishResult) => send(id, "progress", {}, { ...entry(id).result, ...patch });
+    const fail = (id: number, status: string, stage: string, message: string) => {
+      const value = this.journal.load()[this.key(account.id, id)];
+      return send(id, "failCallback", { rpaStatus: value?.result.pendingPublishBatch ? "CONFIRM_REQUIRED" : status, failStage: stage, errorMessage: formatAutomationErrorReport(message, { maxLength: 10_000 }) }, undefined, true);
+    };
+    return {
+      resolveResource: async id => {
+        await this.available(account);
+        await this.completeResources(account, new Set([String(id)]));
+        const matches = (await this.tasks({ pinduoduoAccountId: account.id, rpaStatus: "READY" })).filter(task => task.platformApplyId === String(id));
+        if (matches.length !== 1) throw new Error("任务已被领取或状态变化，请刷新后重试");
+        const expected = this.source ? await this.source.resolve(matches[0]!.originalTitle) : undefined;
+        const claim = await this.api.request<RpaClaim>(`${prefix}/rpa/claim`, { accountTaskId: matches[0]!.id, pinduoduoAccountId: account.id, workerId: randomUUID() });
+        claimIdentity(claim);
+        this.save(this.key(account.id, id), { claim, result: clientResult(claim.resultJson) });
+        if (claim.accountTaskId !== matches[0]!.id || claim.pinduoduoAccountId !== account.id || claim.platformApplyId !== String(id)) throw new Error("领取的账号或任务不匹配");
+        if (claim.resultJson?.pendingPublishBatch) throw new Error("存在待确认发布批次，禁止自动重传");
+        if (!claim.payloadJson.baiduPanResourceLink?.trim()) throw new Error("任务缺少完整素材链接，请在米苏后台导入 Excel 补齐");
+        if (expected && claim.payloadJson.baiduPanResourceLink !== expected.shareText) throw new Error("后台任务的全集链接与飞书不一致，素材补齐尚未生效，已停止下载");
+        return claim.payloadJson.baiduPanResourceLink;
+      },
+      upsertFromApprovedList: async records => {
+        const result = await this.api.request<{ errors?: Array<{ message?: string }> }>(`${prefix}/accountTask/syncApproved`, { pinduoduoAccountId: account.id, items: records.filter(item => item.id !== undefined).map(item => ({ platformApplyId: String(item.id), originalTitle: item.title, episodeCount: item.episodeCount })) });
+        if (result.errors?.length) throw new Error(result.errors.map(item => item.message || JSON.stringify(item)).join("；"));
+        await this.completeResources(account, new Set(records.filter(item => item.id !== undefined).map(item => String(item.id))));
+      },
+      findProcessableRecords: async () => {
+        for (const [key] of own()) await this.flush(key);
+        return (await this.tasks({ pinduoduoAccountId: account.id, rpaStatus: "READY" })).map(task => {
+          if (!Number.isSafeInteger(Number(task.platformApplyId)) || Number(task.platformApplyId) <= 0) throw new Error("平台申报 ID 超出客户端安全整数范围，已停止执行");
+          return this.record(task, [account]);
+        });
+      },
+      recoverInterruptedRecords: async () => {
+        const values = own();
+        for (const [key, value] of values) {
+          await this.flush(key);
+          if (value.terminal) continue;
+          await fail(Number(value.claim.platformApplyId), "FAILED", "INTERRUPTED", "客户端上次执行中断，请核对断点后重新处理");
+        }
+        return values.length;
+      },
+      deleteByPlatformApplyIds: async () => 0,
+      retainIncompleteCreatedTopics: async ids => (await this.tasks({ pinduoduoAccountId: account.id })).filter(task => ids.includes(Number(task.platformApplyId)) && task.rpaStatus !== "SUCCESS").map(task => Number(task.platformApplyId)),
+      markDownloading: id => progress(id, { stage: "DOWNLOAD" }),
+      markResourceSource: async () => {},
+      markReady: id => progress(id, { stage: "OPEN_PAGE" }),
+      markUploading: id => progress(id, { stage: "UPLOAD" }),
+      markInterrupted: id => fail(id, "FAILED", "INTERRUPTED", "客户端已停止，请核对断点后重新处理"),
+      prepareUploadBatches: async (id, total, manifest) => {
+        const previous = entry(id).result;
+        if ((previous.uploadedBatchCount || previous.pendingPublishBatch) && (previous.manifest !== manifest || previous.totalBatchCount !== total)) throw new Error("素材或批次划分已变化，请人工核对");
+        await progress(id, { totalBatchCount: total, manifest }); return previous.uploadedBatchCount ?? 0;
+      },
+      markPublishing: async (id, batch) => {
+        await this.available(account);
+        const previous = entry(id).result;
+        if (previous.pendingPublishBatch || batch !== (previous.uploadedBatchCount ?? 0) + 1) throw new Error("发布批次不连续或存在待确认批次");
+        await progress(id, { stage: "PUBLISH", pendingPublishBatch: batch });
+      },
+      markUploadBatchPublished: (id, count) => progress(id, { uploadedBatchCount: count, pendingPublishBatch: null }),
+      markUploaded: async id => {
+        const result = entry(id).result;
+        if (!result.totalBatchCount || result.uploadedBatchCount !== result.totalBatchCount || result.pendingPublishBatch) throw new Error("全部批次尚未确认，禁止回报成功");
+        await send(id, "successCallback", { rpaStatus: "SUCCESS" }, { ...result, pendingPublishBatch: null }, true);
+      },
+      markFailed: (id, stage, message) => fail(id, "FAILED", stage, message),
+      markRejected: (id, message) => fail(id, "REJECTED", "VERIFY", message),
+    };
+  }
+}

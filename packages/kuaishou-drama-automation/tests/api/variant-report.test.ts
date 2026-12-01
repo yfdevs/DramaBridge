@@ -41,7 +41,9 @@ test("reports every failed version without truncation or suppressing a closed ve
   assert.equal(calls.length, 1);
   const report = calls[0] as { success: boolean; errorMessage: string };
   assert.equal(report.success, false);
-  assert.ok(report.errorMessage.length > 1_000);
+  assert.equal(report.errorMessage, message, "report preserves the complete grouped failure message");
+  assert.match(report.errorMessage, /视频上传失败/);
+  assert.match(report.errorMessage, /任务页面或浏览器已关闭/);
   for (let index = 1; index <= 8; index += 1)
     assert.ok(report.errorMessage.includes(`广告版${index}“测试剧${index}”`));
 });

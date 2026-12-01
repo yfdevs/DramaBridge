@@ -2,6 +2,7 @@ import { registerVideoSeparationHandlers } from "./tools/video-separation";
 import { registerJianyingHandlers, stopJianyingProcessing } from "./tools/jianying";
 import { app, BrowserWindow, Menu } from "electron";
 import { registerFeishuTableHandlers } from "./integrations/feishu";
+import { initializeFolio, registerFolioHandlers, stopFolio } from "./integrations/folio";
 
 import { registerAppRuntimeHandlers } from "./app-runtime";
 import { registerAppUpdaterHandlers } from "./app-updater";
@@ -51,6 +52,7 @@ function startApplication() {
     stopLocalOwnershipOcr();
     await stopLocalApi();
     await stopAllPlatformServices();
+    await stopFolio();
   });
 
   app.on("window-all-closed", () => {
@@ -70,6 +72,7 @@ function startApplication() {
       initializeSystemTray(appIconPath(environment));
       initializeTrpcIpc();
       registerFeishuTableHandlers();
+      registerFolioHandlers();
       registerVideoSeparationHandlers();
       registerJianyingHandlers();
       registerAppRuntimeHandlers();
@@ -79,6 +82,7 @@ function startApplication() {
         getExternalApiStatus: getLocalApiStatus,
       });
       registerAllPlatformHandlers();
+      initializeFolio();
       void initializeLocalApi();
       configurePlatformLogViewer(getPlatformLogDir);
       startRuntimeAssetCleanupMonitor();

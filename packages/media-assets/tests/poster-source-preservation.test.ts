@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import {
   dramaPosterOriginalImageDirectoryName,
   dramaPosterSourceManifestFileName,
@@ -20,6 +21,7 @@ test("preserves original actor image names and TXT while standardizing covers", 
   await writeFile(cover, "cover-bytes");
   await writeFile(actor, "actor-bytes");
   await writeFile(text, "刘晓：货车司机。", "utf8");
+  await writeAiImageSource(cover, { name: "封面7比10.jpg", netdiskPath: "/百度网盘/测试剧/封面7比10.jpg", originalFile: cover });
 
   try {
     await standardizePosterImagesToRoot({
@@ -28,6 +30,9 @@ test("preserves original actor image names and TXT while standardizing covers", 
       resourceName: "测试剧",
     });
     const target = path.join(root, "测试剧", "海报封面");
+    const standardizedSource = await readAiImageSource(path.join(target, "测试剧 - 海报.jpg"));
+    assert.equal(standardizedSource?.netdiskPath, "/百度网盘/测试剧/封面7比10.jpg");
+    assert.equal(standardizedSource?.name, "封面7比10.jpg");
     assert.equal(
       await readFile(path.join(target, dramaPosterOriginalImageDirectoryName, "刘晓-人物头像.png"), "utf8"),
       "actor-bytes",

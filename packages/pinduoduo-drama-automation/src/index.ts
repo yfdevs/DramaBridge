@@ -8,3 +8,7 @@ export * from "./shared/logger.js";
 export * from "./shared/types.js";
 export type { PinduoduoUploadStore } from "./storage/upload-store.js";
 export type { PinduoduoUploadRecord, PinduoduoUploadRecordStage } from "./storage/pinduoduo-upload-records-types.js";
+
+export * from "./video-review/index.js";
+export * from "./repair/records.js";
+export * from "./repair/collector.js";

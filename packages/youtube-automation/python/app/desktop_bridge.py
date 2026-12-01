@@ -131,6 +131,15 @@ class DesktopWorker(vox.Worker):
         call_parent('browser', dict(action='rights', taskId=task['id'], videoId=video_id,
                                    accountId=task['payload'].get('accountId', 'default')), timeout=420)
 
+    def upload_browser(self, task, request):
+        output = Path(request['file']).resolve(strict=True)
+        workspace = self.workspaces.path(task['id']).resolve()
+        if not output.is_relative_to(workspace) or not output.is_file():
+            raise ValueError('上传文件不属于当前任务')
+        # Electron independently verifies the file belongs to this task's workspace.
+        return call_parent('browser', dict(action='upload', taskId=task['id'],
+            accountId=task['payload']['accountId'], upload=request), timeout=86400)
+
     def check_pipeline_space(self):
         if self.disk_failure.is_set():
             raise RuntimeError('磁盘空间不足，已停止处理并清理临时文件')
@@ -236,6 +245,15 @@ def serve(config):
                 message = json.loads(line)
                 if message.get('kind') == 'stop':
                     break
+                if message.get('kind') == 'browser-progress':
+                    task = store.get(message.get('taskId'))
+                    if task and task['status'] in {'processing', 'uploading'} and task['payload'].get('uploadMethod') == 'browser':
+                        previous = task.get('progress') or {}
+                        progress = {**previous, 'stage': 'uploading', 'percent': message.get('percent'), 'message': message.get('message', '')}
+                        from episode_progress import update_episode_result
+                        store.update(task['id'], status='uploading', progress=progress,
+                            result=update_episode_result(task.get('result'), progress))
+                    continue
                 with _pending_lock:
                     item = _pending.get(message.get('id'))
                 if item:

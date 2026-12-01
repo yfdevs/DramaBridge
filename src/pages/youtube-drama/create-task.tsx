@@ -36,13 +36,15 @@ export function YoutubeCreateTaskPage({
   const { status, environment, accounts, locked, run } = model;
   const navigate = useNavigate();
   const [accountId, setAccountId] = useState("default");
+  const [uploadMethod, setUploadMethod] = useState("api");
+  const uploadAccounts = accounts.filter(account => (account.uploadMethod ?? "api") === uploadMethod);
   useEffect(() => {
     if (
       accounts.length &&
-      !accounts.some((account) => account.id === accountId && account.authorized)
+      !accounts.some((account) => account.id === accountId && account.authorized && (account.uploadMethod ?? "api") === uploadMethod)
     )
-      setAccountId(accounts.find((account) => account.authorized)?.id ?? accounts[0].id);
-  }, [accounts, accountId]);
+      setAccountId(accounts.find((account) => account.authorized && (account.uploadMethod ?? "api") === uploadMethod)?.id ?? "");
+  }, [accounts, accountId, uploadMethod]);
   const [name, setName] = useState("");
   const [share, setShare] = useState("");
   const [title, setTitle] = useState("");
@@ -66,7 +68,7 @@ export function YoutubeCreateTaskPage({
     ? "请先启动服务"
     : !environment?.ready
       ? "请先完成运行环境配置"
-      : !accounts.some((account) => account.id === accountId && account.authorized)
+      : !uploadAccounts.some((account) => account.id === accountId && account.authorized)
         ? "请选择已授权的上传账号"
         : rightsManagement &&
             (!accounts.find((account) => account.id === accountId)?.browser?.saved ||
@@ -96,6 +98,7 @@ export function YoutubeCreateTaskPage({
         noUpload: false,
         rightsManagement,
         accountId,
+        uploadMethod,
         episodeCount: count ? Number(count) : null,
         fast: false,
       });
@@ -219,16 +222,21 @@ export function YoutubeCreateTaskPage({
           >
             <legend className="pr-3 text-sm font-semibold">上传设置</legend>
             <label className="grid gap-2 text-sm font-medium">
-              上传账号
+              上传方式
+              <YoutubeSelect label="上传方式" value={uploadMethod} onChange={value => {setUploadMethod(value);setRightsManagement(false);}}
+                options={[{value:"api",label:"YouTube API"},{value:"browser",label:"浏览器自动化"}]} />
+            </label>
+            <label className="grid gap-2 text-sm font-medium">
+              上传频道
               <YoutubeSelect
-                label="上传账号"
+                label="上传频道"
                 value={accountId}
                 onChange={setAccountId}
                 options={
-                  accounts.length
-                    ? accounts.map((a) => ({
+                  uploadAccounts.length
+                    ? uploadAccounts.map((a) => ({
                         value: a.id,
-                        label: `${a.name}${a.authorized ? "" : "（未授权）"}`,
+                        label: `${a.browser?.channelName || a.name}${a.authorized ? "" : "（未授权）"}`,
                         disabled: !a.authorized,
                       }))
                     : [{ value: "default", label: "请先添加并授权账号", disabled: true }]
@@ -249,7 +257,7 @@ export function YoutubeCreateTaskPage({
                 ]}
               />
             </label>
-            <div className="flex items-center justify-between gap-4 rounded-md bg-muted px-3 py-3 sm:col-span-2">
+            {uploadMethod === "browser" && <div className="flex items-center justify-between gap-4 rounded-md bg-muted px-3 py-3 sm:col-span-2">
               <div className="space-y-1">
                 <label htmlFor="youtube-rights-management" className="text-sm font-medium">
                   上传后自动勾选版权设置
@@ -267,7 +275,7 @@ export function YoutubeCreateTaskPage({
                 checked={rightsManagement}
                 onCheckedChange={setRightsManagement}
               />
-            </div>
+            </div>}
             <Accordion className="sm:col-span-2">
               <AccordionItem value="upload-info" className="border-0">
                 <AccordionTrigger className="text-sm">

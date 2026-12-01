@@ -1,4 +1,5 @@
 import type { FeishuTables, TableSnapshot } from "@dramabridge/feishu";
+import { PINDUODUO_DEFAULT_SOURCE_TABLE_URL } from "../../../src/platforms/pinduoduo-drama/defaults";
 
 export const PINDUODUO_SOURCE_SHEET_TITLE = "拼多多-新剧";
 export const PINDUODUO_FULL_SOURCE_URL = "https://a1arly9ixl.feishu.cn/wiki/VAyKwYNwUiMw9kkuU1lcBq3Qndc?sheet=QeuDEm";
@@ -13,13 +14,15 @@ export function validatePinduoduoSourceUrl(value: string): URL {
 }
 
 type SourceRow = { number: number; shareText: string; sourceUrl?: string };
-export function indexPinduoduoSource(table: TableSnapshot, linkHeader = "网盘（原链接）"): Map<string, SourceRow[]> {
+export type PinduoduoSourceCache = { at: number; key: string; entries: Array<[string, SourceRow[]]> };
+type CacheOptions = { ttlMs: number; load(): PinduoduoSourceCache | undefined; save(value: PinduoduoSourceCache): void };
+export function indexPinduoduoSource(table: TableSnapshot, linkHeader = "网盘（原链接）", titleHeader = "剧名"): Map<string, SourceRow[]> {
   const find = (name: string) => {
     const matches = table.headers.flatMap((value, i) => value.trim() === name ? [i] : []);
     if (matches.length !== 1) throw new Error(`“${table.sheet.title}”需要唯一的“${name}”列`);
     return matches[0]!;
   };
-  const titleColumn = find("剧名"), linkColumn = find(linkHeader);
+  const titleColumn = find(titleHeader), linkColumn = find(linkHeader);
   const index = new Map<string, SourceRow[]>();
   for (const row of table.rows) {
     const title = row.values[titleColumn]?.trim();
@@ -47,25 +50,38 @@ export class PinduoduoSourceTable {
   private loading?: Promise<Map<string, SourceRow[]>>;
   private primary?: PinduoduoSourceTable;
   constructor(private tables: Pick<FeishuTables, "read">, readonly url: string,
-    private linkHeader = "网盘（原链接）", private sheetId?: string) {
+    private linkHeader = "网盘（原链接）", private sheetId?: string, private persistentCache?: CacheOptions,
+    private titleHeader = "剧名", private sheetTitle = PINDUODUO_SOURCE_SHEET_TITLE, private useLegacyPrimary = true,
+    private localSource?: () => PinduoduoSourceCache | undefined) {
     validatePinduoduoSourceUrl(url);
   }
-  async read() {
-    if (this.cache && Date.now() - this.cache.at < 60_000) return this.cache.index;
+  async read(force = false) {
+    const key = this.cacheKey();
+    if (!this.cache && this.persistentCache) {
+      const saved = this.persistentCache.load();
+      if (saved?.key === key && Array.isArray(saved.entries)) this.cache = { at: saved.at, index: new Map(saved.entries) };
+    }
+    const age = this.cache ? Date.now() - this.cache.at : Infinity;
+    if (!force && this.cache && age >= 0 && age < (this.persistentCache?.ttlMs ?? 60_000)) return this.cache.index;
     if (this.loading) return this.loading;
     this.loading = (async () => {
-      const table = await this.tables.read(this.url, PINDUODUO_SOURCE_SHEET_TITLE, { columns: ["剧名", this.linkHeader], ...(this.sheetId ? { sheetId: this.sheetId } : {}) });
+      const table = await this.tables.read(this.url, this.sheetTitle, { columns: [this.titleHeader, this.linkHeader], ...(this.sheetId ? { sheetId: this.sheetId } : {}) });
       const expectedId = new URL(this.url).searchParams.get("sheet");
       if (expectedId && table.sheet.sheet_id !== expectedId) throw new Error("来源表链接中的 sheet 与“拼多多-新剧”不一致，请检查拼多多配置");
-      const index = indexPinduoduoSource(table, this.linkHeader);
-      this.cache = { at: Date.now(), index };
+      const index = indexPinduoduoSource(table, this.linkHeader, this.titleHeader);
+      const at = Date.now();
+      this.persistentCache?.save({ at, key, entries: [...index] });
+      this.cache = { at, index };
       return index;
     })();
     try { return await this.loading; }
     finally { this.loading = undefined; }
   }
+  cacheKey() { return JSON.stringify([this.url, this.sheetId, this.linkHeader, this.titleHeader, this.sheetTitle]); }
   async resolve(title: string): Promise<SourceRow> {
-    if (!this.sheetId) {
+    const local = new Map(this.localSource?.()?.entries ?? []);
+    if (local.has(title.trim())) return matchPinduoduoSource(local, title, "本地导入全集链接");
+    if (this.useLegacyPrimary && !this.sheetId && this.linkHeader === "网盘（原链接）") {
       this.primary ??= new PinduoduoSourceTable(this.tables, PINDUODUO_FULL_SOURCE_URL, "全集链接", "QeuDEm");
       const primaryIndex = await this.primary.read();
       if (primaryIndex.has(title.trim())) {
@@ -75,4 +91,34 @@ export class PinduoduoSourceTable {
     const index = await this.read();
     return { ...matchPinduoduoSource(index, title, this.linkHeader), sourceUrl: this.url };
   }
+}
+
+/** The two source sheets have fixed columns and independent persistent caches. */
+export function createPinduoduoFullSources(tables: Pick<FeishuTables, "read">, cache: {
+  ttlMs: number;
+  load(key: string): PinduoduoSourceCache | undefined;
+  save(snapshot: PinduoduoSourceCache): void;
+}, localSource?: () => PinduoduoSourceCache | undefined) {
+  const create = (url: string, title: string, link: string) => {
+    const source: PinduoduoSourceTable = new PinduoduoSourceTable(tables, url, link,
+      new URL(url).searchParams.get("sheet")!, {
+        ttlMs: cache.ttlMs, load: () => cache.load(source.cacheKey()), save: value => cache.save(value),
+      }, "剧名", title, false);
+    return source;
+  };
+  const progress = create(PINDUODUO_FULL_SOURCE_URL, "拼多多进度表-11月启用", "全集链接");
+  const newDramas = create(PINDUODUO_DEFAULT_SOURCE_TABLE_URL, "拼多多-新剧", "网盘（原链接）");
+  return {
+    async read(force = false) {
+      const [primary, fallback] = await Promise.all([progress.read(force), newDramas.read(force)]);
+      return new Map([...fallback, ...primary]);
+    },
+    async resolve(title: string): Promise<SourceRow> {
+      const local = new Map(localSource?.()?.entries ?? []);
+      if (local.has(title.trim())) return matchPinduoduoSource(local, title, "本地导入全集链接");
+      const primary = await progress.read();
+      if (primary.has(title.trim())) return progress.resolve(title);
+      return newDramas.resolve(title);
+    },
+  };
 }

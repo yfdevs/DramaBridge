@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import {
   findLocalEpisodeVideos,
   isNonRetryableBaiduNetdiskResourceError,
@@ -431,6 +432,9 @@ export class TaskWorkerPool {
         await cleanupWechatProductionProofMaterials(playletConfigForCleanup).catch(() => undefined);
       }
       await this.handleClaimedTaskFailure(worker, claimedAccountTask, error);
+    }).finally(async () => {
+      await preparation.catch(() => undefined);
+      releaseLocalMaterial(baiduNetdiskResource);
     });
   }
 

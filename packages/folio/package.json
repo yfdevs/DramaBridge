@@ -1,0 +1,9 @@
+{
+  "name": "@dramabridge/folio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": { "types": "./src/index.ts", "development": "./src/index.ts", "default": "./dist/index.mjs" } },
+  "scripts": { "check": "tsc --noEmit", "build": "vp pack", "test": "tsx --conditions=development --test tests/*.test.ts" },
+  "dependencies": { "@folio/sdk": "file:../../vendor/folio-sdk-0.1.4.tgz" }
+}

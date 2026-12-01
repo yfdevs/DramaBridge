@@ -3,6 +3,13 @@ import test from "node:test";
 import { youtubeTaskFailure } from "../src/pages/youtube-drama/task-failure";
 import type { YoutubeTask } from "../src/platforms/youtube-drama/service";
 
+test("saved locator timeouts are corrected from network failures to browser form failures",()=>{
+  const failure=youtubeTaskFailure({error:"无法连接 Google",progress:{failure:{code:"NETWORK_ERROR",title:"无法连接 Google",
+    reason:"旧分类",action:"检查代理",detail:"locator.click: Timeout 30000ms exceeded. waiting for radio"}}} as YoutubeTask)!;
+  assert.equal(failure.code,"BROWSER_FORM_ERROR");
+  assert.match(failure.action,/草稿/);
+});
+
 test("old exit-code failures expose authorization cause without showing raw logs", () => {
   const task = {error: "分离 / 上传程序退出，代码 1。请查看下方执行日志后重试", logs:
     "开始 / 恢复任务\n已生成视频\ntoken 已失效，需要重新授权…", progress: {stage: "authorizing"}} as YoutubeTask;

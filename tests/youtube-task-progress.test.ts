@@ -1,11 +1,43 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  youtubeTaskStage,
   youtubeTaskPercent,
+  youtubeOverallProgress,
   youtubeBytes,
   youtubeSpeed,
 } from "../src/pages/youtube-drama/task-progress-data";
 import type { YoutubeTask } from "../src/platforms/youtube-drama/service";
+
+test("a restarted download ignores percentages from a previous processing stage", () => {
+  const task = {status:"downloading", payload:{mode:"episodes"}, progress:{stage:"preparing",percent:100}} as YoutubeTask;
+  assert.equal(youtubeTaskStage(task), "downloading");
+  assert.equal(youtubeTaskPercent(task), null);
+  assert.equal(youtubeOverallProgress(task).done, 1);
+  assert.equal(youtubeTaskStage({...task,status:"processing",progress:{stage:"downloading",percent:100}}), "waiting_resources");
+});
+
+test("overall progress counts real phases and keeps episode upload inside the processing phase",()=>{
+  const base={payload:{resourceName:"test",mode:"episodes"},status:"processing",progress:{stage:"normalizing",percent:100},result:{episodeCount:10,completedEpisodes:2}} as YoutubeTask;
+  const processing=youtubeOverallProgress(base);
+  const uploading=youtubeOverallProgress({...base,status:"uploading",progress:{stage:"uploading",percent:100}});
+  assert.equal(processing.done,2);assert.equal(processing.steps.length,3);
+  assert.equal(processing.percent,uploading.percent,"a per-episode upload must not complete the whole upload phase");
+  assert.ok(uploading.percent<100);
+  assert.equal(youtubeOverallProgress({...base,status:"completed"}).percent,100);
+  assert.equal(youtubeOverallProgress({...base,status:"queued"}).percent,0);
+  const noUpload=youtubeOverallProgress({...base,payload:{...base.payload,noUpload:true}});
+  assert.deepEqual(noUpload.steps,["下载素材","处理视频"]);
+  assert.equal(youtubeOverallProgress({...base,payload:{...base.payload,mode:"merge"},status:"uploading",progress:{stage:"uploading"}}).done,3);
+});
+
+test("long separation progresses through subdivisions without completing the whole task",()=>{
+ const base={payload:{resourceName:"test",mode:"merge"},status:"processing",progress:{stage:"separating",percent:20}} as YoutubeTask;
+ const before=youtubeOverallProgress(base),after=youtubeOverallProgress({...base,progress:{stage:"separating",percent:80}});
+ assert.equal(before.groups[2]?.parts.length,8);
+ assert.ok(after.percent>before.percent);assert.ok(after.percent<100);assert.equal(after.done,before.done);
+ assert.ok(after.groups[2]!.parts.filter(part=>part.fill===1).length>before.groups[2]!.parts.filter(part=>part.fill===1).length);
+});
 
 test("download progress prefers native byte totals over an old cached percentage", () => {
   const task = {

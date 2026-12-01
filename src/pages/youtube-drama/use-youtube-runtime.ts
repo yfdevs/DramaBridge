@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {youtubeAccountName} from "@/platforms/youtube-drama/names";
 import { useNotification } from "@/hooks/use-notification";
 import { useWorkspacePageActive } from "@/components/workspace-toolbar";
 import {
@@ -8,9 +9,11 @@ import {
   type YoutubeTask,
   type YoutubeAccount,
   type YoutubeOauth,
+  type YoutubeSavedLogin,
 } from "@/platforms/youtube-drama/service";
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export function useYoutubeRuntime() {
+  const refreshSequence = useRef(0);
   const active = useWorkspacePageActive();
   const [status, setStatus] = useState<YoutubeStatus>({
     running: false,
@@ -21,6 +24,7 @@ export function useYoutubeRuntime() {
   const [environment, setEnvironment] = useState<YoutubeEnvironment | null>(null);
   const [tasks, setTasks] = useState<YoutubeTask[]>([]);
   const [accounts, setAccounts] = useState<YoutubeAccount[]>([]);
+  const [browserLogins,setBrowserLogins]=useState<YoutubeSavedLogin[]>([]);
   const [oauth, setOauth] = useState<YoutubeOauth | null>(null);
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,25 +36,29 @@ export function useYoutubeRuntime() {
   useNotification(oauth?.status === "error" ? oauth.message || "授权失败" : "", "error", "Google 授权失败", active);
   useNotification(oauth?.status === "success" ? "账号授权已完成" : "", "success", undefined, active);
   const refresh = useCallback(async () => {
+    const sequence = ++refreshSequence.current;
     try {
       const next = await youtubeService.status();
-      setStatus(next);
       const [taskData, accountData, env, authorization] = await Promise.all([
         youtubeService.request<{ tasks: YoutubeTask[]; settings: { paused: boolean } }>(
           "/api/tasks",
         ),
-        youtubeService.request<{ accounts: YoutubeAccount[] }>("/api/accounts"),
+        youtubeService.request<{ accounts: YoutubeAccount[];browserLogins?:YoutubeSavedLogin[] }>("/api/accounts"),
         next.running ? youtubeService.request<YoutubeEnvironment>("/api/environment") : Promise.resolve(null),
         next.running ? youtubeService.request<YoutubeOauth>("/api/oauth/status") : Promise.resolve(null),
       ]);
-      setTasks(taskData.tasks);
+      if (sequence !== refreshSequence.current) return;
+      setStatus(next);
+      setTasks(taskData.tasks.map(task=>({...task,payload:{...task.payload,accountName:task.payload.accountName?youtubeAccountName(task.payload.accountName):undefined}})));
       setPaused(taskData.settings.paused);
-      setAccounts(accountData.accounts);
+      setAccounts(accountData.accounts.map(account=>({...account,name:youtubeAccountName(account.name),
+        browser:account.browser?{...account.browser,channelName:account.browser.channelName?youtubeAccountName(account.browser.channelName):undefined}:undefined})));
+      setBrowserLogins(accountData.browserLogins??[]);
       setEnvironment(env);
       setOauth(authorization);
       setError("");
     } finally {
-      setLoading(false);
+      if (sequence === refreshSequence.current) setLoading(false);
     }
   }, []);
 
@@ -101,6 +109,7 @@ export function useYoutubeRuntime() {
     environment,
     tasks,
     accounts,
+    browserLogins,
     oauth,
     paused,
     busy,

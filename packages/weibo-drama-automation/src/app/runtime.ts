@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { Page } from "playwright";
 import { captureAutomationFailureDiagnostics } from "@dramabridge/automation-logging";
 import { isNonRetryableBaiduNetdiskResourceError } from "@dramabridge/media-assets";
@@ -94,6 +95,7 @@ export async function startWeiboDramaRuntime(
     loginState = "logged-in";
     while (running && !main.isClosed()) {
       let taskPage: Page | undefined;
+      let resource: unknown;
       let task: ClaimedWeiboDramaTask | null = null;
       let published = false;
       let succeeded = false;
@@ -133,7 +135,7 @@ export async function startWeiboDramaRuntime(
             accountTaskId: task.accountTaskId,
             originalTitle: task.originalTitle,
           };
-          const resource = await withWeiboProgress(
+          resource = await withWeiboProgress(
             options,
             "检查及下载网盘素材",
             () => downloadResource(task!, options),
@@ -214,6 +216,7 @@ export async function startWeiboDramaRuntime(
             ).catch((error) => errorLog(options, `微博失败回调失败：${String(error)}`));
         }
       } finally {
+        releaseLocalMaterial(resource);
         if (taskPage && (succeeded || options.failedTaskPageRetention === "close"))
           await taskPage.close().catch(() => undefined);
       }

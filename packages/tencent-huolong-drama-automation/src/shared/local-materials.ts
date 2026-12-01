@@ -1,7 +1,11 @@
 import { normalizePathKey, walkFiles } from "@dramabridge/file-utils";
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import {
   listLocalOwnershipMaterials,
+  listLocalAiProductionProofFiles,
+  classifyOwnershipProjectProof,
   listLocalPosterImages,
   validateLocalEpisodeVideos,
 } from "@dramabridge/media-assets";
@@ -39,7 +43,55 @@ export async function validateEpisodeVideos(task: ClaimedTencentHuolongDramaTask
 const supportedDocumentExtensions = new Set([".pdf", ".png", ".jpg", ".jpeg"]);
 
 function uniqueFiles(files: string[]) {
-  return [...new Map(files.map((file) => [normalizePathKey(file), file])).values()];
+  return [...new Map(files.map((file) => [/^https?:\/\//i.test(file) ? file : normalizePathKey(file), file])).values()];
+}
+
+export const minimumTencentHuolongProductionProcessFiles = 8;
+
+async function productionImageKey(reference: string) {
+  if (/^https?:\/\//i.test(reference)) return reference;
+  const bytes = await readFile(reference);
+  if (!bytes.length) throw new Error(`TENCENT_HUOLONG_DRAMA_MATERIAL_FILE_INVALID: 制作截图为空：${reference}`);
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+export async function resolveTencentHuolongProductionProcessFiles(
+  task: ClaimedTencentHuolongDramaTask,
+  options: TencentHuolongRuntimeOptions,
+) {
+  const processFiles = await localFiles(task, options,
+    (file) => {
+      const name = path.basename(file);
+      // Mixed "封面和工程文件" folders also contain finished cover artwork.
+      // Do not count those covers as evidence of the production process.
+      if (/^(?:\d+[：:]\d+|封面|海报|poster|cover)/i.test(name)) return false;
+      if (/[-_]权属工程文件\d+\./.test(name)) return false;
+      return /提示词|ai生成剧本|素材展示|设计图|矢量图|剧本|工程文件|剪映|jianying|capcut|剧创|即梦|jimeng|dreamina|生成过程|创作过程/.test(name)
+        || /[\\/](?:AI制作证明|提示词|素材展示|设计图|矢量图|剧本|工程文件|剪映|jianying|capcut|剧创|即梦|jimeng|dreamina|生成过程|创作过程)[\\/]/i.test(file);
+    });
+  const aiProofs = await listLocalAiProductionProofFiles({ root: materialRoot(options), resourceName: task.originalTitle });
+  const localImages = [...processFiles, ...aiProofs.map((file) => file.file)]
+    .filter((file) => /\.(?:png|jpe?g)$/i.test(file));
+  const resolved: string[] = [];
+  const seenContents = new Set<string>();
+  for (const reference of uniqueFiles([...task.playlet.productionProcessFiles, ...localImages])) {
+    const key = await productionImageKey(reference);
+    if (seenContents.has(key)) continue;
+    seenContents.add(key);
+    resolved.push(reference);
+  }
+  if (resolved.length < minimumTencentHuolongProductionProcessFiles && options.aiClient) {
+    const candidates = await localFiles(task, options, (file) => /^(?:微信图片|截图|screenshot)/i.test(path.basename(file)) || /[-_]权属工程文件\d+\./.test(path.basename(file)));
+    for (const file of candidates.filter(file => /\.(?:png|jpe?g)$/i.test(file))) {
+      const key = await productionImageKey(file);
+      if (seenContents.has(key)) continue;
+      const kind = await classifyOwnershipProjectProof(file, path.basename(file), options.aiClient);
+      if (kind !== "unknown") { resolved.push(file); seenContents.add(key); }
+      log(options, `[tencent-huolong-drama] 制作截图内容识别：${path.basename(file)}=${kind}`);
+      if (resolved.length >= minimumTencentHuolongProductionProcessFiles) break;
+    }
+  }
+  return resolved;
 }
 
 async function localFiles(
@@ -106,19 +158,9 @@ export async function prepareTencentHuolongRequiredMaterials(
       ? proofFiles
       : ownership.slice(0, 2).map((file) => file.file);
   }
-  if (task.playlet.productionProcessFiles.length === 0) {
-    const processFiles = await localFiles(
-      task,
-      options,
-      (file) => /提示词|ai生成剧本|素材展示|设计图|矢量图|剧本|工程文件|剪映|jianying|capcut|剧创|即梦|jimeng|dreamina|权属协议/.test(file),
-    );
-    task.playlet.productionProcessFiles = uniqueFiles([
-      ...processFiles,
-      ...ownership.map((file) => file.file),
-    ]);
-  }
+  task.playlet.productionProcessFiles = await resolveTencentHuolongProductionProcessFiles(task, options);
 
   assertFiles("成本配置分析（承诺函）", task.playlet.costAnalysisFiles, 1);
   assertFiles("版权证明文件", task.playlet.copyrightProofFiles, 1);
-  assertFiles("生成过程和工程文件截图", task.playlet.productionProcessFiles, 8);
+  assertFiles("生成过程和工程文件截图", task.playlet.productionProcessFiles, minimumTencentHuolongProductionProcessFiles);
 }

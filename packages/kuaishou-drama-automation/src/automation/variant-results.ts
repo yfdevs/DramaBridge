@@ -1,4 +1,4 @@
-import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { formatAutomationErrorReport, formatGroupedFailureReport } from "@dramabridge/automation-logging";
 import type { KuaishouDramaPublishVariant } from "../shared/types.js";
 import { KuaishouBrowserUnavailableError } from "./task-pages.js";
 
@@ -20,13 +20,11 @@ export class KuaishouDramaVariantFailures extends Error {
     readonly succeeded: KuaishouDramaPublishVariant["kind"][],
     readonly failures: KuaishouDramaVariantFailure[],
   ) {
-    const details = failures.map(
-      ({ variant, error }) =>
-        `${kuaishouVariantLabel(variant)}：${formatAutomationErrorReport(error, { maxLength: 600 })}`,
-    );
     super(
-      `快手多版本上传未全部完成，成功 ${succeeded.length}/${succeeded.length + failures.length} 个版本。` +
-        `失败版本及原因：${details.join("；")}（错误码：KUAISHOU_DRAMA_PUBLISH_VARIANTS_FAILED）`,
+      formatGroupedFailureReport(
+        `快手多版本上传未全部完成\n成功 ${succeeded.length}/${succeeded.length + failures.length} 个版本，失败 ${failures.length} 个版本`,
+        failures.map(({ variant, error }) => ({ label: kuaishouVariantLabel(variant), reason: formatAutomationErrorReport(error, { maxLength: 1600 }) })),
+      ) + "\n\n（错误码：KUAISHOU_DRAMA_PUBLISH_VARIANTS_FAILED）",
     );
     this.name = "KuaishouDramaVariantFailures";
   }

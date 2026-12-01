@@ -9,6 +9,11 @@
       "development": "./src/index.ts",
       "default": "./dist/index.mjs"
     },
+    "./error-layout": {
+      "types": "./src/error-layout.ts",
+      "development": "./src/error-layout.ts",
+      "default": "./dist/error-layout.mjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

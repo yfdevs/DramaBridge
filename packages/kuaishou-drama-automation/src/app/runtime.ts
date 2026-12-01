@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { isStaleTaskError } from "@dramabridge/automation-logging";
 import {
   executeKuaishouClaimedTask,
@@ -49,14 +50,14 @@ function millisecondsUntilNextLocalDay(now = new Date()) {
   return nextDay.getTime() - now.getTime();
 }
 
-function classifyFailStage(error: unknown): KuaishouDramaTaskFailStage {
+export function classifyFailStage(error: unknown): KuaishouDramaTaskFailStage {
   if (error instanceof KuaishouDramaVariantFailures) {
     const stages = new Set(error.failures.map((failure) => classifyFailStage(failure.error)));
     return stages.size === 1 ? [...stages][0]! : "OTHER";
   }
   const message = errorMessage(error);
   if (/login|登录/i.test(message)) return "LOGIN" as const;
-  if (/upload|file|视频|封面|海报|版权|授权|素材/i.test(message)) return "UPLOAD_FILE" as const;
+  if (/upload|file|image_crop|cover|上传|视频|封面|海报|版权|授权|素材/i.test(message)) return "UPLOAD_FILE" as const;
   if (/form|field|填写|表单/i.test(message)) return "FILL_FORM" as const;
   return "OTHER" as const;
 }
@@ -508,6 +509,7 @@ export async function startKuaishouDramaRuntime(
           lastTask.errorMessage = outcome.errorMessage ?? message;
         }
       } finally {
+        releaseLocalMaterial(baiduNetdiskResource);
         if (taskPage) {
           const accountTaskId = currentClaimedTask()?.accountTaskId ?? "configured";
           await taskPage.close().catch(() => undefined);

@@ -52,7 +52,7 @@ const recordSchema = z.object({
   episodeCount: z.number().int().positive().optional(), gmtCreate: z.number().optional(), demoUrl: z.string().optional(),
   stage: z.enum(["DOWNLOAD", "OPEN_PAGE", "UPLOAD", "VERIFY", "BIND", "PUBLISH"]).optional(),
   errorMessage: z.string().optional(), lastAttemptAt: z.string().optional(), uploadedAt: z.string().optional(),
-  resourceSource: z.enum(["FEISHU", "LEGACY_XLSX_ORIGINAL", "PINDUODUO_LIST"]).optional(), resourceSourceRows: z.array(z.number()).optional(),
+  resourceSource: z.enum(["BACKEND", "FEISHU", "LEGACY_XLSX_ORIGINAL", "PINDUODUO_LIST"]).optional(), resourceSourceRows: z.array(z.number()).optional(),
   totalBatchCount: z.number().int().nonnegative().optional(), uploadedBatchCount: z.number().int().nonnegative().optional(),
 });
 const metaSchema = z.object({

@@ -34,7 +34,7 @@ export function YoutubeListPagination({
           label="每页条数"
           value={String(list.pageSize)}
           onChange={(value) => list.setPageSize(Number(value))}
-          className="min-w-0 w-28"
+          className="min-w-0 w-24"
           options={[10, 20, 50].map((value) => ({
             value: String(value),
             label: `${value} 条 / 页`,
@@ -44,7 +44,7 @@ export function YoutubeListPagination({
           <PaginationContent>
             <PaginationItem>
               <PaginationPrevious
-                size="icon-sm"
+                size="icon-xs"
                 text="上一页"
                 aria-label="上一页"
                 href="#"
@@ -58,7 +58,7 @@ export function YoutubeListPagination({
               <PaginationItem key={page} className="hidden items-center sm:flex">
                 {index > 0 && page - pages[index - 1] > 1 && <PaginationEllipsis />}
                 <PaginationLink
-                  size="icon-sm"
+                  size="icon-xs"
                   href="#"
                   isActive={page === list.page}
                   aria-label={`第 ${page} 页`}
@@ -73,7 +73,7 @@ export function YoutubeListPagination({
             </PaginationItem>
             <PaginationItem>
               <PaginationNext
-                size="icon-sm"
+                size="icon-xs"
                 text="下一页"
                 aria-label="下一页"
                 href="#"

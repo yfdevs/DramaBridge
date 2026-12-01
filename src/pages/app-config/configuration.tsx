@@ -1,5 +1,5 @@
 import { ExternalLinkIcon as ExternalLink } from "@/components/ui/solar-icons";
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { toast } from "@/components/ui/notifications";
 
@@ -16,11 +16,12 @@ import {
 import { globalAppConfigService, type AppTheme, type GlobalAppConfig } from "@/platforms/app-config/service";
 import { ExternalApiConfiguration } from "./external-api";
 import { BaiduAutoCleanupStatus } from "./baidu-auto-cleanup";
-import { FeishuGlobalConfiguration, type FeishuConfigFields } from "@/pages/feishu/tables";
-import { feishuService } from "@/platforms/feishu/service";
 import { cn } from "@/lib/utils";
 
 const emptyConfig: GlobalAppConfig = {
+  backendBaseUrl: "http://180.184.76.232:19090",
+  backendUsername: "",
+  backendPassword: "",
   theme: "system",
   aiApiKey: "",
   aiBaseURL: "https://ark.cn-beijing.volces.com/api/v3",
@@ -37,6 +38,15 @@ const emptyConfig: GlobalAppConfig = {
 };
 
 const sections = {
+  backend: {
+    title: "任务服务",
+    description: "百度转存与拼多多共用，使用米苏账号登录",
+    fields: [
+      { key: "backendBaseUrl", label: "服务地址", type: "url" },
+      { key: "backendUsername", label: "登录账号" },
+      { key: "backendPassword", label: "登录密码", type: "password", description: "加密保存在本机" },
+    ],
+  },
   storage: {
     title: "文件存储",
     description: "两个目录须位于同一磁盘。保存后各平台共用这些目录，留空时已有平台可能沿用原目录",
@@ -248,77 +258,12 @@ export function GlobalConfigurationPage() {
     }
   };
   const returnRoute = returnRouteFromLocationState(location.state);
-  const savedConfig = useRef<GlobalAppConfig & FeishuConfigFields>({
-    ...emptyConfig,
-    feishuAppId: "",
-    feishuAppSecret: "",
-    feishuTableUrl: "",
-    feishuHasSecret: false,
-  });
   const configState = usePlatformConfig({
-    emptyConfig: {
-      ...emptyConfig,
-      feishuAppId: "",
-      feishuAppSecret: "",
-      feishuTableUrl: "",
-      feishuHasSecret: false,
-    } as GlobalAppConfig & FeishuConfigFields,
-    getConfig: async () => {
-      const [result, feishu] = await Promise.all([
-        globalAppConfigService.getConfig(),
-        feishuService.settings(),
-      ]);
-      return {
-        ...result,
-        config: {
-          ...result.config,
-          feishuAppId: feishu.appId,
-          feishuAppSecret: "",
-          feishuTableUrl: feishu.tableUrl,
-          feishuHasSecret: feishu.hasSecret,
-        },
-      };
-    },
-    saveConfig: async (config: GlobalAppConfig & FeishuConfigFields) => {
-      const {
-        feishuAppId,
-        feishuAppSecret,
-        feishuTableUrl,
-        feishuHasSecret: _hasSecret,
-        ...globalConfig
-      } = config;
-      const saved = savedConfig.current;
-      const feishuChanged =
-        feishuAppId !== saved.feishuAppId ||
-        feishuTableUrl !== saved.feishuTableUrl ||
-        !!feishuAppSecret;
-      const feishu = feishuChanged
-        ? await feishuService.save({
-            appId: feishuAppId,
-            appSecret: feishuAppSecret || undefined,
-            tableUrl: feishuTableUrl,
-          })
-        : { appId: feishuAppId, tableUrl: feishuTableUrl, hasSecret: saved.feishuHasSecret };
-      const globalChanged = (Object.keys(globalConfig) as Array<keyof GlobalAppConfig>).some(
-        (key) => globalConfig[key] !== saved[key],
-      );
-      const result = globalChanged
-        ? await globalAppConfigService.saveConfig(globalConfig)
-        : await globalAppConfigService.getConfig();
-      return {
-        ...result,
-        config: {
-          ...result.config,
-          feishuAppId: feishu.appId,
-          feishuAppSecret: "",
-          feishuTableUrl: feishu.tableUrl,
-          feishuHasSecret: feishu.hasSecret,
-        },
-      };
-    },
+    emptyConfig,
+    getConfig: () => globalAppConfigService.getConfig(),
+    saveConfig: (config: GlobalAppConfig) => globalAppConfigService.saveConfig(config),
     onApplyResult: (result) => {
       setDefaultDirectories(result.defaultDirectories);
-      savedConfig.current = result.config;
     },
   });
   const testConnection = async () => {
@@ -337,7 +282,7 @@ export function GlobalConfigurationPage() {
     }
   };
 
-  const selectDirectory = async (key: keyof GlobalAppConfig | keyof FeishuConfigFields) => {
+  const selectDirectory = async (key: keyof GlobalAppConfig) => {
     if (key !== "runDataRoot" && key !== "localMaterialRoot") return;
 
     try {
@@ -440,12 +385,7 @@ export function GlobalConfigurationPage() {
         {renderSection("ai")}
       </ConfigurationCategory>
       <ConfigurationCategory title="数据连接">
-        <FeishuGlobalConfiguration
-          config={configState.config}
-          onChange={configState.updateConfig}
-          disabled={configState.loading}
-          hasChanges={configState.hasChanges}
-        />
+        <ConfigSection config={configState.config} section={sections.backend} fields={sections.backend.fields} onChange={configState.updateConfig} />
       </ConfigurationCategory>
     </ConfigurationPageFrame>
   );

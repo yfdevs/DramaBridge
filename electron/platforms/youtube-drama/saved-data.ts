@@ -34,7 +34,8 @@ export function readYoutubeSavedData(
       if (!tables.has("youtube_accounts")) return { accounts: [defaultAccount] };
       const columns = db.prepare("PRAGMA table_info(youtube_accounts)").all() as { name: string }[];
       const where = columns.some(column => column.name === "deleted") ? " WHERE deleted=0" : "";
-      const rows = db.prepare("SELECT id,name,created FROM youtube_accounts" + where + " ORDER BY created,id").all() as { id: string; name: string; created: string }[];
+      const methodColumn = columns.some(column => column.name === "upload_method") ? "upload_method" : "'api'";
+      const rows = db.prepare(`SELECT id,name,created,${methodColumn} AS uploadMethod FROM youtube_accounts` + where + " ORDER BY created,id").all() as { id: string; name: string; created: string }[];
       return { accounts: rows.map(account => ({ ...account, authorized: tokenExists(account.id) })) };
     }
     if (!tables.has("tasks")) {

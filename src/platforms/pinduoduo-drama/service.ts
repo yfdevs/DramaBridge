@@ -1,3 +1,5 @@
+import { createRpaTasksService } from "../shared/rpa-tasks";
+import type { PinduoduoSourceSettings } from "./defaults";
 export type PinduoduoDramaLoginState = "login-required" | "logged-in" | "unknown";
 export type PinduoduoUploadProgress = {
   title: string;
@@ -8,10 +10,10 @@ export type PinduoduoUploadProgress = {
   batch?: number;
   batches?: number;
 };
+export type PinduoduoBackendAccount = { id?: string; name: string; creatorName: string; phone: string; enabled: boolean };
 export type PinduoduoDramaAccount = { accountId: string; accountName: string; loginAccount: string; status: "ON" };
 
-export type PinduoduoDramaConfig = {
-  sourceTableUrl: string;
+export type PinduoduoDramaConfig = PinduoduoSourceSettings & {
   accountProfileName: string;
   creatorName: string;
   browserExecutablePath: string;
@@ -63,6 +65,7 @@ export type PinduoduoDramaServiceStatus = {
 };
 
 export type PinduoduoUploadRecord = {
+  accountTaskId?: number;
   platformApplyId: number;
   title: string;
   episodeCount?: number;
@@ -73,7 +76,7 @@ export type PinduoduoUploadRecord = {
   attempts?: number;
   uploadedBatchCount?: number;
   rawJson?: string;
-  resourceSource?: "FEISHU" | "LEGACY_XLSX_ORIGINAL" | "PINDUODUO_LIST";
+  resourceSource?: "BACKEND" | "FEISHU" | "LEGACY_XLSX_ORIGINAL" | "PINDUODUO_LIST";
   resourceSourceRows?: number[];
   accountProfileName?: string;
   uploadedAt?: string;
@@ -112,6 +115,9 @@ async function invokePinduoduoDrama<T>(channel: string, ...args: unknown[]): Pro
 }
 
 export const pinduoduoDramaService = {
+  tasks: createRpaTasksService("pinduoduo-drama:tasks"),
+  allAccounts: () => invokePinduoduoDrama<PinduoduoBackendAccount[]>("pinduoduo-drama:accounts:all"),
+  saveAccount: (account: PinduoduoBackendAccount) => invokePinduoduoDrama<PinduoduoBackendAccount>("pinduoduo-drama:accounts:save", account),
   listAccounts() {
     return invokePinduoduoDrama<{ accounts: PinduoduoDramaAccount[]; selectedAccountIds: string[] }>("pinduoduo-drama:accounts:list");
   },
@@ -124,6 +130,11 @@ export const pinduoduoDramaService = {
   saveConfig(config: PinduoduoDramaConfig) {
     return invokePinduoduoDrama<PinduoduoDramaConfigResult>("pinduoduo-drama:config:save", config);
   },
+  refreshSource() { return invokePinduoduoDrama<{ count: number }>("pinduoduo-drama:source:refresh"); },
+  importSourceCsv() {
+    return invokePinduoduoDrama<{ count: number; total: number; skipped: number; conflicts: string[] } | null>("pinduoduo-drama:source:import-csv");
+  },
+  repairTaskResources() { return invokePinduoduoDrama<{ ok: boolean }>("pinduoduo-drama:source:repair-tasks"); },
   testBrowserPath(executablePath: string) {
     return invokePinduoduoDrama<{ ok: boolean; message: string }>(
       "pinduoduo-drama:config:test-browser-path",

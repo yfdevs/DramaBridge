@@ -1039,6 +1039,16 @@ export function taobaoDropdownOptionIndex(optionTexts: string[], expected: strin
   );
 }
 
+export function isTaobaoCollectionSearchRequest(url: string, body: string | null, title: string) {
+  if (!url.toLowerCase().includes("mtop.taobao.media.guang.collection.listcollections")) return false;
+  try {
+    const data = new URL(url).searchParams.get("data") ?? new URLSearchParams(body ?? "").get("data");
+    return !!data && JSON.parse(data).keyword === title;
+  } catch {
+    return false;
+  }
+}
+
 async function findAndClickDropdownOption(
   popup: Locator,
   label: string,
@@ -1083,7 +1093,7 @@ async function findAndClickDropdownOption(
     await menu.hover({ timeout: 5_000 });
     await page.mouse.wheel(
       0,
-      Math.max(720, Math.floor(beforeScroll.clientHeight * 2.5)),
+      Math.max(1, Math.floor(beforeScroll.clientHeight * 0.75)),
     );
     await page.waitForTimeout(150);
 
@@ -1104,7 +1114,7 @@ async function findAndClickDropdownOption(
         const maximum = Math.max(0, element.scrollHeight - element.clientHeight);
         element.scrollTop = Math.min(
           maximum,
-          before + Math.max(720, Math.floor(element.clientHeight * 2.5)),
+          before + Math.max(1, Math.floor(element.clientHeight * 0.75)),
         );
         element.dispatchEvent(new Event("scroll", { bubbles: true }));
         return {
@@ -1141,13 +1151,29 @@ async function selectDropdownOption(
   trigger: Locator,
   label: string,
   errorCode: string,
+  refreshCollection = false,
 ) {
   const page = ownerPage(scope);
   await trigger.waitFor({ state: "visible", timeout: 10_000 });
   const expected = normalizeTaobaoDropdownText(label);
-  if (await selectedSelectText(trigger) === expected) return;
+  if (!refreshCollection && await selectedSelectText(trigger) === expected) return;
 
   await trigger.click();
+  if (refreshCollection) {
+    // Recent collections can retain an old size after the previous batch is
+    // published. Searching replaces that entry and rebuilds the episode list.
+    const search = trigger.locator("input[role='combobox']");
+    await search.fill("");
+    const refreshed = page.waitForResponse((response) =>
+      isTaobaoCollectionSearchRequest(response.url(), response.request().postData(), label),
+    { timeout: 15_000 }).catch(() => undefined);
+    await search.fill(label);
+    const response = await refreshed;
+    if (!response || !response.ok()) {
+      throw new Error(`${errorCode}_REFRESH_FAILED: 合集数据未刷新，请稍后重试`);
+    }
+    await response.finished();
+  }
   const popup = scope
     .locator(".next-overlay-inner[aria-hidden='false']:visible")
     .filter({ has: scope.locator("[role='option']") })
@@ -1174,7 +1200,7 @@ async function selectDropdownOption(
   throw new Error(`${errorCode}_SELECTION_FAILED: expected=${label}`);
 }
 
-async function selectMatchingCollectionTitle(
+export async function selectMatchingCollectionTitle(
   scope: TaobaoDomScope,
   title: string,
 ) {
@@ -1186,10 +1212,11 @@ async function selectMatchingCollectionTitle(
     triggers.first(),
     title,
     "TAOBAO_DRAMA_COLLECTION",
+    true,
   );
 }
 
-async function selectMatchingCollectionEpisode(scope: TaobaoDomScope, episodeIndex: number) {
+export async function selectMatchingCollectionEpisode(scope: TaobaoDomScope, episodeIndex: number) {
   const collection = scope.locator("#root-container .collection:visible").first();
   await collection.waitFor({ state: "visible", timeout: 10_000 });
   const episodeTrigger = collection
@@ -1198,12 +1225,22 @@ async function selectMatchingCollectionEpisode(scope: TaobaoDomScope, episodeInd
   await episodeTrigger.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {
     throw new Error(`TAOBAO_DRAMA_COLLECTION_EPISODE_TRIGGER_NOT_FOUND: episode=${episodeIndex}`);
   });
-  await selectDropdownOption(
-    scope,
-    episodeTrigger,
-    `第${episodeIndex}集`,
-    "TAOBAO_DRAMA_COLLECTION_EPISODE",
-  );
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await selectDropdownOption(scope, episodeTrigger, `第${episodeIndex}集`,
+        "TAOBAO_DRAMA_COLLECTION_EPISODE");
+      return;
+    } catch (error) {
+      if (!(error instanceof Error) ||
+        !error.message.startsWith("TAOBAO_DRAMA_COLLECTION_EPISODE_NOT_FOUND:") || attempt === 2) throw error;
+      const titleTrigger = collection.locator(".collection-main .next-select.next-select-trigger:visible").first();
+      const title = await titleTrigger.locator("em[title]").first().getAttribute("title");
+      if (!title) throw error;
+      await episodeTrigger.press("Escape");
+      await ownerPage(scope).waitForTimeout(5_000);
+      await selectMatchingCollectionTitle(scope, title);
+    }
+  }
 }
 
 async function applyCurrentEpisodeToAll(

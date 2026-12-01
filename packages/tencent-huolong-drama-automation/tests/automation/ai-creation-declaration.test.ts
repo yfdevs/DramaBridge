@@ -16,6 +16,9 @@ const [
     ensureTencentHuolongVideoUploadStep,
     resolveFile,
     selectTencentHuolongKeywords,
+    advanceTencentHuolongWizard,
+    submitTencentHuolongVideos,
+    fillTencentHuolongPeriod,
   },
   {
     tencentHuolongAiCreationDeclarationFile,
@@ -47,10 +50,87 @@ after(async () => {
   await browser.close();
 });
 
+test("selects the verified period value and costume radio", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<div data-field-name="plot_year_drama"><div data-value=""><div class="_input_test">选择年代</div></div><div id="option" data-value="92633" hidden>当代</div></div>
+      <div data-field-name="micro_series_guzhuang"><label><input type="radio" name="costume">是</label><label><input type="radio" name="costume">否</label></div>
+      <script>document.querySelector('._input_test').onclick=()=>option.hidden=false;option.onclick=()=>{document.querySelector('[data-field-name="plot_year_drama"] div[data-value]').dataset.value='92633';option.hidden=true}</script>`);
+    await fillTencentHuolongPeriod(page, { era: "当代", isCostume: "否" });
+    assert.equal(await page.locator('[data-field-name="plot_year_drama"] div[data-value]').first().getAttribute("data-value"), "92633");
+    assert.equal(await page.locator('input[name="costume"]').nth(1).isChecked(), true);
+  } finally { await page.close(); }
+});
+
+test("supports the current AIGC yes/no radio and uploads its declaration", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<div data-field-name="cp_statement">
+      <label><input type="radio" name="cp_statement" id="yes">是</label>
+      <label><input type="radio" name="cp_statement">否</label>
+      <div data-field-name="ai_creation_declaration" id="declaration" hidden><input type="file" accept="application/pdf"></div>
+      </div><script>yes.onchange=()=>declaration.hidden=false</script>`);
+    await fillTencentHuolongAiCreationDeclaration(page, {});
+    assert.equal(await page.locator("#yes").isChecked(), true);
+    assert.equal(await page.locator('input[type=file]').evaluate(e => (e as HTMLInputElement).files?.[0]?.name), "AI创作声明.pdf");
+  } finally { await page.close(); }
+});
+
+test("wizard advances once and waits for the expected step, preserving validation failures", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<div id="step"></div><button>下一步</button><script>
+      window.clicks=0;
+      document.querySelector('button').onclick=()=>{window.clicks++;setTimeout(()=>{
+        const field=document.createElement('div');field.dataset.fieldName='micro_series_mode';field.textContent='合作模式';step.append(field);
+      },100)};
+    </script>`);
+    await advanceTencentHuolongWizard(page, "micro_series_mode", {}, 2000);
+    assert.equal(await page.evaluate(() => (window as any).clicks), 1);
+    await page.setContent(`<button>下一步</button><div role="alert">请填写专辑集数</div>`);
+    await assert.rejects(advanceTencentHuolongWizard(page, "budget_str", {}, 100), /WIZARD_STEP_NOT_READY.*请填写专辑集数/);
+  } finally { await page.close(); }
+});
+
+test("a new album URL alone is never treated as successful video submission", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("https://huolong.test/kairos/album/create", route => route.fulfill({
+      contentType: "text/html", body: '<button dt-mpid="video_submit_click">提交</button>',
+    }));
+    await page.goto("https://huolong.test/kairos/album/create");
+    await assert.rejects(submitTencentHuolongVideos(page, {}, 100), /VIDEO_SUBMIT_FAILED/);
+  } finally { await page.close(); }
+});
+
+test("accepts the submitted album detail only with the full expected episode count and a ten-second settle", async () => {
+  const page = await browser.newPage();
+  let count = 88;
+  try {
+    await page.route("https://huolong.test/**", route => route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: route.request().url().includes("/publish")
+        ? `<button dt-mpid="video_submit_click" onclick="location.href='/kairos/list/album-1'">提交</button>`
+        : `<main>专辑正片数：${count}/${count} 专辑内容审核中</main>`,
+    }));
+    await page.goto("https://huolong.test/kairos/publish");
+    await assert.rejects(submitTencentHuolongVideos(page, {}, 100, 89), /VIDEO_SUBMIT_FAILED/);
+    count = 89;
+    await page.goto("https://huolong.test/kairos/publish");
+    const started = Date.now();
+    await submitTencentHuolongVideos(page, {}, 1000, 89);
+    assert.ok(Date.now() - started >= 10_000);
+    assert.match(page.url(), /\/kairos\/list\/album-1$/);
+  } finally { await page.close(); }
+});
+
 test("checks the AI declaration before uploading the bundled PDF", async () => {
   const page = await browser.newPage();
   try {
     await page.setContent(`
+      <style>body { margin: 0; padding-top: 650px; padding-bottom: 600px; }
+      #fixed-actions { position: fixed; bottom: 0; height: 100px; left: 0; right: 0; background: white; z-index: 20; }</style>
+      <div id="fixed-actions">固定操作栏</div>
       <div data-field-name="cp_statement">
         <label>
           <input id="ai-confirmation" type="checkbox">

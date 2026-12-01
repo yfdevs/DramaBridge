@@ -36,7 +36,7 @@ export function YoutubePageSizeSelect({
         }}
       >
         <SelectTrigger
-          size="sm"
+          size="xs"
           aria-label={label}
           title={label}
           className={cn("min-w-32", className)}

@@ -18,6 +18,7 @@ import {
 } from "../shared/types.js";
 import { createKuaishouDramaHttpClient, type KuaishouDramaHttpClient } from "./http-client.js";
 import { log } from "../automation/browser-session.js";
+import { loadKuaishouUploadedCovers } from "./cover-images.js";
 
 type ApiOptions = {
   apiConfig?: KuaishouDramaApiConfig;
@@ -363,6 +364,9 @@ async function claimById(
       };
   }
   const normalized = normalizeClaimedTask(claimedData, listedTask, options.runtimeOptions, executionId);
+  if (listedTask.dramaId && httpClient.get) {
+    normalized.task.uploadedCovers = await loadKuaishouUploadedCovers(httpClient, listedTask.dramaId);
+  }
   return normalized;
 }
 

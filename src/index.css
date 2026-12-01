@@ -191,7 +191,8 @@
 }
 
 @layer base {
-  html[data-youtube-web="true"] {
+  /* Reserve scrollbar space only inside the application's page content. */
+  .app-page-scroll {
     scrollbar-gutter: stable;
   }
 
@@ -429,7 +430,7 @@ html .tst-viewport .tst[data-type] .tst-svg path {
 html .tst-viewport .tst[data-type="loading"] .tst-svg path:first-child {
   stroke-dasharray: 0.28 0.72;
 }
-html .tst-title, html .tst-desc { overflow-wrap: anywhere; }
+html .tst-title, html .tst-desc { overflow-wrap: anywhere; white-space: pre-wrap; }
 html .tst-desc { max-height: min(30vh, 200px); overflow-y: auto; }
 
 /* Give the full row and its fixed cells the same opaque surface. */

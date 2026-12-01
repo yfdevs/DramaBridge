@@ -232,6 +232,7 @@ export type PinduoduoDramaRuntimeOptions = {
   accountPhone?: string;
   uploadRecords?: import("../storage/upload-store.js").PinduoduoUploadStore;
   shouldRun?: () => Promise<boolean>;
+  backgroundMaintenance?: (context: import("playwright").BrowserContext, options: PinduoduoDramaRuntimeOptions) => Promise<void>;
   onLoginState?: (state: PinduoduoDramaLoginState) => Promise<void>;
   onFinalSubmit?: () => void;
   config?: PinduoduoDramaConfig;

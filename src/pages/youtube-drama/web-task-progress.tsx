@@ -3,11 +3,12 @@ import { youtubeStageLabels } from "./task-progress";
 import { youtubeTaskPercent } from "./task-progress-data";
 import { youtubeTaskFailure } from "./task-failure";
 
-export function YoutubeWebTaskProgress({ task }: { task: YoutubeTask }) {
+export function YoutubeWebTaskProgress({ task,running=true }: { task: YoutubeTask;running?:boolean }) {
   const percent = youtubeTaskPercent(task);
   const progress = task.progress;
   const episodeCount = task.result?.episodeCount;
-  const label = task.status === "completed" ? "已完成"
+  const needsService=!running&&["queued","downloading","processing","uploading","waiting"].includes(task.status);
+  const label = needsService?"启动服务后继续":task.status === "completed" ? "已完成"
     : task.status === "failed" ? youtubeTaskFailure(task)?.title ?? "处理失败"
     : task.status === "queued" ? "等待执行"
     : youtubeStageLabels[progress?.stage ?? ""] ?? "等待进度";
@@ -15,9 +16,9 @@ export function YoutubeWebTaskProgress({ task }: { task: YoutubeTask }) {
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result?.completedEpisodes ?? 0}/${episodeCount} 集`
     : progress?.episodeIndex && progress.episodeCount ? `第 ${progress.episodeIndex}/${progress.episodeCount} 集` : "";
   return (
-    <div className="flex h-6 min-w-0 items-center gap-2" title={[label, episode, progress?.message, progress?.etaText && `剩余 ${progress.etaText}`].filter(Boolean).join("\n")}>
+    <div className="flex h-6 min-w-0 items-center gap-2" title={[label, episode, progress?.message].filter(Boolean).join("\n")}>
       <span className={`min-w-0 flex-1 truncate ${task.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
-        {episode || label}
+        {needsService?label:episode || label}
       </span>
       <div role="progressbar" aria-label={`${task.payload.resourceName}当前阶段进度`}
         aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}

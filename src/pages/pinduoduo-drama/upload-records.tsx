@@ -1,3 +1,4 @@
+import { RpaTaskFiles } from "@/pages/shared/rpa-task-files";
 import { EmptyStateCard } from "@/components/ui/empty-state-card";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
@@ -40,26 +41,30 @@ function statusQueryValue(filter: StatusFilter) {
     case "all":
       return undefined;
     case "IN_PROGRESS":
-      return "DOWNLOADING,READY,UPLOADING";
+      return "DOWNLOADING,UPLOADING";
     case "FAILED":
       return "FAILED,REJECTED,CONFIRM_REQUIRED";
+    case "PENDING":
+      return "PENDING,READY,PAUSED";
     default:
       return filter;
   }
 }
 
 function isInProgress(status: string | undefined) {
-  return status === "DOWNLOADING" || status === "READY" || status === "UPLOADING";
+  return status === "DOWNLOADING" || status === "UPLOADING";
 }
 
 function statusText(status: string | undefined) {
   switch (status) {
     case "PENDING":
-      return "待处理";
+      return "资料待补齐";
+    case "PAUSED":
+      return "暂停";
     case "DOWNLOADING":
       return "下载中";
     case "READY":
-      return "待上传";
+      return "待处理";
     case "UPLOADING":
       return "上传中";
     case "UPLOADED":
@@ -103,6 +108,7 @@ function failureReason(record: PinduoduoUploadRecord) {
 }
 
 function resourceSourceText(record: PinduoduoUploadRecord) {
+  if (record.resourceSource === "BACKEND") return "导入素材";
   if (record.resourceSource === "FEISHU") return "飞书全集来源表";
   if (record.resourceSource === "LEGACY_XLSX_ORIGINAL") return "历史表原链接";
   if (record.resourceSource === "PINDUODUO_LIST") return "拼多多列表链接";
@@ -171,6 +177,8 @@ const emptySummary: PinduoduoUploadRecordsSummary = {
 };
 
 export function PinduoduoDramaUploadRecordsPage() {
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
   const [records, setRecords] = useState<PinduoduoUploadRecord[]>([]);
   const [summary, setSummary] = useState<PinduoduoUploadRecordsSummary>(emptySummary);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -186,9 +194,11 @@ export function PinduoduoDramaUploadRecordsPage() {
       try {
         const result = await pinduoduoDramaService.listUploadRecords({
           status: statusQueryValue(statusFilter),
-          limit: 200,
+          limit: 50,
+          offset: (page - 1) * 50,
         });
         setRecords(result.records);
+        setTotal(result.total);
         setSummary(result.summary);
         setLastRefreshedAt(new Date());
       } catch (error) {
@@ -201,7 +211,7 @@ export function PinduoduoDramaUploadRecordsPage() {
         if (!silent) setLoading(false);
       }
     },
-    [statusFilter],
+    [statusFilter, page],
   );
 
   useEffect(() => {
@@ -264,6 +274,18 @@ export function PinduoduoDramaUploadRecordsPage() {
     })();
   };
 
+  const handleStatus = async (record: PinduoduoUploadRecord, next: "READY" | "PAUSED") => {
+    if (!record.accountTaskId) return;
+    setRetryingRecordId(record.platformApplyId);
+    try {
+      const result = await pinduoduoDramaService.tasks.updateStatus([record.accountTaskId], next);
+      const failed = result.filter(item => !item.success);
+      if (failed.length) throw new Error(failed.map(item => item.message).join("；"));
+      await refresh(true);
+    } catch (error) { toast.error(error instanceof Error ? error.message : String(error)); }
+    finally { setRetryingRecordId(null); }
+  };
+
   const handleConfirmPublication = async (record: PinduoduoUploadRecord, published: boolean) => {
     const result = published ? "已发布" : "未发布";
     if (!window.confirm(`请先核对拼多多平台。确认“${record.accountProfileName} / ${record.title}”上次提交的这一批${result}？`)) return;
@@ -291,7 +313,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                 </span>
               </div>
               <p className="max-w-3xl text-xs leading-5 text-muted-foreground">
-                服务按配置周期同步拼多多审核列表，任务与进度保存在飞书，本窗口每 30 秒刷新
+                服务按配置周期同步拼多多审核列表，任务与进度会自动保存，本窗口每 30 秒刷新
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -313,6 +335,7 @@ export function PinduoduoDramaUploadRecordsPage() {
             </div>
           </div>
 
+          <div className="mt-3"><RpaTaskFiles service={pinduoduoDramaService.tasks} onImported={() => void refresh()} /></div>
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-2 text-xs text-muted-foreground">
             <span>
               待处理 <strong className="ml-1 font-medium tabular-nums text-foreground">{summary.pending}</strong>
@@ -345,7 +368,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                 value: statusFilter,
                 defaultValue: "all",
                 options: statusOptions,
-                onChange: (value) => setStatusFilter(value as StatusFilter),
+                onChange: (value) => { setPage(1); setStatusFilter(value as StatusFilter); },
               }]}
             />
             <Button
@@ -390,7 +413,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                   />
                 )}
                 {records.map((record) => (
-                  <TableRow key={`${record.accountProfileName}:${record.platformApplyId}`} className="h-9">
+                  <TableRow key={record.accountTaskId ?? `${record.accountProfileName}:${record.platformApplyId}`} className="h-9">
                     <TableCell className="max-w-0 py-1.5">
                       <div className="flex min-w-0 items-center gap-2" title={[record.title, record.episodeCount ? `${record.episodeCount} 集` : "集数未知", record.accountProfileName].filter(Boolean).join(" · ")}>
                       <OverflowText as="div" className="min-w-0 truncate text-xs font-medium">
@@ -443,6 +466,8 @@ export function PinduoduoDramaUploadRecordsPage() {
                           <Button size="sm" variant="outline" disabled={retryingRecordId !== null} onClick={() => void handleConfirmPublication(record, true)}>该批已发布</Button>
                           <Button size="sm" variant="outline" disabled={retryingRecordId !== null} onClick={() => void handleConfirmPublication(record, false)}>该批未发布</Button>
                         </div>
+                      ) : ["PAUSED", "READY", "PENDING"].includes(record.status ?? "") ? (
+                        <Button size="sm" variant="outline" disabled={retryingRecordId !== null} onClick={() => void handleStatus(record, record.status === "PAUSED" ? "READY" : "PAUSED")}>{record.status === "PAUSED" ? "继续处理" : "暂停"}</Button>
                       ) : record.status === "FAILED" ? (
                         <Button
                           type="button"
@@ -470,6 +495,7 @@ export function PinduoduoDramaUploadRecordsPage() {
             />
           )}
         </section>
+        <footer className="flex shrink-0 items-center justify-end gap-3 border-t p-3 text-xs"><Button size="xs" variant="outline" disabled={loading || page <= 1} onClick={() => setPage(page - 1)}>上一页</Button><span>第 {page} 页 · 共 {total} 条</span><Button size="xs" variant="outline" disabled={loading || page * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></footer>
       </div>
     </main>
   );

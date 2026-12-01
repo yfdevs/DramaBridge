@@ -2,6 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { formatAutomationErrorReport } from "../src/index.js";
+import { formatGroupedFailureReport, formatUserFacingError } from "../src/error-layout.js";
+
+test("all platform reports preserve complete AI request blocks through wrapping, grouping and repeated formatting", () => {
+  const prompt = "完整提示词。包含 HTTP 403 和 SOME_FAKE_ERROR，不能参与错误识别。\n".repeat(100);
+  const diagnostic = `【AI 请求内容开始】\n${JSON.stringify({ 提示词: prompt, 文件名: "封面.jpg", 百度网盘路径: "/短剧/原图/封面.jpg" }, null, 2)}\n【AI 请求内容结束】`;
+  for (const prefix of ["KUAISHOU_DRAMA", "IQIYI_DRAMA", "BAIDU_DRAMA", "TAOBAO_DRAMA", "TENCENT_HUOLONG_DRAMA", "QQ_DRAMA"]) {
+    const cause = new Error(`DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 400; InputImageSensitiveContentDetected\n${diagnostic}`);
+    const error = new Error(`${prefix}_AI_COVER_GENERATION_FAILED: ${cause.message}`, { cause });
+    const report = formatAutomationErrorReport(error, { maxLength: 200 });
+    assert.ok(report.includes(diagnostic), prefix);
+    assert.equal(report.split("【AI 请求内容开始】").length, 2, "deduplicates wrapped diagnostics");
+    assert.doesNotMatch(report.split("【AI 请求内容开始】")[0], /HTTP 403|SOME_FAKE_ERROR/);
+    assert.equal(formatAutomationErrorReport(report, { maxLength: 200 }), report);
+    assert.ok(formatUserFacingError(report).includes(diagnostic));
+    const grouped = formatGroupedFailureReport("多版本失败", [{ label: "广告版1", reason: report }]);
+    assert.ok(grouped.includes(diagnostic));
+    assert.ok(formatAutomationErrorReport(grouped).includes(diagnostic));
+  }
+});
+
+test("Kuaishou crop failures name the upload problem and retain file diagnostics", () => {
+  const report = formatAutomationErrorReport(new Error('KUAISHOU_DRAMA_IMAGE_CROP_DIALOG_NOT_FOUND: short drama cover; state={"readable":"NotReadableError"}'));
+  assert.match(report, /快手封面裁剪窗口未出现/);
+  assert.match(report, /NotReadableError/);
+  assert.doesNotMatch(report, /原因尚未确认/);
+  assert.match(report, /文件读取诊断/);
+});
 
 test("netdisk connection reports explain recovery for new and historical port errors", () => {
   for (const error of [
@@ -18,7 +45,7 @@ test("netdisk connection reports explain recovery for new and historical port er
 
 test("keeps report details and codes without a trailing Chinese full stop", () => {
   assert.equal(formatAutomationErrorReport("上传失败，请检查文件。"), "上传失败，请检查文件");
-  assert.equal(formatAutomationErrorReport("IQIYI_DRAMA_FORM_INVALID: 演员姓名不能为空。"), "爱奇艺提交表单校验未通过：演员姓名不能为空（错误码：IQIYI_DRAMA_FORM_INVALID）");
+  assert.match(formatAutomationErrorReport("IQIYI_DRAMA_FORM_INVALID: 演员姓名不能为空。"), /爱奇艺提交表单校验未通过：演员姓名不能为空[\s\S]*处理建议：[\s\S]*错误码：IQIYI_DRAMA_FORM_INVALID/);
 });
 
 test("formats nested iQiyi AI cover failures with the real cause", () => {
@@ -29,8 +56,9 @@ test("formats nested iQiyi AI cover failures with the real cause", () => {
 
   assert.equal(
     formatAutomationErrorReport(error),
-    "爱奇艺 AI 横版封面生成失败；根因：AI 横版封面文字验收未通过：剧名不准确；检测到剧名以外的文字" +
-      "（错误码：IQIYI_DRAMA_AI_COVER_GENERATION_FAILED → IQIYI_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED）",
+    "爱奇艺 AI 横版封面生成失败\n根因：AI 横版封面文字验收未通过：剧名不准确；检测到剧名以外的文字\n" +
+      "处理建议：检查生成封面上的剧名和文字是否正确，修正剧目资料或更换封面后重试\n" +
+      "错误码：IQIYI_DRAMA_AI_COVER_GENERATION_FAILED → IQIYI_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED",
   );
 });
 
@@ -40,8 +68,8 @@ test("turns an AI provider HTTP error into an actionable Chinese report", () => 
 
   assert.equal(
     formatAutomationErrorReport(error),
-    "爱奇艺 AI 横版封面生成失败；根因：AI 图片生成服务调用失败：服务鉴权失败（HTTP 401），请检查 API Key；服务返回：invalid api key" +
-      "（错误码：IQIYI_DRAMA_AI_COVER_GENERATION_FAILED → DRAMA_AI_IMAGE_GENERATION_FAILED）",
+    "爱奇艺 AI 横版封面生成失败\n根因：AI 图片生成服务调用失败：服务鉴权失败（HTTP 401），请检查 API Key\n服务返回：invalid api key\n" +
+      "错误码：IQIYI_DRAMA_AI_COVER_GENERATION_FAILED → DRAMA_AI_IMAGE_GENERATION_FAILED",
   );
 });
 
@@ -53,8 +81,8 @@ test("keeps structured AI provider rejection details and the SDK fallback status
     } }),
   ), { cause: fallback });
   const report = formatAutomationErrorReport(error);
-  assert.match(report, /HTTP 400.*服务返回：size must be at least 3686400 pixels；InvalidParameter；size/);
-  assert.match(report, /根因：服务地址或模型不存在（HTTP 404）.*服务返回：status code \(no body\)/);
+  assert.match(report, /HTTP 400[\s\S]*服务返回：size must be at least 3686400 pixels；InvalidParameter；size/);
+  assert.match(report, /根因：服务地址或模型不存在（HTTP 404）[\s\S]*服务返回：status code \(no body\)/);
   assert.equal(formatAutomationErrorReport(report), report);
 });
 
@@ -99,7 +127,7 @@ test("formats common Playwright timeouts and removes call logs", () => {
 test("keeps an existing Chinese error detail and appends its diagnostic code", () => {
   assert.equal(
     formatAutomationErrorReport("IQIYI_DRAMA_FORM_INVALID: 演员姓名不能为空"),
-    "爱奇艺提交表单校验未通过：演员姓名不能为空（错误码：IQIYI_DRAMA_FORM_INVALID）",
+    "爱奇艺提交表单校验未通过：演员姓名不能为空\n处理建议：打开对应平台的任务页面，按页面提示补齐或修改资料后重试\n错误码：IQIYI_DRAMA_FORM_INVALID",
   );
 });
 
@@ -124,7 +152,7 @@ test("explains a Taobao video rejection without suggesting a retry", () => {
 
 test("removes unknown internal prefixes and remains stable when formatted twice", () => {
   const formatted = formatAutomationErrorReport("[local-video-invalid] 第 3 集视频不存在");
-  assert.equal(formatted, "任务执行失败：第 3 集视频不存在（错误码：local-video-invalid）");
+  assert.match(formatted, /第 3 集视频不存在[\s\S]*处理建议：[\s\S]*错误码：local-video-invalid/);
   assert.equal(formatAutomationErrorReport(formatted), formatted);
 });
 

@@ -1,4 +1,8 @@
-import { app, BrowserWindow } from "electron";
+import { app, BrowserWindow, dialog } from "electron";
+import { readFile } from "node:fs/promises";
+import { PINDUODUO_LOCAL_SOURCE_KEY, preparePinduoduoSourceImport } from "./source-import";
+import { registerPinduoduoScriptAiHandlers } from "./script-ai";
+import { collectPinduoduoRepairInBackground, registerPinduoduoRepairHandlers } from "./repair";
 import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
@@ -24,10 +28,14 @@ import {
   RuntimeController,
   selectDirectory,
 } from "../shared";
-import { configuredFeishuTables, readFeishuSettings, lockFeishuSettings } from "../../integrations/feishu";
-import { PinduoduoFeishuTables, selectPinduoduoAccounts, type PinduoduoFeishuAccount } from "./feishu";
-import { PinduoduoSourceTable, validatePinduoduoSourceUrl } from "./source-table";
-import { PINDUODUO_DEFAULT_SOURCE_TABLE_URL } from "../../../src/platforms/pinduoduo-drama/defaults";
+import { configuredRpaBackend } from "../shared/configured-rpa-backend";
+import { registerRpaTaskFiles } from "../shared/rpa-task-files";
+import { PinduoduoBackend, type PinduoduoBackendAccount, type PublishCheckpoint } from "./backend";
+import { configuredFeishuTables, readFeishuSettings } from "../../integrations/feishu";
+import { createPinduoduoFullSources, type PinduoduoSourceCache } from "./source-table";
+import { openAutomationDatabase } from "../../storage/database";
+import { PinduoduoSourceCacheRepository } from "../../storage/pinduoduo-drama/source-cache";
+import { pinduoduoFullSourceDefaults, type PinduoduoSourceSettings } from "../../../src/platforms/pinduoduo-drama/defaults";
 type ListUploadRecordsFilter = { status?: string; limit?: number; offset?: number };
 type RuntimeInstance = { id: string; name: string; launched: boolean; loginState: string; activeUrl?: string; uploadProgress?: import("@dramabridge/pinduoduo-drama-automation").PinduoduoUploadProgress };
 import {
@@ -62,8 +70,7 @@ type PinduoduoDramaRuntime = {
   stop: () => Promise<void>;
 };
 
-export type PinduoduoDramaConfig = {
-  sourceTableUrl: string;
+export type PinduoduoDramaConfig = PinduoduoSourceSettings & {
   accountProfileName: string;
   creatorName: string;
   browserExecutablePath: string;
@@ -111,7 +118,7 @@ function defaultPinduoduoBrowserExecutablePath() {
 }
 
 const defaultPinduoduoDramaConfig: PinduoduoDramaConfig = {
-  sourceTableUrl: PINDUODUO_DEFAULT_SOURCE_TABLE_URL,
+  ...pinduoduoFullSourceDefaults,
   accountProfileName: "default",
   creatorName: "",
   browserExecutablePath: defaultPinduoduoBrowserExecutablePath(),
@@ -126,7 +133,32 @@ const defaultPinduoduoDramaConfig: PinduoduoDramaConfig = {
 
 const runtimeController = new RuntimeController<PinduoduoDramaRuntime>();
 let store: Store<PinduoduoDramaStore> | null = null;
-let feishuSession: PinduoduoFeishuTables | undefined;
+let backendSession: PinduoduoBackend | undefined;
+let reportStore: Store<{ reports: Record<string, PublishCheckpoint> }> | undefined;
+let sourceCacheRepository: PinduoduoSourceCacheRepository | undefined;
+let fullSource: { settings: string; table: ReturnType<typeof createPinduoduoFullSources> } | undefined;
+let localSourceSnapshot: PinduoduoSourceCache | null | undefined;
+function localResourceSource() {
+  sourceCacheRepository ??= new PinduoduoSourceCacheRepository(openAutomationDatabase().database);
+  if (localSourceSnapshot === undefined) localSourceSnapshot = sourceCacheRepository.load(PINDUODUO_LOCAL_SOURCE_KEY) ?? null;
+  return localSourceSnapshot ?? undefined;
+}
+function fullResourceSource() {
+  // Rebuild on credential changes; every account shares the same in-flight read and index.
+  const config = readConfig();
+  const settings = JSON.stringify([readFeishuSettings(), config.sourceCacheDays]);
+  if (fullSource?.settings !== settings) {
+    sourceCacheRepository ??= new PinduoduoSourceCacheRepository(openAutomationDatabase().database);
+    const table = createPinduoduoFullSources(
+      { read: (...args) => configuredFeishuTables().read(...args) }, {
+        ttlMs: Number(config.sourceCacheDays) * 86_400_000,
+        load: key => sourceCacheRepository!.load(key),
+        save: snapshot => sourceCacheRepository!.save(snapshot),
+      }, localResourceSource);
+    fullSource = { settings, table };
+  }
+  return fullSource.table;
+}
 let uploadRecordsWindow: BrowserWindow | null = null;
 
 function openUploadRecordsWindow() {
@@ -172,10 +204,10 @@ function openUploadRecordsWindow() {
 }
 
 function getUploadRecordsRepository() {
-  if (feishuSession) return feishuSession;
-  const url = readFeishuSettings().tableUrl;
-  if (!url) throw new Error("请先在全局配置中设置飞书表格连接");
-  return new PinduoduoFeishuTables(configuredFeishuTables(), url, readConfig().sourceTableUrl);
+  if (backendSession) return backendSession;
+  reportStore ??= createValidatedStore({ name: "pinduoduo-drama-backend-reports", defaults: { reports: {} } });
+  return new PinduoduoBackend(configuredRpaBackend(), { load: () => reportStore!.get("reports"), save: reports => reportStore!.set("reports", reports) },
+    { read: () => localResourceSource() ? Promise.resolve(new Map(localResourceSource()!.entries)) : fullResourceSource().read(), resolve: title => fullResourceSource().resolve(title) });
 }
 
 export function getPinduoduoDramaBrowserInstanceCount() {
@@ -244,7 +276,7 @@ function normalizeConfig(
   config: Partial<PinduoduoDramaConfig> & Record<string, string | undefined>,
 ): PinduoduoDramaConfig {
   return {
-    sourceTableUrl: config.sourceTableUrl?.trim() || defaultPinduoduoDramaConfig.sourceTableUrl,
+    sourceCacheDays: normalizePositiveInteger(config.sourceCacheDays, pinduoduoFullSourceDefaults.sourceCacheDays, 1),
     accountProfileName:
       config.accountProfileName?.trim() || defaultPinduoduoDramaConfig.accountProfileName,
     creatorName: config.creatorName?.trim() || defaultPinduoduoDramaConfig.creatorName,
@@ -400,13 +432,15 @@ async function startRuntime(selectedAccountIds: unknown): Promise<PinduoduoDrama
   process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
   const config = readConfig();
   const cloud = getUploadRecordsRepository();
-  lockFeishuSettings("pinduoduo-drama", true);
-  const sessions: Array<{ account: PinduoduoFeishuAccount; runtime: PinduoduoDramaRuntime }> = [];
+
+  const sessions: Array<{ account: PinduoduoBackendAccount; runtime: PinduoduoDramaRuntime }> = [];
   const errors: Record<string, string> = {};
   try {
     await cloud.prepare();
-    const accounts = selectPinduoduoAccounts(await cloud.accounts(), selectedAccountIds);
-    feishuSession = cloud;
+    const available = await cloud.accounts();
+    const accounts = available.filter(account => selectedAccountIds.includes(account.phone));
+    if (accounts.length !== new Set(selectedAccountIds).size) throw new Error("账号已变更，请刷新账号列表后重新勾选");
+    backendSession = cloud;
     const { startPinduoduoDramaRuntime } = await import("@dramabridge/pinduoduo-drama-automation");
     await Promise.all(accounts.map(async account => {
       try {
@@ -423,6 +457,7 @@ async function startRuntime(selectedAccountIds: unknown): Promise<PinduoduoDrama
           logRetentionDays: Math.max(1, Number.parseInt(config.logRetentionDays, 10) || 3),
           uploadRecords: cloud.forAccount(account),
           shouldRun: () => cloud.available(account),
+          backgroundMaintenance: collectPinduoduoRepairInBackground,
           ensureBaiduNetdiskResource: (request: BaiduNetdiskEnsureDownloadedRequest) => ensureBaiduNetdiskShareDownloaded({ ...request, requesterPlatform: "pinduoduo-drama" }),
           cleanupBaiduNetdiskResourceAfterTaskSuccess: cleanupBaiduNetdiskPlayletAfterTaskSuccess,
           config: {
@@ -465,26 +500,48 @@ async function startRuntime(selectedAccountIds: unknown): Promise<PinduoduoDrama
           const failed = results.find(result => result.status === "rejected");
           if (failed?.status === "rejected") throw failed.reason;
         } finally {
-          lockFeishuSettings("pinduoduo-drama", false);
-          feishuSession = undefined;
+          backendSession = undefined;
         }
       },
     };
   } catch (error) {
     await Promise.allSettled(sessions.map(item => item.runtime.stop()));
-    feishuSession = undefined;
-    lockFeishuSettings("pinduoduo-drama", false);
+    backendSession = undefined;
     throw error;
   }
 }
 
 export function registerPinduoduoDramaPlatformHandlers() {
-  ipcMain.handle("pinduoduo-drama:config:test-source-table", async (_event, input: string) => {
-    if (typeof input !== "string") throw new Error("来源表链接无效");
-    const source = new PinduoduoSourceTable(configuredFeishuTables(), input.trim());
-    const index = await source.read();
-    return { sheetName: "拼多多-新剧", titleCount: index.size };
+  registerPinduoduoRepairHandlers({
+    outputRoot: () => storagePaths().runDataDir,
   });
+  ipcMain.handle("pinduoduo-drama:source:import-csv", async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const options = { title: "导入拼多多全集链接", filters: [{ name: "CSV 表格", extensions: ["csv"] }], properties: ["openFile", "multiSelections"] as Array<"openFile" | "multiSelections"> };
+    const selected = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options));
+    if (selected.canceled || !selected.filePaths.length) return null;
+    const files = await Promise.all(selected.filePaths.map(async file => ({ name: path.basename(file), text: await readFile(file, "utf8") })));
+    const result = await preparePinduoduoSourceImport(files, localResourceSource());
+    sourceCacheRepository!.save(result.snapshot);
+    localSourceSnapshot = result.snapshot;
+    const { snapshot: _snapshot, ...summary } = result;
+    return summary;
+  });
+  ipcMain.handle("pinduoduo-drama:source:refresh", async () => ({ count: (await fullResourceSource().read(true)).size }));
+  ipcMain.handle("pinduoduo-drama:source:repair-tasks", async () => {
+    if (runtimeController.running || runtimeController.startingPromise) throw new Error("请先停止拼多多服务，再批量补齐已有任务");
+    await getUploadRecordsRepository().repairResources();
+    return { ok: true };
+  });
+  registerPinduoduoScriptAiHandlers(() => {
+    const config = readConfig();
+    return { materialRoot: config.localEpisodeVideoRoot, outputRoot: config.runDataDir ? path.join(config.runDataDir, "script-ai-output") : "" };
+  });
+  registerRpaTaskFiles("pinduoduo-drama:tasks", configuredRpaBackend, "/pinduoduoDramaRpa/accountTask");
+  ipcMain.handle("pinduoduo-drama:accounts:all", () => configuredRpaBackend().request("/pinduoduoDramaRpa/account/list", {}));
+  ipcMain.handle("pinduoduo-drama:accounts:save", (_event, input: unknown) => configuredRpaBackend().request("/pinduoduoDramaRpa/account/save", input));
+  ipcMain.handle("pinduoduo-drama:tasks:page", (_event, input: unknown) => configuredRpaBackend().request("/pinduoduoDramaRpa/accountTask/page", input));
+  ipcMain.handle("pinduoduo-drama:tasks:update-status", (_event, input: unknown) => configuredRpaBackend().request("/pinduoduoDramaRpa/accountTask/updateStatus", input));
   ipcMain.handle("pinduoduo-drama:config:get", () => ({
     config: readConfig(),
     path: configPath(),
@@ -496,7 +553,6 @@ export function registerPinduoduoDramaPlatformHandlers() {
     "pinduoduo-drama:config:save",
     (_event, config: PinduoduoDramaConfig): PinduoduoDramaConfigResult => {
       const nextConfig = normalizeConfig(config);
-      validatePinduoduoSourceUrl(nextConfig.sourceTableUrl);
       writeConfig(nextConfig);
       return {
         config: nextConfig,
@@ -599,8 +655,8 @@ export function registerPinduoduoDramaPlatformHandlers() {
         records: selected.slice(offset, offset + limit), total: selected.length,
         summary: {
           total: records.length,
-          pending: records.filter(record => record.status === "PENDING").length,
-          uploading: records.filter(record => ["DOWNLOADING", "READY", "UPLOADING"].includes(record.status)).length,
+          pending: records.filter(record => ["PENDING", "READY"].includes(record.status)).length,
+          uploading: records.filter(record => ["DOWNLOADING", "UPLOADING"].includes(record.status)).length,
           uploaded: records.filter(record => record.status === "UPLOADED").length,
           failed: records.filter(record => ["FAILED", "REJECTED", "CONFIRM_REQUIRED"].includes(record.status)).length,
         },
@@ -637,6 +693,6 @@ export function stopPinduoduoDramaPlatformRuntime() {
   runtimeController.stopInBackground();
 }
 
-export function stopPinduoduoDramaPlatformService() {
-  return runtimeController.stop();
+export async function stopPinduoduoDramaPlatformService() {
+  await runtimeController.stop();
 }

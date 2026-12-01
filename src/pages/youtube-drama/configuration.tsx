@@ -38,6 +38,7 @@ export function YoutubeConfigurationPage() {
   const { status, locked, run, setNotice } = model;
   const [config, setConfig] = useState<YoutubeConfig>({
     pythonExecutable: "",
+    browserExecutablePath:"",
     proxy: "",
     paused: false,
     webPort: 18440,
@@ -160,6 +161,23 @@ export function YoutubeConfigurationPage() {
           </Button>
         </div>
       )}
+      <ConfigPanelSection title="本地浏览器" description="用于登录和上传">
+        <ConfigRow title="浏览器程序" description="留空自动识别，优先 Edge，其次 Chrome。">
+          <Input aria-label="浏览器程序路径" value={config.browserExecutablePath} disabled={disabled}
+            onChange={event=>setConfig({...config,browserExecutablePath:event.target.value})} placeholder="自动识别或选择浏览器程序" />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={disabled} onClick={()=>void run(async()=>{
+              const file=await youtubeService.selectBrowser();if(file)setConfig(current=>({...current,browserExecutablePath:file}));
+            })}>选择程序</Button>
+            <Button size="sm" variant="outline" disabled={disabled} onClick={()=>void run(async()=>{
+              const found=await youtubeService.detectBrowser();setConfig(current=>({...current,browserExecutablePath:found.path}));setNotice(`已识别 ${found.name}，请保存配置`);
+            })}>自动识别</Button>
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={()=>void run(async()=>{
+              const result=await youtubeService.testBrowser(config.browserExecutablePath);if(!result.ok)throw new Error(result.message);setNotice(result.message);
+            })}>测试浏览器</Button>
+          </div>
+        </ConfigRow>
+      </ConfigPanelSection>
       <ConfigPanelSection title="运行环境" description="">
         <ConfigRow title="运行依赖" description="自动安装并管理 Python 和视频处理依赖">
           <div className="flex flex-wrap gap-2">

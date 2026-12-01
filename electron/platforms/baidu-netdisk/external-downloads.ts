@@ -119,6 +119,7 @@ export class ExternalDownloads {
     ) => Promise<unknown>,
     private readonly notify?: (task: ExternalDownloadTask) => Promise<void>,
     private readonly callbackRetryDelayMs = 1_000,
+    private readonly resultAvailable: (task: ExternalDownloadTask) => boolean = () => true,
   ) {
     // An application restart cannot prove that an in-flight workflow completed.
     for (const task of store.list().filter(isExternalTaskActive)) {
@@ -146,7 +147,7 @@ export class ExternalDownloads {
     if (existing) {
       if (existing.fingerprint !== fingerprint || existing.requesterPlatform !== requesterPlatform)
         throw new ExternalApiError(409, "REQUEST_ID_CONFLICT", "相同 requestId 的请求参数不一致");
-      return { task: existing, created: false };
+      return { task: this.getAvailable(existing.taskId), created: false };
     }
     const now = Date.now();
     const task: ExternalDownloadTask = {
@@ -168,7 +169,7 @@ export class ExternalDownloads {
   retry(taskId: string, requesterPlatform?: "youtube-drama") {
     if (this.closed) throw new ExternalApiError(503, "SERVICE_STOPPED", "服务已停止");
     const task = this.get(taskId);
-    if (isExternalTaskActive(task) || task.status === "completed") return task;
+    if (isExternalTaskActive(task) || (task.status === "completed" && this.resultAvailable(task))) return task;
     if (this.aborters.has(taskId))
       throw new ExternalApiError(409, "TASK_STOPPING", "任务正在结束旧操作，请稍后重试");
     const now = Date.now();
@@ -192,6 +193,14 @@ export class ExternalDownloads {
     const task = this.store.get(taskId);
     if (!task) throw new ExternalApiError(404, "TASK_NOT_FOUND", "未找到下载任务");
     return task;
+  }
+
+  getAvailable(taskId: string) {
+    const task = this.get(taskId);
+    if (task.status !== "completed" || this.resultAvailable(task) || this.closed) return task;
+    // Do not race a completion callback while its original workflow is unwinding.
+    if (this.aborters.has(taskId)) return { ...task, status: "running" as const, result: undefined };
+    return this.retry(taskId);
   }
 
   async wait(taskId: string, signal?: AbortSignal): Promise<ExternalDownloadTask> {

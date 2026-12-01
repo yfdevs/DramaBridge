@@ -1,5 +1,6 @@
 import path from "node:path";
 import sharp from "sharp";
+import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
 import {
   collectEpisodeDirectorySummaries,
@@ -17,7 +18,7 @@ import {
   listLocalAiProductionProofFiles,
   listLocalOwnershipMaterials,
   listLocalPosterImages,
-  selectUniqueRootPortrait,
+  recognizePosterCandidates,
   playletDir,
   standardizeEpisodeFilesToRoot,
   standardizeOwnershipMaterialsToRoot,
@@ -38,7 +39,8 @@ export type BaiduNetdiskShareInfo = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
-  posterDownload?: { root: string; files: Array<{ name: string; size?: number }>; selection?: "unique-root-portrait" };
+  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
+  remotePosters?: { files: Array<{ name: string; path: string; size?: number }> };
   share: BaiduNetdiskShareInfo;
   downloadRoot?: string;
   localPath?: string;
@@ -471,8 +473,20 @@ async function listCurrentPosterImages(
   targetRoot: string,
   resourceName: string,
   candidateDownload?: BaiduNetdiskShareDownloadResult['posterDownload'],
+  remoteFiles: Array<{ name: string; path: string }> = [],
 ): Promise<LocalPosterImageFile[]> {
-  if (candidateDownload?.selection === 'unique-root-portrait') {
+  const recordSources = async (files: LocalPosterImageFile[]) => {
+    for (const file of files) {
+      const existing = await readAiImageSource(file.file);
+      if (existing?.netdiskPath) continue;
+      const matches = remoteFiles.filter(remote => remote.name === file.name);
+      if (matches.length === 1) await writeAiImageSource(file.file, {
+        name: matches[0].name, netdiskPath: matches[0].path, originalFile: file.file,
+      });
+    }
+    return files;
+  };
+  if (candidateDownload?.selection) {
     const candidates: LocalPosterImageFile[] = [];
     for (const expected of candidateDownload.files) {
       if (path.basename(expected.name) !== expected.name) throw new Error('封面候选文件名包含无效路径');
@@ -485,8 +499,10 @@ async function listCurrentPosterImages(
       const rotated = [5, 6, 7, 8].includes(metadata.orientation ?? 1);
       candidates.push({ name: expected.name, file, size: info.size,
         width: rotated ? metadata.height : metadata.width, height: rotated ? metadata.width : metadata.height });
+      if (expected.path) await writeAiImageSource(file, { name: expected.name, netdiskPath: expected.path, originalFile: file });
     }
-    return requireUniqueRootPortrait(candidates);
+    await recordSources(candidates);
+    return requireRecognizedPosters(candidates, candidateDownload.selection !== "image-content", [resourceName, ...(candidateDownload.resourceNames ?? [])]);
   }
   const downloaded: LocalPosterImageFile[] = [];
   const seen = new Set<string>();
@@ -507,17 +523,33 @@ async function listCurrentPosterImages(
     const relative = path.relative(standardPosterDir, file.file);
     return relative.startsWith("..") || path.isAbsolute(relative);
   });
-  return externalDownloaded.length > 0
-    ? externalDownloaded
-    : downloaded.length > 0
-      ? downloaded
-      : listLocalPosterImages({ root: targetRoot, resourceName, includeAllMatches: true });
+  if (downloaded.length === 0) return recordSources(await listLocalPosterImages({ root: targetRoot, resourceName, includeAllMatches: true }));
+  // Individual downloads (for example a highlight cover) can exist only in the
+  // standard folder while other variants remain in their original directory.
+  // Count each named asset once, preferring its original over a copied variant.
+  const byName = new Map<string, LocalPosterImageFile>();
+  for (const file of [...externalDownloaded, ...downloaded]) {
+    const key = file.name.toLowerCase();
+    if (!byName.has(key)) byName.set(key, file);
+  }
+  return recordSources([...byName.values()]);
 }
 
-function requireUniqueRootPortrait(candidates: LocalPosterImageFile[]) {
-  const selected = selectUniqueRootPortrait(candidates);
-  if (!selected.length) throw new Error('[poster-candidates-ambiguous] 根目录图片已下载，但无法确定唯一竖版封面。'
-    + '请将封面文件名标注“封面”或“海报”后重试。候选：'
+async function requireRecognizedPosters(candidates: LocalPosterImageFile[], allowPortraitFallback = true, resourceNames: string[] = []) {
+  const selected = await recognizePosterCandidates(candidates, allowPortraitFallback, !allowPortraitFallback, resourceNames);
+  // Only classify fully decoded, strictly landscape candidates as missing covers.
+  // Explicit landscape posters have already been selected above and remain usable.
+  if (!selected.length && candidates.length > 0 && candidates.every(file =>
+    file.width !== undefined && file.height !== undefined
+    && file.width > 0 && file.height > 0 && file.width > file.height
+  )) {
+    throw Object.assign(new Error('[poster-landscape-only] 候选图片全部为横图，且未识别到明确封面，可使用 AI 生成封面。'), {
+      _tag: "RemoteMaterialValidationError",
+      material: "poster",
+    });
+  }
+  if (!selected.length) throw new Error('[poster-candidates-ambiguous] 候选图片已下载，但缺少足够证据确定封面。'
+    + '未命名图片的横竖尺寸不足以区分人物图和海报。请将真正封面文件名标注“封面”或“海报”（横版也支持），或放入独立的“封面”目录。候选：'
     + candidates.map(file => `${file.name}(${file.width}×${file.height})`).join('、'));
   return selected;
 }
@@ -807,12 +839,13 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
         const rotated = [5, 6, 7, 8].includes(metadata.orientation ?? 1);
         posters.push({ name: expected.name, file, size: info.size,
           width: rotated ? metadata.height : metadata.width, height: rotated ? metadata.width : metadata.height });
+        if (expected.path) await writeAiImageSource(file, { name: expected.name, netdiskPath: expected.path, originalFile: file });
         signatures.push(`${file}:${info.size}:${info.mtimeMs}`);
       } catch { detail = `封面图片不完整或已损坏：${expected.name}`; }
     }
     const signature = signatures.join("|");
     const candidatesReady = !download.selection || posters.length === download.files.length;
-    const selected = download.selection && candidatesReady ? requireUniqueRootPortrait(posters) : posters;
+    const selected = download.selection && candidatesReady ? await requireRecognizedPosters(posters, download.selection !== "image-content", [options.resourceName, ...(download.resourceNames ?? [])]) : posters;
     stable = candidatesReady && selected.length >= options.requiredPosterImages ? signature === previous ? stable + 1 : 1 : 0;
     previous = signature;
     if (stable >= options.stableCompletePolls) {
@@ -854,6 +887,7 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
 
 async function waitForCompleteLocalEpisodeVideos(options: {
   posterDownload?: BaiduNetdiskShareDownloadResult["posterDownload"];
+  remotePosterFiles?: Array<{ name: string; path: string }>;
   targetRoot: string;
   resourceName: string;
   episodeCount: number;
@@ -985,7 +1019,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
       options.resourceName,
     );
     let ownershipComplete = hasRequiredOwnershipMaterials(ownership, options.ownershipRequirements);
-    let posters = await listCurrentPosterImages(assetLocalPaths, options.targetRoot, options.resourceName, options.posterDownload);
+    let posters = await listCurrentPosterImages(assetLocalPaths, options.targetRoot, options.resourceName, options.posterDownload, options.remotePosterFiles);
     let postersComplete = posters.length >= options.requiredPosterImages;
     let aiProductionProofs = await listCurrentAiProductionProofFiles(
       assetLocalPaths,
@@ -1102,6 +1136,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
           options.targetRoot,
           options.resourceName,
           options.posterDownload,
+          options.remotePosterFiles,
         );
         postersComplete = posters.length >= options.requiredPosterImages;
         aiProductionProofs = await listCurrentAiProductionProofFiles(
@@ -1454,6 +1489,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
   try {
     completedPath = await waitForCompleteLocalEpisodeVideos({
       posterDownload: result.posterDownload,
+      remotePosterFiles: result.remotePosters?.files,
       targetRoot: options.localEpisodeVideoRoot,
       // The ownership directory is downloaded alongside the selected video directory;
       // scan the download root as well so both materials are standardized together.

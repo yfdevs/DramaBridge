@@ -31,11 +31,11 @@ function color(file: string, duration: number, value = "red", size = "160x240", 
 }
 const episode = (directory: string, index = 1) => path.join(directory, `第${index}集.mp4`);
 
-test("segment plans preserve short tails, cover every second and reject invalid settings", () => {
-  assert.deepEqual(segmentPlan(95, 45), [{ start: 0, duration: 45 }, { start: 45, duration: 45 }, { start: 90, duration: 5 }]);
+test("segment plans merge short tails into the previous episode, cover every second and reject invalid settings", () => {
+  assert.deepEqual(segmentPlan(95, 45), [{ start: 0, duration: 45 }, { start: 45, duration: 50 }]);
   assert.deepEqual(segmentPlan(90, 45), [{ start: 0, duration: 45 }, { start: 45, duration: 45 }]);
   assert.equal(segmentPlan(0.04, 45)[0].duration, 0.04);
-  assert.equal(segmentPlan(45.04, 45)[1].duration.toFixed(2), "0.04");
+  assert.equal(segmentPlan(45.04, 45)[0].duration.toFixed(2), "45.04");
   assert.equal(segmentPlan(3.003, 1, 30000 / 1001).length, 3);
   for (const value of [NaN, 0, -1, 0.5, 3601]) assert.throws(() => segmentPlan(5, value));
 });
@@ -51,8 +51,13 @@ test("single-frame, static and short tail outputs all meet 4 Mbps without extend
   const tailSource = path.join(path.dirname(source), "短尾段");
   await mkdir(tailSource); color(episode(tailSource), 2.2);
   const split = await separateVideos(tailSource, 1, quiet, quiet);
-  assert.equal(split.count, 3);
-  await verifyVideo(episode(split.output, 3), 0.2, quiet, { minimumBitrate: 4_000_000 });
+  assert.equal(split.count, 2);
+  await verifyVideo(episode(split.output, 2), 1.2, quiet, { minimumBitrate: 4_000_000 });
+  // Simulate an old run that left a standalone short tail.
+  await copyFile(episode(split.output), episode(split.output, 3));
+  await separateVideos(tailSource, 1, quiet, quiet);
+  await assert.rejects(access(episode(split.output, 3)));
+
 });
 
 test("short/missing audio preserves all video, fills silence and keeps the correct content on both sides of the join", async t => {

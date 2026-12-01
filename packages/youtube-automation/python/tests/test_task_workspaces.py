@@ -250,6 +250,42 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(queue.get(task['id'])['remote_id'], 'new-download')
         self.assert_protected()
 
+    def test_completed_remote_result_missing_locally_automatically_submits_fresh_download(self):
+        import web_service
+        queue = web_service.Store(self.root / 'data')
+        task = queue.create({'resourceName': 'cleaned-material', 'shareText': 'https://pan.baidu.com/s/test', 'noUpload': True})
+        queue.update(task['id'], remote_id='stale-completed')
+        task = queue.get(task['id'])
+        requests = []
+        source = self.source
+        missing = self.root / 'removed-material'
+
+        class Client:
+            def call(self, route, payload=None):
+                requests.append((route, payload))
+                if route.endswith('/stale-completed'):
+                    return {'taskId': 'stale-completed', 'status': 'completed', 'result': {'localPath': str(missing)}}
+                return {'taskId': 'fresh-download', 'status': 'completed', 'result': {'localPath': str(source)}}
+
+        worker = web_service.Worker(queue, client_factory=lambda base: Client())
+        self.assertEqual(worker.download(task), source)
+        self.assertEqual(requests[0][0], '/baidu-netdisk/downloads/stale-completed')
+        self.assertEqual(requests[1][0], '/baidu-netdisk/downloads')
+        self.assertTrue(requests[1][1]['requestId'].startswith(task['id'] + ':'))
+        self.assertEqual(queue.get(task['id'])['remote_id'], 'fresh-download')
+
+    def test_local_source_validation_rejects_empty_partial_and_zero_byte_material(self):
+        import web_service
+        source = self.root / 'incomplete-source'
+        source.mkdir()
+        self.assertFalse(web_service.local_download_available(source, 2))
+        (source / '1.mp4').write_bytes(b'')
+        self.assertFalse(web_service.local_download_available(source, 1))
+        (source / '1.mp4').write_bytes(b'video')
+        self.assertFalse(web_service.local_download_available(source, 2))
+        (source / '2.mp4').write_bytes(b'video')
+        self.assertTrue(web_service.local_download_available(source, 2))
+
     def test_delete_removes_task_workspace_and_exclusive_source(self):
         import web_service
         queue = web_service.Store(self.root / 'data')

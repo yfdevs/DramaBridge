@@ -118,6 +118,30 @@ body:has(.cet-titlebar) [data-slot="sheet-content"][data-side="top"] {
   top: var(--app-titlebar-height);
 }
 
+/* Drawer portals also live outside .cet-container. Reserve native window
+   chrome for every drawer, rather than allowing its heading underneath it. */
+body:has(.cet-titlebar) [data-slot="drawer-overlay"],
+body:has(.cet-titlebar) [data-slot="drawer-viewport"] {
+  top: var(--app-titlebar-height);
+  min-height: 0;
+}
+
+body:has(.cet-titlebar) [data-slot="drawer-popup"][data-swipe-axis="x"] {
+  top: var(--app-titlebar-height);
+  bottom: 0;
+  height: calc(100dvh - var(--app-titlebar-height));
+  max-height: calc(100dvh - var(--app-titlebar-height));
+}
+
+body:has(.cet-titlebar) [data-slot="drawer-popup"][data-swipe-direction="up"] {
+  top: var(--app-titlebar-height);
+}
+
+body:has(.cet-titlebar) [data-slot="drawer-popup"][data-swipe-axis="y"][data-snap-points] {
+  --drawer-content-height: calc(100dvh - var(--app-titlebar-height));
+  max-height: calc(100dvh - var(--app-titlebar-height));
+}
+
 .cet-titlebar .cet-control-icon {
   display: flex !important;
   align-items: center;

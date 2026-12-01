@@ -144,7 +144,8 @@ export async function transcribeVideo(options: {
   const auth = await runTranscriptionHost(runtime, ["auth", "status"], signal, 30_000);
   let authBody: Record<string, unknown>;
   try { authBody = record(JSON.parse(auth.stdout)); } catch { throw new Error("无法读取剪映登录状态，请更新剪映后重试。"); }
-  if (auth.exitCode !== 0 || authBody.err_code !== 0 || record(authBody.result).authenticated !== true) throw transcriptionError(authBody.err_code, authBody.err_msg || "login required");
+  if (record(authBody.result).authenticated !== true) throw transcriptionError(authBody.err_code, "login required");
+  if (auth.exitCode !== 0 || authBody.err_code !== 0) throw transcriptionError(authBody.err_code, authBody.err_msg);
   signal?.throwIfAborted();
   const output = path.join(outputRoot, randomUUID());
   await mkdir(output, { recursive: true });

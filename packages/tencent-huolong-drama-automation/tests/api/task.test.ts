@@ -7,8 +7,20 @@ import {
   claimNextTencentHuolongDramaTaskApi,
   reportTencentHuolongDramaTaskErrorApi,
   reportTencentHuolongDramaTaskSuccessApi,
+  normalizeClaimedTencentHuolongDramaTask,
 } from "../../src/api/task.js";
 import { createTencentHuolongTaskFixture } from "../fixtures/task-fixture.js";
+
+test("preserves explicit backend period and normalizes costume boolean", () => {
+  const fixture = createTencentHuolongTaskFixture();
+  const task = normalizeClaimedTencentHuolongDramaTask({ claimed: {
+    accountTaskId: fixture.accountTaskId,
+    originalTitle: fixture.originalTitle,
+    payloadJson: { tencentHuolongPlaylet: { ...fixture.playlet, era: "古代", isCostume: true } },
+  } });
+  assert.equal(task.playlet.era, "古代");
+  assert.equal(task.playlet.isCostume, "是");
+});
 
 test("lists and claims a Tencent Huolong task through the real API contract", async () => {
   const fixture = createTencentHuolongTaskFixture();

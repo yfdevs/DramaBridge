@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
 import { createHash } from "node:crypto"
@@ -279,6 +280,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
   ): Promise<void> {
     const logger = this.logger(task)
     const startedAt = new Date().toISOString()
+    let localMaterial: unknown
     try {
       const settings = this.options.getSettings()
       this.repository.update(task.id, {
@@ -312,6 +314,10 @@ export class WechatMiniProgramDirectUploadCoordinator {
         requiredPosterImages: 0,
         requiredAiProductionProofFiles: 0,
         signal,
+      }).then(resource => {
+        localMaterial = resource
+        if (signal.aborted) releaseLocalMaterial(resource)
+        return resource
       }), signal)
       signal.throwIfAborted()
       const episodeCount = Number(download.episodeCount)
@@ -460,6 +466,8 @@ export class WechatMiniProgramDirectUploadCoordinator {
         }
       }
       if (interrupted || loginRequired) this.queueRunning = false
+    } finally {
+      releaseLocalMaterial(localMaterial)
     }
   }
 

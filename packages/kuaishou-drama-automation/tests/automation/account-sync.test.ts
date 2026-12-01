@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
 import { accountSyncUrl, parseSyncAccounts, parseSyncAccountTag, resolveSyncAccountTargets, syncHistoryLabels, syncKuaishouAccounts } from "../../src/automation/account-sync.js";
 
 test("account sync preserves query filters and accepts delimited UID targets", () => {
@@ -24,6 +23,7 @@ test("history names resolve full-width punctuation, hidden accounts and repeated
 
 test("iframe sync selects exact title, retains monetization, waits ten seconds and captures transient errors", async () => {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= fileURLToPath(new URL("../../../../.cache/playwright-browsers", import.meta.url));
+  const { chromium } = await import("playwright");
   const browser = await chromium.launch({ headless: true, channel: "chromium" });
   try {
     await Promise.all(["accepted", "already", "error", "warning", "hidden"].map(async notice => {

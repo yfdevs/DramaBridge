@@ -70,7 +70,7 @@ export type FeishuTaskTransfer = (input: {
   shareText: string;
   episodeCount: number;
   onProgress: (progress: { stage: string; completed: number; total?: number }) => void;
-}) => Promise<{ path: string; shareUrl: string }>;
+}) => Promise<{ path: string; shareUrl: string; versionCovers?: Array<{ name: string; coverUrl: string }> }>;
 
 export class FeishuTaskRunner {
   private state: FeishuRunnerState = {

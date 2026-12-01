@@ -6,6 +6,7 @@ import { WorkspaceToolbarProvider } from "@/components/workspace-toolbar";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { AppRuntimeProvider } from "@/platforms/app-runtime/context";
 import { AppTitlebarMemory } from "@/components/app-titlebar-memory";
+import { FolioLauncher } from "@/components/folio-launcher";
 import { Toaster as BaseToaster } from "@/components/ui/notifications";
 import { useAppTheme } from "@/platforms/app-config/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -60,6 +61,7 @@ function AppContent() {
             </div>
           </WorkspaceToolbarProvider>
           <Toaster position="bottom-right" />
+          <FolioLauncher />
         </SidebarProvider>
       </AppRuntimeProvider>
     </TooltipProvider>

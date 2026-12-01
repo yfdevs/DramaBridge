@@ -16,7 +16,8 @@ import {
   TableRow,
   TableCell,
 } from "@/components/ui/table";
-import { PauseIcon, PlayIcon, RefreshIcon as RefreshCwIcon } from "@/components/ui/solar-icons";
+import { PauseCircleLinearIcon as PauseIcon, PlayIcon, RefreshIcon as RefreshCwIcon, InfoIcon, TrashIcon, StopCircleIcon } from "@/components/ui/solar-icons";
+import {Tooltip,TooltipTrigger,TooltipContent} from "@/components/ui/tooltip";
 import { youtubeService, isYoutubeWeb, type YoutubeTask } from "@/platforms/youtube-drama/service";
 import { useYoutubeRuntime, type YoutubeModel } from "./use-youtube-runtime";
 import {
@@ -58,32 +59,35 @@ function TaskActions({
   run: YoutubeModel["run"];
   showDetails?: boolean;
 }) {
+  const [pending,setPending]=useState<TaskAction|null>(null);
   return (
-    <div className="flex flex-wrap items-center justify-start gap-1">
+    <div className="flex flex-nowrap items-center justify-start gap-1 whitespace-nowrap [&>button]:shrink-0">
       {showDetails && (
-        <Button size="sm" variant="ghost" onClick={onDetails}>
-          详情
-        </Button>
+        <Tooltip><TooltipTrigger render={<Button size="icon-sm" variant="ghost" aria-label="任务详情" onClick={onDetails} />}><InfoIcon className="size-4" aria-hidden="true" /></TooltipTrigger><TooltipContent>任务详情</TooltipContent></Tooltip>
       )}
-      {taskActions(task).map((action) => (
-        <Button
-          key={action}
-          size="sm"
+      {taskActions(task).map((action) => {
+        const label={resume:"继续",retry:"重试",pause:"暂停",cancel:"取消"}[action];
+        const Icon={resume:PlayIcon,retry:RefreshCwIcon,pause:PauseIcon,cancel:StopCircleIcon}[action];
+        return <Tooltip key={action}><TooltipTrigger render={<Button
+          size="icon-sm"
           variant="ghost"
-          disabled={disabled}
-          onClick={() =>
-            void run(() =>
-              youtubeService.request(`/api/tasks/${encodeURIComponent(task.id)}/${action}`, {}),
-            )
-          }
-        >
-          {{ resume: "继续", retry: "重试", pause: "暂停", cancel: "取消" }[action]}
-        </Button>
-      ))}
+          aria-label={`${label}任务`}
+          disabled={disabled||pending!==null}
+          aria-busy={pending===action}
+          onClick={() => {
+            if(pending)return;setPending(action);
+            void run(async()=>{
+              const result=await youtubeService.request<YoutubeTask>(`/api/tasks/${encodeURIComponent(task.id)}/${action}`, {});
+              if(action==="pause"&&result.status!=="paused")throw new Error(`暂停未生效，任务当前状态：${result.status}。请重试暂停。`);
+            }).finally(()=>setPending(null));
+          }}
+        />}>{pending===action?<RefreshCwIcon className="size-4 motion-safe:animate-spin" aria-hidden="true" />:<Icon className="size-4" aria-hidden="true" />}</TooltipTrigger>
+          <TooltipContent>{pending===action?`正在${label}…`:action==="pause"?"暂停此任务，保留已完成的文件":`${label}任务`}</TooltipContent></Tooltip>;
+      })}
       <AlertDialog>
-        <AlertDialogTrigger render={<Button size="sm" variant="ghost" className="text-destructive" disabled={disabled} />}>
-          删除
-        </AlertDialogTrigger>
+        <Tooltip><TooltipTrigger render={<AlertDialogTrigger render={<Button size="icon-sm" variant="ghost" aria-label="删除任务" className="text-destructive hover:text-destructive" disabled={disabled} />} />}>
+          <TrashIcon className="size-4" aria-hidden="true" />
+        </TooltipTrigger><TooltipContent>删除任务</TooltipContent></Tooltip>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除任务？</AlertDialogTitle>
@@ -177,6 +181,7 @@ export function YoutubeWorkspacePage() {
         {!isYoutubeWeb && <YoutubeAddTaskButton />}
       </YoutubeServiceActions>
       <YoutubePageContent>
+        {!status.running&&!loading&&tasks.length>0&&<p role="status" className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">服务未启动，任务未执行。进度为上次记录，{isYoutubeWeb?"请在桌面端启动服务。":"请点击右上角“启动服务”继续。"}</p>}
         <YoutubeEnvironmentWarning model={model} />
         {paused && status.running && (
           <p
@@ -321,9 +326,9 @@ export function YoutubeWorkspacePage() {
                       />
                     </div>
                     <div className="flex min-w-0 items-start gap-3">
-                      <YoutubeTaskStatus status={task.status} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
+                      <YoutubeTaskStatus status={task.status} running={status.running} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
                       <div className="min-w-0 flex-1">
-                        <YoutubeWebTaskProgress task={task} />
+                        <YoutubeWebTaskProgress task={task} running={status.running} />
                       </div>
                     </div>
                     <YoutubeWebTaskFailure task={task} />
@@ -338,21 +343,21 @@ export function YoutubeWorkspacePage() {
             containerClassName={isYoutubeWeb ? "hidden lg:block" : undefined}
             className={
               isYoutubeWeb
-                ? "min-w-[1024px] table-fixed"
-                : "min-w-[620px] table-fixed xl:min-w-[760px]"
+                ? "min-w-[1120px] table-fixed"
+                : "min-w-[840px] table-fixed xl:min-w-[980px]"
             }
             aria-busy={loading}
           >
             <TableHeader>
               <TableRow>
-                <TableHead className="pl-3">剧名</TableHead>
+                <TableHead className="w-40 pl-3">剧名</TableHead>
                 <TableHead className={`${accountColumn} w-32`}>上传账号</TableHead>
                 <TableHead className="w-18">状态</TableHead>
                 {isYoutubeWeb && <TableHead className="w-28">处理方式</TableHead>}
-                <TableHead className={isYoutubeWeb ? "w-56" : "w-48"}>进度</TableHead>
+                <TableHead className="min-w-64">进度</TableHead>
                 {isYoutubeWeb && <TableHead className="w-28">创建时间</TableHead>}
                 <TableHead className="w-18">耗时</TableHead>
-                <TableHead className={`${isYoutubeWeb ? "w-36" : "w-40"} pr-3 text-left`}>操作</TableHead>
+                <TableHead className={`${isYoutubeWeb ? "w-24" : "w-32"} pr-3 text-left`}>操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody data-skeleton-transition>
@@ -364,14 +369,14 @@ export function YoutubeWorkspacePage() {
                     rowClassName="h-9"
                   />
                 : list.items.map((task) => {
-                    const elapsed = youtubeTaskElapsed(task);
+                    const elapsed = status.running?youtubeTaskElapsed(task):task.progress?.elapsedSeconds;
                     return (
                       <Fragment key={task.id}>
                       <TableRow data-state={isYoutubeWeb && task.id === selectedId ? "selected" : undefined}>
                         <TableCell className="max-w-0 pl-3">
                           <OverflowText as="button"
-                            className={`${isYoutubeWeb ? "w-full" : ""} block max-w-full truncate text-left text-xs font-medium underline-offset-4 hover:underline focus-visible:underline`}
-                            title={[task.payload.resourceName, task.payload.title, task.id]
+                            className="block w-full max-w-full truncate text-left text-xs font-medium underline-offset-4 hover:underline focus-visible:underline"
+                            title={[task.payload.resourceName, task.payload.title&&task.payload.title!==task.payload.resourceName?task.payload.title:undefined]
                               .filter(Boolean)
                               .join("\n")}
                             onClick={() => setSelectedId(task.id)}
@@ -381,16 +386,15 @@ export function YoutubeWorkspacePage() {
                         </TableCell>
                         <TableCell
                           className={`${accountColumn} max-w-36 truncate`}
-                          title={accountNames.get(task.payload.accountId ?? "default")}
                         >
-                          {accountNames.get(task.payload.accountId ?? "default") ?? "未指定账号"}
+                          <OverflowText>{accountNames.get(task.payload.accountId ?? "default") ?? "未指定账号"}</OverflowText>
                         </TableCell>
                         <TableCell>
-                          <YoutubeTaskStatus status={task.status} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
+                          <YoutubeTaskStatus status={task.status} running={status.running} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
                         </TableCell>
                         {isYoutubeWeb && <TableCell className="text-muted-foreground">{modes[task.payload.mode ?? "merge"] ?? "—"}</TableCell>}
                         <TableCell className="min-w-0">
-                          {isYoutubeWeb ? <YoutubeWebTaskProgress task={task} /> : <TaskProgress task={task} compact open={() => setSelectedId(task.id)} />}
+                          {isYoutubeWeb ? <YoutubeWebTaskProgress task={task} running={status.running} /> : <TaskProgress task={task} running={status.running} compact open={() => setSelectedId(task.id)} />}
                         </TableCell>
                         {isYoutubeWeb && <TableCell className="tabular-nums text-muted-foreground"><time dateTime={task.created} title={new Date(task.created).toLocaleString("zh-CN", { hour12: false })}>{youtubeWebCreatedTime(task.created)}</time></TableCell>}
                         <TableCell className="tabular-nums text-muted-foreground">

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { readFileSync } from "node:fs";
 
 import electron from "vite-plugin-electron/simple";
 
@@ -10,8 +11,10 @@ export const electronRequireBanner = [
 ].join("\n");
 
 const electronMainExternalPatterns = [
+  /^@folio\/sdk(?:\/.*)?$/,
   // Electron provides this built-in; ASAR readers need its unpatched file I/O.
   /^original-fs$/,
+  /^@modelcontextprotocol\/server-filesystem(?:\/.*)?$/,
   /^better-sqlite3(?:\/.*)?$/,
   /^ffmpeg-static(?:\/.*)?$/,
   /^playwright(?:\/.*)?$/,
@@ -35,11 +38,33 @@ export const electronMainExternals = (id: string) =>
   electronMainExternalPatterns.some((pattern) => pattern.test(id)) ||
   /[\\/]node_modules[\\/](?:\.pnpm[\\/][^\\/]+[\\/]node_modules[\\/])?(?:ffmpeg-static|sharp|pdf-to-img|pdfjs-dist|tesseract\.js|tesseract\.js-core|@tesseract\.js-data[\\/]chi_sim|@napi-rs[\\/]canvas(?:-[^\\/]+)?|@img)(?:[\\/]|$)/.test(id);
 
-export function createElectronPlugin(rootDir: string) {
-  return electron({
+export function createElectronOptions(rootDir: string, development = false) {
+  const devDir = path.join(rootDir, "dist-electron-dev");
+  const startDevelopment = async ({ startup }: { startup: (argv?: string[]) => Promise<void> }) => {
+    await startup([devDir, "--no-sandbox"]);
+  };
+  const devBootstrap = {
+    name: "dramabridge-electron-development-entry",
+    generateBundle(this: { emitFile: (asset: { type: "asset"; fileName: string; source: string }) => unknown }) {
+      const { name, version } = JSON.parse(readFileSync(path.join(rootDir, "package.json"), "utf8"));
+      this.emitFile({
+        type: "asset",
+        fileName: "package.json",
+        source: JSON.stringify({ name, version, type: "module", main: "dev-entry.mjs" }),
+      });
+      this.emitFile({
+        type: "asset",
+        fileName: "dev-entry.mjs",
+        source: `import { app } from 'electron';\napp.setAppPath(${JSON.stringify(rootDir)});\nawait import('./main.js');\n`,
+      });
+    },
+  };
+  return {
     main: {
-      entry: "electron/main.ts",
+      entry: { main: "electron/bootstrap.ts" },
+      ...(development ? { onstart: startDevelopment } : {}),
       vite: {
+        plugins: development ? [devBootstrap] : [],
         server: {
           watch: {
             ignored: [...developmentWatchIgnored],
@@ -47,6 +72,8 @@ export function createElectronPlugin(rootDir: string) {
         },
         resolve: {
           alias: [
+            { find: /^@dramabridge\/folio$/, replacement: path.join(rootDir, "packages/folio/src/index.ts") },
+            { find: /^@dramabridge\/drama-script-ai$/, replacement: path.join(rootDir, "packages/drama-script-ai/src/index.ts") },
             { find: /^@dramabridge\/feishu$/, replacement: path.join(rootDir, "packages/feishu/src/index.ts") },
             {
               find: /^@dramabridge\/browser-window$/,
@@ -152,6 +179,8 @@ export function createElectronPlugin(rootDir: string) {
           ],
         },
         build: {
+          // Production cleanup must never remove chunks loaded by the dev app.
+          ...(development ? { outDir: devDir } : {}),
           rollupOptions: {
             external: electronMainExternals,
             output: {
@@ -163,6 +192,12 @@ export function createElectronPlugin(rootDir: string) {
     },
     preload: {
       input: path.join(rootDir, "electron/preload.ts"),
+      ...(development ? {
+        onstart: async (args: Parameters<typeof startDevelopment>[0] & { reload: () => void }) => {
+          if ("electronApp" in process && process.electronApp) args.reload();
+          else await startDevelopment(args);
+        },
+      } : {}),
       vite: {
         server: {
           watch: {
@@ -170,6 +205,7 @@ export function createElectronPlugin(rootDir: string) {
           },
         },
         build: {
+          ...(development ? { outDir: devDir } : {}),
           rollupOptions: {
             output: {
               banner: electronRequireBanner,
@@ -179,5 +215,9 @@ export function createElectronPlugin(rootDir: string) {
       },
     },
     renderer: process.env.NODE_ENV === "test" ? undefined : {},
-  });
+  };
+}
+
+export function createElectronPlugin(rootDir: string, development = false) {
+  return electron(createElectronOptions(rootDir, development));
 }

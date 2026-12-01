@@ -59,6 +59,12 @@ const appBuildInputs = [
 
 export const runConfig = {
   tasks: {
+    "pkg:folio:build": {
+      command: "vp pack",
+      cwd: "packages/folio",
+      input: [...packageBuildInputs("folio"), "vendor/folio-sdk-*.tgz"],
+      output: ["packages/folio/dist/**"],
+    },
     "pkg:youtube:build": {
       command: "vp pack",
       cwd: "packages/youtube-automation",
@@ -95,6 +101,12 @@ export const runConfig = {
       cwd: "packages/ai",
       input: packageBuildInputs("ai"),
       output: ["packages/ai/dist/**"],
+    },
+    "pkg:drama-script-ai:build": {
+      command: "vp pack",
+      cwd: "packages/drama-script-ai",
+      input: packageBuildInputs("drama-script-ai"),
+      output: ["packages/drama-script-ai/dist/**"],
     },
     "pkg:wechat:build": {
       command: "vp pack",
@@ -169,7 +181,7 @@ export const runConfig = {
     "pkg:pinduoduo:build": {
       command: "vp pack",
       cwd: "packages/pinduoduo-drama-automation",
-      dependsOn: ["pkg:browser-window:build", "pkg:axios:build", "pkg:logging:build"],
+      dependsOn: ["pkg:browser-window:build", "pkg:axios:build", "pkg:logging:build", "pkg:drama-script-ai:build"],
       input: packageBuildInputs("pinduoduo-drama-automation"),
       output: ["packages/pinduoduo-drama-automation/dist/**"],
     },
@@ -203,9 +215,11 @@ export const runConfig = {
     "packages:build": {
       command: "node -e \"console.log('workspace packages built')\"",
       dependsOn: [
+        "pkg:folio:build",
         "pkg:feishu:build",
         "pkg:youtube:build",
         "pkg:ai:build",
+        "pkg:drama-script-ai:build",
         "pkg:file-utils:build",
         "pkg:logging:build",
         "pkg:wechat:build",

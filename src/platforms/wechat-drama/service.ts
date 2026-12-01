@@ -22,7 +22,6 @@ export type WechatVideoServiceStatus = {
 }
 
 export type WechatVideoConfig = {
-  recreationSheetName: string;
   recreationPollSeconds: string;
   dataSyncDownloadDirectory: string;
   dataSyncDryRun: string;

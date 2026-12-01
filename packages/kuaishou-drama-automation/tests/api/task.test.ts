@@ -92,6 +92,9 @@ test("keeps exact dynamic ad-version titles when claiming a backend task", async
   const client: KuaishouDramaHttpClient = {
     async get(path) {
       getCalls.push(path);
+      if (path.includes("/images/detailByDramaId")) {
+        return { code: 0, data: { imagesJson: [{ version: 2, kind: "drama", url: "https://example.com/user-cover.jpg" }] } } as never;
+      }
       return {
         code: 0,
         msg: "操作成功",
@@ -177,6 +180,7 @@ test("keeps exact dynamic ad-version titles when claiming a backend task", async
   assert.ok(claimed);
   assert.equal(claimed.task.publishType, "全部");
   assert.equal(claimed.task.adVersionCount, 6);
+  assert.deepEqual(claimed.task.uploadedCovers, [{ version: 2, kind: "drama", url: "https://example.com/user-cover.jpg" }]);
   assert.deepEqual(claimed.task.adVersionTitles, [
     "雨夜归人",
     "旧城来信",

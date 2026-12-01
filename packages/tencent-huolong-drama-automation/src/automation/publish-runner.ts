@@ -12,6 +12,7 @@ import {
   validateEpisodeVideos,
 } from "../shared/local-materials.js";
 import { log } from "../shared/logger.js";
+import { prepareTencentHuolongEpisodeVideos } from "../shared/video-materials.js";
 import { resolveTencentHuolongCreativeMetadata } from "../shared/subtitle.js";
 import type { ClaimedTencentHuolongDramaTask, TencentHuolongRuntimeOptions } from "../shared/types.js";
 import { saveCredentialState, waitForLoginIfNeeded } from "./browser-session.js";
@@ -193,6 +194,7 @@ async function uploadEpisodeVideos(
   page: Page,
   task: ClaimedTencentHuolongDramaTask,
   options: TencentHuolongRuntimeOptions,
+  episodes: Awaited<ReturnType<typeof prepareTencentHuolongEpisodeVideos>>,
 ) {
   if (!options.assetDownloadDir) throw new Error("TENCENT_HUOLONG_DRAMA_ASSET_DIR_REQUIRED");
   await validateEpisodeVideos(task, options);
@@ -201,6 +203,7 @@ async function uploadEpisodeVideos(
     resourceName: task.originalTitle,
     uploadRootDir: options.assetDownloadDir,
     uploadBaseName: task.playlet.title,
+    episodes,
   });
   try {
     if (prepared.files.length !== task.playlet.episodeCount) {
@@ -243,13 +246,14 @@ export async function runTencentHuolongPublishTask(
 ) {
   await openTencentHuolongAddPage(page, context, options);
   await prepareTencentHuolongRequiredMaterials(task, options);
+  const episodes = await prepareTencentHuolongEpisodeVideos(task, options);
   const poster = await sourcePoster(task, options);
   const metadata = await resolveTencentHuolongCreativeMetadata(task.playlet, options);
   const covers = await prepareTencentHuolongCovers(poster, task, options);
-  await fillTencentHuolongFirstPage(page, task, metadata.subtitle, metadata.keywords, covers, options);
+  await fillTencentHuolongFirstPage(page, task, metadata.subtitle, metadata.keywords, covers, options, metadata);
   await submitAndOpenVideoStep(page, options);
-  await uploadEpisodeVideos(page, task, options);
-  await submitTencentHuolongVideos(page, options);
+  await uploadEpisodeVideos(page, task, options, episodes);
+  await submitTencentHuolongVideos(page, options, 60_000, task.playlet.episodeCount);
   await saveCredentialState(context, options).catch(() => undefined);
   log(options, `[tencent-huolong-drama] 视频已添加并提交：${task.playlet.episodeCount} 集`);
 }

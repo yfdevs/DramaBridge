@@ -145,32 +145,63 @@ export function selectBaiduPosterCandidates(options: {
   relativeDirectoryPath?: string;
   isResourceRoot: boolean;
   excludedScope: boolean;
+  resourceNames?: string[];
+  allowNamedInExcludedScope?: boolean;
   allowGeneratedInExcludedScope?: boolean;
 }) {
-  const pattern = /封面|海报|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i;
+  const pattern = /封面|海报|漫剧封(?:[-_\s（(]|$)|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i;
+  // A proof directory can contain finished posters. An explicit filename is
+  // stronger evidence than its parent, but a screenshot of a poster is not one.
+  const proofPattern = /截图|截屏|证明|制作记录|生成记录|创作记录|制作过程|生成过程|创作过程|screenshot|screen[ _-]?shot|proof/iu;
+  const imageNames = options.imageNames.filter(name => !proofPattern.test(name));
+  const ratioName = /^(?:(?:横[版板]|竖[版板])?(?:封面|海报)?[-_\s]*)?(?:3\s*[:：x×比]\s*4|4\s*[:：x×比]\s*3|9\s*[:：x×比]\s*16|16\s*[:：x×比]\s*9|2\s*[:：x×比]\s*3|3\s*[:：x×比]\s*2|7\s*[:：x×比]\s*10|10\s*[:：x×比]\s*7)\s*\.[^.]+$/iu;
+  const titledRatio = /(?:^|[^\d])(?:3\s*[:：x×比]\s*4|4\s*[:：x×比]\s*3|9\s*[:：x×比]\s*16|16\s*[:：x×比]\s*9|2\s*[:：x×比]\s*3|3\s*[:：x×比]\s*2|7\s*[:：x×比]\s*10|10\s*[:：x×比]\s*7)\s*\.[^.]+$/iu;
+  const named = imageNames.filter(name => pattern.test(name) || ratioName.test(name)
+    || pattern.test(options.directoryName) && titledRatio.test(name));
+  if (named.length && (!options.excludedScope || options.allowNamedInExcludedScope))
+    return { kind: "named", names: named };
+  const titleParts = String(options.relativeDirectoryPath || options.directoryName).split(/[\\/]+/);
+  const roleScope = titleParts.some(part => /角色头像|人物图片|人物形象|主形象|演员头像|avatar|^(?:角色|人物|演员)(?:素材|设定|信息)?$/iu.test(part));
+  const proofOnlyScope = titleParts.some(part => proofPattern.test(part) && !pattern.test(part));
+  const titleAllowed = !roleScope && !proofOnlyScope && (!options.excludedScope || options.allowNamedInExcludedScope
+    && titleParts.some(part => /工程/iu.test(part) || pattern.test(part)));
+  if (titleAllowed && options.resourceNames?.length) {
+    const normalizedTitles = options.resourceNames.map(title => title.normalize("NFKC").replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase());
+    const titled = imageNames.filter(name => {
+      const stem = name.replace(/\.[^.]+$/, "");
+      const variant = stem.replace(/(?:[-_—–]|[（(])\s*\d{1,2}[）)]?\s*$/u, "");
+      const normalizedVariants = [stem, variant].map(value => value.normalize("NFKC").replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase());
+      return normalizedTitles.some(title => title.length >= 2 && normalizedVariants.includes(title));
+    });
+    if (titled.length) return { kind: "title", names: titled };
+  }
   if (options.excludedScope) {
+    if (options.allowNamedInExcludedScope && pattern.test(options.directoryName)) {
+      const mixedProofLabel = /工程|权属|资质|版权|截图|截屏|证明|制作记录|生成记录|创作记录|制作过程|生成过程|创作过程/iu.test(options.directoryName);
+      return mixedProofLabel
+        ? { kind: "content", names: imageNames }
+        : { kind: "directory", names: imageNames.slice(0, 1) };
+    }
     // Some shares mix a generated portrait cover with numbered ownership
     // screenshots. Only nominate a unique, explicitly generator-named image;
     // this is a filename candidate, not proof of the image's visual content.
     const generated = options.allowGeneratedInExcludedScope
-      ? options.imageNames.filter(name => /^(?:ChatGPT[ _]+Image[ _]+\d{4}|Gemini_Generated_Image_|DALL[·.]?E[ _-]+\d{4})/iu.test(name))
+      ? imageNames.filter(name => /^(?:ChatGPT[ _]+Image[ _]+\d{4}|Gemini_Generated_Image_|DALL[·.]?E[ _-]+\d{4})/iu.test(name))
       : [];
     return generated.length === 1
       ? { kind: "generated", names: generated }
       : { kind: "none", names: [] as string[] };
   }
-  const named = options.imageNames.filter(name => pattern.test(name));
-  if (named.length) return { kind: "named", names: named };
   const directoryParts = String(options.relativeDirectoryPath || options.directoryName).split(/[\\/]+/);
   // A cover folder may contain another level such as 海报/原始图片. Do not
   // extend this fallback to character portraits nested below the cover folder.
   const characterScope = directoryParts.some(part => /角色头像|人物形象|主形象|演员头像|avatar/iu.test(part));
   if (pattern.test(options.directoryName) || !characterScope && directoryParts.some(part => pattern.test(part)))
-    return { kind: "directory", names: options.imageNames.slice(0, 1) };
+    return { kind: "directory", names: imageNames.slice(0, 1) };
   // Root images may mix hash-named editor screenshots and a real cover. Keep
   // candidates for local dimension validation; never guess from a hash/name.
-  if (options.isResourceRoot && options.imageNames.length > 0)
-    return { kind: "root", names: options.imageNames.length === 1 && /角色|头像|avatar/iu.test(options.imageNames[0]) ? [] : options.imageNames };
+  if (options.isResourceRoot && imageNames.length > 0)
+    return { kind: "root", names: imageNames.length === 1 && /角色|头像|avatar/iu.test(imageNames[0]) ? [] : imageNames };
   return { kind: "none", names: [] as string[] };
 }
 
@@ -242,6 +273,15 @@ export function isBaiduAssetRootCovered(
 
 export function resolveBaiduAssetDownloadRoot(downloadDir: string, resourceRootName: string) {
   return (/^(?:[a-z]:[\\/]|\\\\)/i.test(downloadDir) ? path.win32 : path).join(downloadDir, resourceRootName);
+}
+
+export function resolveBaiduMetadataDownloadRoot(localRoot: string, remoteRoot: string, remoteFile: string) {
+  const relative = path.posix.relative(normalizeBaiduAssetPath(remoteRoot), path.posix.dirname(normalizeBaiduAssetPath(remoteFile)));
+  if (relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative)) {
+    throw new Error(`剧情资料不在剧目目录内：${remoteFile}`);
+  }
+  const flavor = /^(?:[a-z]:[\\/]|\\\\)/i.test(localRoot) ? path.win32 : path;
+  return flavor.join(localRoot, ...relative.split("/").filter(Boolean).map(segment => sanitizeBaiduPageFileName(segment)));
 }
 
 export function matchBaiduLeadingEpisodeIndex(fileName: string) {
@@ -384,6 +424,12 @@ export function isBaiduNetdiskOwnershipProofDirectoryName(name: string) {
   const compactName = String(name || "").replace(/\s+/g, "");
   return /工程|权属|资质|版权|剪映|剧创|即梦|jianying|capcut|jimeng|dreamina|AI生成记录|AI创作记录|AI生成过程|AI创作过程/iu
     .test(compactName);
+}
+
+/** Candidate only: consumers still verify screenshot content before use. */
+export function isBaiduNamedScreenshotCandidate(name: string) {
+  return /^(?:微信图片|截图|screenshot)/i.test(String(name).replace(/\s+/g, ""))
+    && /\.(?:png|jpe?g)$/i.test(name);
 }
 
 export function isBaiduNetdiskScreenshotCandidateDirectory(
@@ -1037,6 +1083,7 @@ type SavedShareResult = {
 };
 
 type SaveShareOptions = {
+  posterFilesOnly?: boolean;
   videoBundleMode?: boolean;
   videoBundleCovers?: { directory: string; files: { server_filename: string; path: string; size: number; md5?: string; fs_id?: string | number }[] };
   videoVersionTitle?: string;
@@ -1076,7 +1123,7 @@ export async function saveShareToOwnNetdisk(
 ) {
   return withPage(target, async (page) => {
     const temporaryTransferNotifications: Promise<void>[] = [];
-    log(options.isolatedRoot ? "保存分享目录到干净的网盘中转目录" : "保存分享目录到我的网盘");
+    log(options.posterFilesOnly ? "仅转存封面候选到临时目录，不转存视频或完整资源" : options.isolatedRoot ? "保存分享目录到干净的网盘中转目录" : "保存分享目录到我的网盘");
     const stopConsoleForwarding = page.onConsole((message) => {
       if (message.startsWith("[baidu-video-progress] ")) {
         try {
@@ -1133,8 +1180,8 @@ export async function saveShareToOwnNetdisk(
   const shareLink = ${JSON.stringify(share.link)};
   const pwd = ${JSON.stringify(share.pwd)};
   let expectedName = ${JSON.stringify(share.name)};
-  const isolateRoot = ${JSON.stringify(options.isolatedRoot ?? false)};
-  const isolateRootUnique = ${JSON.stringify(options.isolatedRootUnique ?? false)};
+  const isolateRoot = ${JSON.stringify(options.isolatedRoot ?? options.posterFilesOnly ?? false)};
+  const isolateRootUnique = ${JSON.stringify(options.isolatedRootUnique ?? options.posterFilesOnly ?? false)};
   const shouldUseSourceName = ${JSON.stringify(share.name === DEFAULT_BAIDU_NETDISK_SHARE_NAME)};
   const shareUrl = new URL(shareLink);
   const surl = shareUrl.pathname.split("/s/")[1]?.replace(/^1/, "") || "";
@@ -1439,6 +1486,40 @@ export async function saveShareToOwnNetdisk(
         : "分享根目录没有可转存素材",
     );
   }
+  // Inspect the share before any write. Cover-only jobs must never transfer a
+  // directory: it can contain every episode even when video downloads are off.
+  const posterTransferPlan = [];
+  if (${JSON.stringify(options.posterFilesOnly ?? false)}) {
+    const select = ${selectBaiduPosterCandidates.toString()};
+    const pending = [{ entries: desiredItems, relative: "", name: shareHasDramaWrapper ? wrapperName : safeExpectedName, depth: 0 }];
+    const visited = new Set();
+    while (pending.length) {
+      const current = pending.shift();
+      if (current.depth > 20 || visited.size > 2000) throw new Error("封面分享目录超出扫描安全上限");
+      const images = current.entries.filter(entry => !itemIsDir(entry) && /\\.(?:png|jpe?g|bmp|webp)$/i.test(fileNameOf(entry)));
+      const excluded = /权属|工程|制作证明|截图/i.test(current.relative);
+      const selected = select({ imageNames: images.map(fileNameOf), directoryName: current.name,
+        relativeDirectoryPath: current.relative, isResourceRoot: current.depth === 0,
+        excludedScope: excluded, allowNamedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
+        allowGeneratedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
+        resourceNames: [expectedName, sourceName, wrapperName].filter(Boolean) });
+      for (const image of images) if (selected.names.includes(fileNameOf(image)))
+        posterTransferPlan.push({ source: image, relative: current.relative, kind: selected.kind });
+      for (const entry of current.entries.filter(itemIsDir)) {
+        const entryPath = itemPath(entry);
+        if (visited.has(entryPath)) continue;
+        visited.add(entryPath);
+        pending.push({ entries: await fetchShareFileList(entryPath),
+          relative: [current.relative, fileNameOf(entry)].filter(Boolean).join("/"), name: fileNameOf(entry), depth: current.depth + 1 });
+      }
+    }
+    const ranks = { named: 0, directory: 1, title: 2, content: 3, root: 4, generated: 5 };
+    const bestRank = Math.min(...posterTransferPlan.map(item => ranks[item.kind] ?? 99));
+    for (let index = posterTransferPlan.length - 1; index >= 0; index--)
+      if ((ranks[posterTransferPlan[index].kind] ?? 99) !== bestRank) posterTransferPlan.splice(index, 1);
+    if (!posterTransferPlan.length) throw new Error("分享中未发现封面候选，未转存任何原始资源");
+    desiredItems = posterTransferPlan.filter(item => !item.relative).map(item => item.source);
+  }
 
   const sekey =
     localStorage.getItem(surl + "_bdclnd") ||
@@ -1636,7 +1717,8 @@ export async function saveShareToOwnNetdisk(
       path: normalizeDir(destinationDir),
     });
     const timeoutRequestIds = [];
-    for (let transferAttempt = 1; transferAttempt <= 5; transferAttempt += 1) {
+    const maxTransferAttempts = 6; // Initial request plus five automatic retries.
+    for (let transferAttempt = 1; transferAttempt <= maxTransferAttempts; transferAttempt += 1) {
       console.log(
         "[baidu-transfer] 提交网盘转存：" +
           name +
@@ -1663,7 +1745,7 @@ export async function saveShareToOwnNetdisk(
       if (transferred.errno === -6 || message.includes("账户已过期") || message.includes("重新登陆")) {
         throw new Error("百度网盘账号登录已过期，请在百度网盘客户端重新登录后再下载");
       }
-      if (transferred.errno === 4) {
+      if (transferred.errno === 4 || transferred.errno === 1504) {
         if (transferred.request_id) timeoutRequestIds.push(String(transferred.request_id));
         console.log(
           "[baidu-transfer] 百度转存请求异常或超时，正在回查后台结果：" +
@@ -1675,7 +1757,7 @@ export async function saveShareToOwnNetdisk(
           console.log("[baidu-transfer] 已确认后台转存完成：" + name);
           return { item: locatedAfterTimeout, transferred: true };
         }
-        if (transferAttempt < 5) {
+        if (transferAttempt < maxTransferAttempts) {
           console.log("[baidu-transfer] 后台暂未发现素材，准备安全重试：" + name);
           await sleep(5000);
           const locatedBeforeRetry = await findOwnItem(destinationDir, name, true);
@@ -1690,8 +1772,8 @@ export async function saveShareToOwnNetdisk(
           continue;
         }
         throw new Error(
-          "保存分享到网盘失败：已尝试5次，回查目标目录仍未发现素材" +
-            (transferred.requestFailure ? "；最后请求错误=" + transferred.requestFailure : "；errno=4") +
+          "保存分享到网盘失败：已自动重试5次，回查目标目录仍未发现素材" +
+            (transferred.requestFailure ? "；最后请求错误=" + transferred.requestFailure : "；errno=" + String(transferred.errno)) +
             (timeoutRequestIds.length > 0 ? "；request_id=" + timeoutRequestIds.join(",") : "") +
             "；目标=" +
             joinPath(destinationDir, name),
@@ -2009,7 +2091,22 @@ export async function saveShareToOwnNetdisk(
 
   let savedPath = normalizeDir(itemPath(ownRoot) || joinPath("/", finalFileName));
   finalFileName = itemName(ownRoot) || savedPath.split("/").filter(Boolean).pop() || finalFileName;
-  if (!directWrapperTransfer) {
+  if (${JSON.stringify(options.posterFilesOnly ?? false)}) {
+    const directories = new Map([["", savedPath]]);
+    for (const item of posterTransferPlan) {
+      let relative = "", destination = savedPath;
+      for (const part of item.relative.split("/").filter(Boolean)) {
+        relative = [relative, part].filter(Boolean).join("/");
+        if (!directories.has(relative)) {
+          const directory = await createOwnDirectory(destination, part);
+          directories.set(relative, itemPath(directory));
+        }
+        destination = directories.get(relative);
+      }
+      const result = await transferOne(item.source, destination, "cover");
+      if (result.transferred) transferredCount++;
+    }
+  } else if (!directWrapperTransfer) {
     transferredCount += await syncItems(desiredItems, savedPath);
   }
   const expectedTransferredNames = new Set(desiredItems.map(fileNameOf).filter(Boolean));
@@ -2033,6 +2130,7 @@ export async function saveShareToOwnNetdisk(
   const matchLeadingEpisodeIndex = ${matchBaiduLeadingEpisodeIndex.toString()};
   const classifyOwnershipProofName = ${classifyBaiduNetdiskOwnershipProofName.toString()};
   const isOwnershipProofDirectoryName = ${isBaiduNetdiskOwnershipProofDirectoryName.toString()};
+  const isNamedScreenshotCandidate = ${isBaiduNamedScreenshotCandidate.toString()};
   const isScreenshotCandidateDirectory = ${isBaiduNetdiskScreenshotCandidateDirectory.toString()};
   const selectPosterCandidates = ${selectBaiduPosterCandidates.toString()};
   const episodeBaseNames = [...new Set([expectedName, sourceName, ...sourceNames, finalFileName].filter(Boolean))];
@@ -2130,6 +2228,8 @@ export async function saveShareToOwnNetdisk(
   const directoryPosterFiles = new Map();
   const rootPosterFiles = new Map();
   const generatedPosterFiles = new Map();
+  const contentPosterFiles = new Map();
+  const titlePosterFiles = new Map();
   const aiProductionProofFiles = new Map();
   const aiProductionProofRoots = new Map();
   const metadataTextFiles = new Map();
@@ -2166,11 +2266,12 @@ export async function saveShareToOwnNetdisk(
     const posterCandidates = selectPosterCandidates({
       imageNames: directImages.map(itemName), directoryName: String(current.name || ""),
       relativeDirectoryPath: current.relativePath,
+      resourceNames: episodeBaseNames,
       isResourceRoot: current.depth === 0,
-      // The generic "two images, no video" heuristic is not proof that a named
-      // 海报/封面 file is an ownership screenshot. Keep explicit proof scopes
-      // excluded, but let explicit poster names override structural inference.
+      // Finished covers may be mixed into 工程/权属. Permit explicit filenames,
+      // while keeping generic proof images and AI production evidence excluded.
       excludedScope: current.ownershipScope || current.aiProductionProofScope,
+      allowNamedInExcludedScope: current.ownershipScope && !current.aiProductionProofScope,
       allowGeneratedInExcludedScope: current.ownershipScope && !current.aiProductionProofScope,
     });
     if (posterCandidates.kind === "generated") {
@@ -2227,7 +2328,8 @@ export async function saveShareToOwnNetdisk(
         continue;
       }
       const lowerName = name.toLowerCase();
-      if (currentOwnershipScope && /.(?:png|jpe?g|bmp|webp|pdf)$/i.test(lowerName)) {
+      const namedScreenshotCandidate = isNamedScreenshotCandidate(name);
+      if ((currentOwnershipScope || namedScreenshotCandidate) && /.(?:png|jpe?g|bmp|webp|pdf)$/i.test(lowerName)) {
         ownershipAllFiles.set(entryPath, {
           name,
           path: entryPath,
@@ -2260,11 +2362,11 @@ export async function saveShareToOwnNetdisk(
             size: Number(entry?.size) > 0 ? Number(entry.size) : undefined,
             rootPath: current.path,
             rootFsId: current.fsId,
-            posterFileOnly: posterCandidates.kind === "generated" || !/海报|封面|cover|poster/i.test(String(current.name || "")),
+            posterFileOnly: posterCandidates.kind === "title" || currentOwnershipScope || posterCandidates.kind === "content" || posterCandidates.kind === "generated" || !/海报|封面|cover|poster/i.test(String(current.name || "")),
           };
-          (posterCandidates.kind === "generated" ? generatedPosterFiles : namedPosterPaths.has(entryPath) ? namedPosterFiles : posterCandidates.kind === "root" ? rootPosterFiles : directoryPosterFiles).set(entryPath, posterFile);
+          (posterCandidates.kind === "title" ? titlePosterFiles : posterCandidates.kind === "content" ? contentPosterFiles : posterCandidates.kind === "generated" ? generatedPosterFiles : namedPosterPaths.has(entryPath) ? namedPosterFiles : posterCandidates.kind === "root" ? rootPosterFiles : directoryPosterFiles).set(entryPath, posterFile);
         }
-        if (currentOwnershipScope) {
+        if (currentOwnershipScope || namedScreenshotCandidate) {
           const stem = name.replace(/.[^.]+$/, "");
           const indexMatch = stem.match(/(d{1,4})s*$/);
           ownershipFiles.set(entryPath, {
@@ -2430,14 +2532,19 @@ export async function saveShareToOwnNetdisk(
         Number(!left.name.includes("海报")) - Number(!right.name.includes("海报"))
         || left.name.localeCompare(right.name, "zh-CN", { numeric: true })
         || left.path.localeCompare(right.path));
-      const selected = sortPosters([...namedPosterFiles.values()])[0]
-        || sortPosters([...directoryPosterFiles.values()])[0];
+      const named = sortPosters([...namedPosterFiles.values()]);
+      const selected = sortPosters([...directoryPosterFiles.values()])[0];
+      const titled = sortPosters([...titlePosterFiles.values()]);
       const rootCandidates = sortPosters([...rootPosterFiles.values()]);
-      const candidates = selected ? [selected] : rootCandidates.length ? rootCandidates
-        : generatedPosterFiles.size === 1 ? [...generatedPosterFiles.values()] : [];
+      const contentCandidates = sortPosters([...contentPosterFiles.values()]);
+      const candidates = named.length ? named : selected ? [selected] : titled.length ? titled : rootCandidates.length ? rootCandidates
+        : contentCandidates.length ? contentCandidates : generatedPosterFiles.size === 1 ? [...generatedPosterFiles.values()] : [];
+      const titleSelection = !named.length && !selected && titled.length > 0;
+      const contentSelection = titleSelection || !named.length && !selected && !rootCandidates.length && contentCandidates.length > 0;
+      const roots = [...new Map(candidates.map(file => [file.rootPath, { path: file.rootPath, fsId: file.rootFsId }])).values()];
       return candidates.length
-        ? { files: candidates, roots: [{ path: candidates[0].rootPath, fsId: candidates[0].rootFsId }],
-            selection: !selected && rootCandidates.length > 1 ? "unique-root-portrait" : undefined }
+        ? { files: candidates, roots, resourceNames: titleSelection ? episodeBaseNames : undefined,
+            selection: contentSelection ? "image-content" : !named.length && !selected && rootCandidates.length > 1 ? "unique-root-portrait" : undefined }
         : { files: [], roots: [] };
     })(),
     remoteAiProductionProofs: {
@@ -3230,25 +3337,6 @@ async function countLocalPosterImages(root: string) {
   return count;
 }
 
-async function countLocalMetadataFiles(root: string) {
-  let total = 0;
-  let text = 0;
-  const queue = [root];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current) continue;
-    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (entry.isDirectory()) queue.push(path.join(current, entry.name));
-      else if (entry.isFile() && /\.(?:txt|md|png|jpe?g|bmp|webp)$/i.test(entry.name)) {
-        total += 1;
-        if (/\.(?:txt|md)$/i.test(entry.name)) text += 1;
-      }
-    }
-  }
-  return { text, total };
-}
-
 export function inspectContiguousEpisodeIndexes(
   indexes: number[],
   duplicateIndexes: number[] = [],
@@ -3656,7 +3744,8 @@ async function submitSavedDownload(
   }
   const requiredPosterImages = Math.max(0, expectedPosterImages ?? 0);
   log(`网盘海报封面清单：图片=${remotePosters.files.length}/${requiredPosterImages}`);
-  if (remotePosters.selection) log(`根目录存在${remotePosters.files.length}张未命名封面候选，下载后校验全部图片并选择唯一竖版图片`);
+  for (const file of remotePosters.files) log(`封面${remotePosters.selection ? "待校验候选" : "来源"}：${file.path}`);
+  if (remotePosters.selection) log(`发现${remotePosters.files.length}张封面候选，下载后结合文件名、图片尺寸及生成元数据校验`);
   if (remotePosters.files.length < requiredPosterImages) {
     throw new RemoteMaterialValidationError({
       material: "poster",
@@ -3824,6 +3913,26 @@ async function submitSavedDownload(
     markAssetRootSubmitted(ownershipRoot.path);
   }
 
+  // Screenshots may sit at the playlet root beside videos and subdirectories.
+  // Download uncovered files individually, never the whole video root.
+  if (downloadOwnershipDirectories) {
+    const looseScreenshots = remoteOwnership.allFiles.filter(file =>
+      isBaiduNamedScreenshotCandidate(file.name) && !assetRootIsCovered(file.path));
+    if (looseScreenshots.length && !assetDownloadRoot) throw new Error("下载制作截图时缺少本地素材目录");
+    const screenshotRoot = assetDownloadRoot ? path.join(assetDownloadRoot, "工程截图候选") : "";
+    if (looseScreenshots.length) await mkdir(screenshotRoot, { recursive: true });
+    for (const file of looseScreenshots) {
+      if (!file.fsId) throw new Error(`制作截图缺少百度网盘文件 ID：${file.name}`);
+      const submission = await submitNativeDownloadTask(port, {
+        targetName: file.name, savedPath: file.path, fsId: file.fsId,
+        isDirectory: false, size: file.size, downloadRoot: screenshotRoot,
+      });
+      if (!submission.submitted) throw new Error(`百度网盘制作截图下载任务提交失败：${file.name}；原因=${submission.error || "unknown"}`);
+      markAssetRootSubmitted(file.path);
+    }
+    if (looseScreenshots.length) log(`已单独提交${looseScreenshots.length}张制作截图候选，等待内容识别`);
+  }
+
   for (const posterRoot of downloadAssetMaterials ? remotePosters.roots : []) {
     if (!posterRoot.path) continue;
     // Mixed proof folders and generic nested cover folders must not be
@@ -3845,7 +3954,7 @@ async function submitSavedDownload(
         log("本地已有海报封面素材，跳过封面的重复下载");
         continue;
       }
-      for (const posterFile of remotePosters.files) {
+      for (const posterFile of remotePosters.files.filter(file => (file.rootPath ?? path.posix.dirname(file.path)) === posterRoot.path)) {
         if (!posterFile.fsId) {
           throw new Error(`海报封面缺少百度网盘文件 ID，无法自动下载：${posterFile.name}`);
         }
@@ -3893,33 +4002,30 @@ async function submitSavedDownload(
   }
 
   if (downloadAssetMaterials && (requiredMetadataTextFiles > 0 || requireAllDiscoveredAssets)) {
-    for (const metadataRoot of remoteMetadata.roots) {
-      if (!metadataRoot.path || !metadataRoot.fsId || assetRootIsCovered(metadataRoot.path)) continue;
-      assertDedicatedAssetRoot(metadataRoot.path, "剧情资料");
-      const metadataTaskName = metadataRoot.path.split("/").filter(Boolean).pop() || "简介";
-      const localMetadataCandidates = downloadDir
-        ? [path.join(downloadDir, saved.resourceRootName, metadataTaskName), path.join(downloadDir, metadataTaskName)]
-        : [];
-      const localMetadataCounts = await Promise.all(
-        localMetadataCandidates.map(countLocalMetadataFiles),
-      );
-      if (Math.max(0, ...localMetadataCounts.map((count) => count.total)) >= remoteMetadata.files.length) {
-        log(`本地已有完整剧情资料目录，跳过重复下载：${metadataTaskName}`);
-        markAssetRootSubmitted(metadataRoot.path);
-        continue;
+    // A synopsis often sits at the playlet root, above the episode directory.
+    // Downloading its parent also downloads all nested videos. Submit only the
+    // discovered metadata files, just as we do for loose screenshots.
+    for (const metadataFile of remoteMetadata.files) {
+      if (assetRootIsCovered(metadataFile.path)) continue;
+      if (!assetDownloadRoot || !metadataFile.fsId) {
+        throw new Error(`剧情资料缺少下载目录或文件 ID：${metadataFile.name}`);
       }
+      const metadataDownloadRoot = resolveBaiduMetadataDownloadRoot(assetDownloadRoot, saved.resourceRootPath, metadataFile.path);
+      await mkdir(metadataDownloadRoot, { recursive: true });
       const metadataSubmission = await submitNativeDownloadTask(port, {
-        targetName: metadataTaskName,
-        savedPath: metadataRoot.path,
-        fsId: metadataRoot.fsId,
-        downloadRoot: assetDownloadRoot,
+        targetName: metadataFile.name,
+        savedPath: metadataFile.path,
+        fsId: metadataFile.fsId,
+        isDirectory: false,
+        size: metadataFile.size,
+        downloadRoot: metadataDownloadRoot,
       });
       if (!metadataSubmission.submitted) {
         throw new Error(
-          `百度网盘剧情资料目录下载任务提交失败：${metadataTaskName}；原因=${metadataSubmission.error || "unknown"}`,
+          `百度网盘剧情资料文件下载任务提交失败：${metadataFile.name}；原因=${metadataSubmission.error || "unknown"}`,
         );
       }
-      markAssetRootSubmitted(metadataRoot.path);
+      markAssetRootSubmitted(metadataFile.path);
     }
   }
 
@@ -3955,7 +4061,7 @@ async function submitSavedDownload(
     downloadRoot,
     targetName: downloadTargetName,
     posterDownload: ((!downloadEpisodeVideos && !requireAllDiscoveredAssets) || remotePosters.selection) && downloadAssetMaterials && remotePosters.files.length > 0 && assetDownloadRoot
-      ? { root: path.join(assetDownloadRoot, "海报封面"), files: remotePosters.files.map(file => ({ name: file.name, size: file.size })), selection: remotePosters.selection }
+      ? { root: path.join(assetDownloadRoot, "海报封面"), files: remotePosters.files.map(file => ({ name: file.name, size: file.size, path: file.path })), selection: remotePosters.selection, resourceNames: remotePosters.resourceNames }
       : undefined,
     remoteResourceRoot: {
       path: saved.resourceRootPath,
@@ -4044,7 +4150,11 @@ async function downloadBaiduNetdiskSharePromise(
     options.inferEpisodeCount === true,
     options.downloadAssetMaterials !== false,
     options.requireAllDiscoveredAssets === true,
-    {},
+    { posterFilesOnly: options.downloadEpisodeVideos === false && options.downloadAssetMaterials !== false
+      && options.requireAllDiscoveredAssets !== true && (options.expectedPosterImages ?? 0) > 0
+      && (options.expectedOwnershipFiles ?? 0) === 0 && (options.expectedOwnershipCounts?.minimumImages ?? 0) === 0
+      && (options.expectedOwnershipCounts?.minimumJianyingImages ?? 0) === 0
+      && (options.expectedAiProductionProofFiles ?? 0) === 0 && (options.expectedMetadataTextFiles ?? 0) === 0 },
     options.onTemporaryTransferCreated,
     options.selectEpisodeFiles,
     options.signal,

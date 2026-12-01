@@ -10,6 +10,8 @@ import { openAutomationDatabase } from "../../storage/database";
 import { KuaishouExecutionRepository } from "../../storage/kuaishou-drama/execution-repository";
 import { getKuaishouWorkerId } from "./worker-identity";
 import { selectKuaishouAccounts } from "./account-selection";
+import { withAuthenticatedKuaishouReads } from "./task-api-client";
+import { RpaBackend } from "../shared/rpa-backend";
 import { app } from "electron";
 import { registerKuaishouRecreationHandlers, stopKuaishouRecreation } from "./recreation";
 import { registerKuaishouAccountSyncHandlers, stopKuaishouAccountSync } from "./account-sync";
@@ -29,6 +31,7 @@ import {
   createConfiguredAiClient,
   getConfiguredAiCoverGenerationRetryAttempts,
   getConfiguredAiImageModel,
+  readGlobalAppConfig,
   resolveGlobalPlatformDirectories,
 } from "../../global-app-config";
 import {
@@ -90,7 +93,6 @@ type KuaishouDramaRuntime = {
 };
 
 export type KuaishouDramaConfig = {
-  recreationSheetName: string;
   recreationPollSeconds: string;
   accountProfileName: string;
   apiBaseUrl: string;
@@ -134,7 +136,6 @@ type KuaishouDramaStore = {
 };
 
 const defaultKuaishouDramaConfig: KuaishouDramaConfig = {
-  recreationSheetName: "快手二创",
   recreationPollSeconds: "30",
   accountProfileName: "default",
   apiBaseUrl: "http://180.184.76.232:19090",
@@ -224,7 +225,6 @@ function normalizeConfig(
   config: Partial<KuaishouDramaConfig> & Record<string, string | undefined>,
 ): KuaishouDramaConfig {
   return {
-    recreationSheetName: config.recreationSheetName?.trim() || defaultKuaishouDramaConfig.recreationSheetName,
     recreationPollSeconds: Number.isInteger(Number(config.recreationPollSeconds)) && Number(config.recreationPollSeconds) >= 10 && Number(config.recreationPollSeconds) <= 3600 ? String(Number(config.recreationPollSeconds)) : "30",
     accountProfileName:
       config.accountProfileName?.trim() || defaultKuaishouDramaConfig.accountProfileName,
@@ -571,8 +571,13 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
   );
   const taskPollIntervalMs =
     Math.max(1, Number.parseFloat(config.taskPollIntervalSeconds) || 10) * 1000;
-  const { fetchKuaishouDramaAccounts, claimNextKuaishouDramaTaskApi, startKuaishouDramaRuntime } =
+  const { fetchKuaishouDramaAccounts, claimNextKuaishouDramaTaskApi, startKuaishouDramaRuntime, createKuaishouDramaHttpClient } =
     await importKuaishouDramaRuntimePackage();
+  const backendConfig = readGlobalAppConfig();
+  const taskClient = withAuthenticatedKuaishouReads(
+    createKuaishouDramaHttpClient({ baseUrl: config.apiBaseUrl }),
+    new RpaBackend({ baseUrl: config.apiBaseUrl, username: backendConfig.backendUsername, password: backendConfig.backendPassword }),
+  );
   const enabledAccounts = await fetchKuaishouDramaAccounts(config.apiBaseUrl);
   if (!enabledAccounts.length) throw new Error("KUAISHOU_DRAMA_ENABLED_ACCOUNT_NOT_FOUND");
 
@@ -586,7 +591,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     for (const account of accounts) {
       const paths = storagePaths(config, account.accountId);
       ensureStorageDirectories(paths);
-      const apiOptions = { apiConfig: { baseUrl: config.apiBaseUrl } };
+      const apiOptions = { apiConfig: { baseUrl: config.apiBaseUrl }, client: taskClient };
       const runtimeOptions: KuaishouDramaRuntimeOptions = {
         canClaimTask,
         workerId,
@@ -662,6 +667,7 @@ export function registerKuaishouDramaPlatformHandlers() {
   ipcMain.handle("kuaishou-drama:tasks:cleanup", () => taskMonitor().sweep());
   registerKuaishouRecreationHandlers(readConfig);
   registerKuaishouAccountSyncHandlers({
+    listAccounts: async () => (await importKuaishouDramaRuntimePackage()).fetchKuaishouDramaAccounts(readConfig().apiBaseUrl),
     prepare: async (id) => {
       process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
       const accounts = await (await importKuaishouDramaRuntimePackage()).fetchKuaishouDramaAccounts(readConfig().apiBaseUrl);

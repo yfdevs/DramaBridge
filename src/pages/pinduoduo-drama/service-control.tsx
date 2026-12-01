@@ -1,5 +1,4 @@
 import { AccountSelection } from "@/pages/shared/account-selection";
-import { PinduoduoUploadProgressCard } from "./upload-progress";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ServiceControlButtonPage, useServiceControl } from "@/pages/shared/service-control";
 import {
@@ -59,7 +58,6 @@ export function PinduoduoDramaServiceControlPage() {
         onToggle={() => void toggleService()}
         beforeBrowserInstances={
           <>
-          <PinduoduoUploadProgressCard status={status} />
           <AccountSelection
             locked={loading || status.running}
             runtimes={(status.instances ?? []).map(instance => ({ accountId: instance.id, launched: instance.launched, loginState: instance.loginState }))}

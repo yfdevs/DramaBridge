@@ -41,7 +41,7 @@ type PaginationLinkProps = {
 function PaginationLink({
   className,
   isActive,
-  size = "icon-sm",
+  size = "icon-xs",
   ...props
 }: PaginationLinkProps) {
   return (
@@ -70,7 +70,7 @@ function PaginationPrevious({
   return (
     <PaginationLink
       aria-label="Go to previous page"
-      size="icon-sm"
+      size="icon-xs"
       title={text}
       className={className}
       {...props}
@@ -89,7 +89,7 @@ function PaginationNext({
   return (
     <PaginationLink
       aria-label="Go to next page"
-      size="icon-sm"
+      size="icon-xs"
       title={text}
       className={className}
       {...props}
@@ -109,7 +109,7 @@ function PaginationEllipsis({
       aria-hidden
       data-slot="pagination-ellipsis"
       className={cn(
-        "flex size-7 items-center justify-center [&_svg:not([class*='size-'])]:size-4",
+        "flex size-6 items-center justify-center [&_svg:not([class*='size-'])]:size-3",
         className
       )}
       {...props}

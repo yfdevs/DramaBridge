@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
   captureAutomationFailureDiagnostics,
@@ -400,6 +401,7 @@ async function runTask(
     errorLog(options, `[qq-drama] failure diagnostics: ${diagnostics?.directory ?? "unavailable"}`);
     throw error;
   } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
     await Promise.allSettled(additionalVariantPages.map((variantPage) => variantPage.close()));
   }
 }

@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
 import { createHash } from "node:crypto"
@@ -443,6 +444,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
   }
 
   private async processTask(task: WechatMiniProgramCatalogUploadTask): Promise<void> {
+    let localMaterial: unknown
     const controller = new AbortController()
     this.abortController = controller
     this.activeTaskId = task.id
@@ -539,6 +541,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
           requiredAiProductionProofFiles: 0,
           signal: controller.signal,
         })
+        localMaterial = download
         localPath = download.localPath
       }
       controller.signal.throwIfAborted()
@@ -729,6 +732,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       if (interrupted) logger.warn("Catalog upload task interrupted", { errorMessage: message })
       else logger.error("Catalog upload task failed", { errorMessage: message })
     } finally {
+      releaseLocalMaterial(localMaterial)
       if (this.abortController === controller) this.abortController = null
       if (this.activeTaskId === task.id) this.activeTaskId = undefined
       this.broadcast()

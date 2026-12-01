@@ -9,7 +9,7 @@ const root = await mkdtemp(path.join(tmpdir(),'separation-test-'));
 const source = path.join(root,'测试剧'); await mkdir(source);
 execFileSync(resolveFfmpegExecutablePath(), ['-v','error','-f','lavfi','-i','color=c=black:s=160x240:r=25','-t','5','-c:v','libx264',path.join(source,'第1集.mp4')]);
 const result = await separateVideos(source,2);
-assert.equal(result.count,3);
+assert.equal(result.count,2);
 function assertBitrate(file: string) {
   const metadata = JSON.parse(execFileSync(resolveFfprobeExecutablePath(), ['-v','error','-select_streams','v:0','-show_entries','stream=bit_rate','-of','json',file], {encoding:'utf8'}));
   assert.ok(Number(metadata.streams[0].bit_rate) >= 4_000_000, `Low video bitrate: ${file}`);
@@ -18,15 +18,15 @@ for (let i = 1; i <= result.count; i++) assertBitrate(path.join(result.output, `
 await writeFile(path.join(result.output,'第2集.mp4'),'broken');
 const messages: string[] = [];
 await separateVideos(source,2,message=>{messages.push(message);});
-assert.ok(messages.some(m=>m.includes('跳过 1/3')));
-assert.ok(messages.some(m=>m.includes('补充分离 2/3')));
+assert.ok(messages.some(m=>m.includes('跳过 1/2')));
+assert.ok(messages.some(m=>m.includes('补充分离 2/2')));
 assert.ok(!messages.some(m=>m.includes('正在合并')));
 // A valid-duration legacy CRF output must be regenerated rather than reused.
 execFileSync(resolveFfmpegExecutablePath(), ['-v','error','-y','-f','lavfi','-i','color=c=black:s=160x240:r=25','-t','2','-c:v','libx264',path.join(result.output,'第1集.mp4')]);
 messages.length = 0;
 await separateVideos(source,2,message=>{messages.push(message);});
-assert.ok(messages.some(m=>m.includes('补充分离 1/3')));
-assert.ok(messages.some(m=>m.includes('跳过 2/3')));
+assert.ok(messages.some(m=>m.includes('补充分离 1/2')));
+assert.ok(messages.some(m=>m.includes('跳过 2/2')));
 assertBitrate(path.join(result.output,'第1集.mp4'));
 // Exercise the shortest supported split duration on static content.
 const short = await separateVideos(source,1);

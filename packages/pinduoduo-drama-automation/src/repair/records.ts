@@ -1,0 +1,47 @@
+import { z } from "zod";
+
+// feedId exceeds JavaScript's safe integer range. Refuse lossy numeric IDs.
+export const pinduoduoRepairId = z.string().regex(/^\d+$/, "平台 ID 必须为完整数字字符串");
+export const rejectedVideoPageSchema = z.object({
+  success: z.literal(true),
+  result: z.object({
+    total: z.number().int().nonnegative(),
+    feeds: z.array(z.object({
+      feedId: pinduoduoRepairId, desc: z.string(), title: z.string().optional(),
+      mediaUrl: z.string().nullish(), coverUrl: z.string().nullish(),
+      memo: z.string().nullish(), publishTime: z.number().int().nonnegative(),
+      status: z.number().int(), liveStatus: z.number().int().optional(),
+    })),
+  }),
+});
+export type PinduoduoRejectedFeed = z.infer<typeof rejectedVideoPageSchema>["result"]["feeds"][number];
+export type PinduoduoRepairVideo = PinduoduoRejectedFeed & { creatorUid: string; subjectName: string; collectedAt: string; dramaTitle?: string; episodeNumber?: number; episodeCount?: number };
+export type PinduoduoRepairTopic = { id: string; title: string; episodes: number };
+export type PinduoduoRepairCatalog = { creatorUid: string; fetchedAt: string; complete: boolean; topics: PinduoduoRepairTopic[] };
+export const pinduoduoRepairStatuses = ["待分析", "分析中", "待修改", "修改中", "待补传", "已补传", "待复审", "已完成", "忽略", "处理失败"] as const;
+export type PinduoduoRepairStatus = typeof pinduoduoRepairStatuses[number];
+export function pinduoduoRepairKey(feedId: string) {
+  return pinduoduoRepairId.parse(feedId);
+}
+export function rejectionTags(reason: string) {
+  const tags = ["画面拼接不流畅", "剪辑混乱", "低质制作", "不良导向", "疑似违规"].filter(label => reason.includes(label));
+  if (tags.length) return tags;
+  const label = reason.replace(/^内容(?:涉及|疑似存在|疑似)?/, "").replace(/(?:等问题)?[，,]?(?:不适合展示)?[，,]?请尝试修改后上传[。.]?$/, "").trim();
+  return [label || "未说明原因"];
+}
+/** Only explicit episode markers are parsed; trailing numbers alone are ambiguous. */
+export function repairEpisodeTitle(title: string) {
+  const match = title.match(/^(.*?)\s*[-—–]?\s*第\s*(\d+)\s*集\s*$/);
+  return match ? { drama: match[1]!.trim().replace(/[-—–]\s*$/, "").trim(), episode: match[2]! } : { drama: "", episode: "" };
+}
+
+/** Match the complete platform drama title, never the list row number. */
+export function matchRepairEpisode(title: string, topics: PinduoduoRepairTopic[]) {
+  const explicit = repairEpisodeTitle(title);
+  const matches = topics.flatMap(topic => {
+    const suffix = title.startsWith(topic.title) ? title.slice(topic.title.length).trim() : "";
+    const number = explicit.drama === topic.title ? Number(explicit.episode) : /^[-—–]?\s*\d+$/.test(suffix) ? Number(suffix.replace(/^[-—–]\s*/, "")) : 0;
+    return Number.isSafeInteger(number) && number > 0 && number <= topic.episodes ? [{ dramaTitle: topic.title, episodeNumber: number, episodeCount: topic.episodes }] : [];
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}

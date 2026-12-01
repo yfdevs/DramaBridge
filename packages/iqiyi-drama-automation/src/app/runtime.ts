@@ -1,3 +1,4 @@
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
   captureAutomationFailureDiagnostics,
@@ -254,6 +255,8 @@ async function executeTask(
     }
     errorLog(options, `[iqiyi-drama] failure diagnostics: ${diagnostics?.directory ?? "unavailable"}`);
     throw error;
+  } finally {
+    releaseLocalMaterial(baiduNetdiskResource);
   }
 }
 
