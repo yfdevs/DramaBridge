@@ -288,17 +288,19 @@ export type BaiduCoverUploadReceipt = {
 
 async function coverSlotState(slot: Locator): Promise<CoverSlotState> {
   return slot.evaluate((root) => {
+    const episodeCover = root.matches('[class*="-verticalCover"], [class*="-horizontalCover"]');
     const imageBox = root.querySelector(".bjh-image-box");
     const preview = root.querySelector(
       '.bjh-image-box .cover-uploader-view-image [role="image"], .bjh-image-box [role="image"]',
     );
     const previewImage = root.querySelector<HTMLImageElement>(".bjh-image-box img[src]");
-    const previewBackgroundImage = preview ? getComputedStyle(preview).backgroundImage : "";
+    const previewBackgroundImage = episodeCover ? getComputedStyle(root).backgroundImage
+      : preview ? getComputedStyle(preview).backgroundImage : "";
     const previewImageSource = previewImage?.currentSrc || previewImage?.src || "";
-    const hasPreview = /url\(["']?.+["']?\)/i.test(previewBackgroundImage)
+    const hasPreview = /url\(["']?\s*(?:https?:|blob:|data:image\/)/i.test(previewBackgroundImage)
       || /^(?:blob:|data:image\/|https?:\/\/)/i.test(previewImageSource);
     return {
-      ready: Boolean(imageBox && hasPreview),
+      ready: Boolean((imageBox || episodeCover) && hasPreview),
       hasImageBox: Boolean(imageBox),
       hasPlaceholder: Boolean(root.querySelector(".container .placehold")),
       previewBackgroundImage,
@@ -418,7 +420,9 @@ async function closeBaiduCoverDialog(page: Page) {
 }
 
 async function uploadCoverSlotAttempt(page: Page, slot: Locator, file: string) {
-  await slot.click();
+  const replace = slot.locator('[class*="-replaceCover"]').first();
+  if (await replace.count()) await replace.click();
+  else await slot.click();
   const dialog = await currentBaiduCoverDialog(page);
   await dialog.waitFor({ state: "visible", timeout: 10_000 });
   await activateBaiduLocalCoverPanel(page, dialog);

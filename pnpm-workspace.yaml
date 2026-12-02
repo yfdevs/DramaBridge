@@ -12,6 +12,9 @@ allowBuilds:
   electron-winstaller: false
   esbuild: true
   ffmpeg-static: true
+  # CPU binaries are bundled; postinstall only downloads optional Linux CUDA.
+  onnxruntime-node: false
+  protobufjs: true
   tesseract.js: false
 
 catalog:
@@ -25,6 +28,8 @@ minimumReleaseAgeExclude:
   - '@earendil-works/pi-schema@1.6.1'
   - '@earendil-works/pi-telemetry@1.6.1'
 overrides:
+  # Avoid loading two incompatible libvips DLLs in the same Electron process.
+  "@huggingface/transformers>sharp": "^0.35.3"
   # Recharts pins the older shim whose peer range excludes React 19.
   recharts>use-sync-external-store: 1.7.0
   # ffmpeg-static 5.3.0 bundles an agent that fails Node 24's protocol check.
@@ -33,6 +38,7 @@ overrides:
   app-builder-lib>@electron/get: 3.1.0
   vite: 'catalog:'
 patchedDependencies:
+  app-builder-lib@26.15.3: patches/app-builder-lib@26.15.3.patch
   ffmpeg-static@5.3.0: patches/ffmpeg-static@5.3.0.patch
 peerDependencyRules:
   allowAny:

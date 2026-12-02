@@ -886,7 +886,13 @@ export async function submitAndOpenVideoStep(page: Page, options: TencentHuolong
   log(options, "[tencent-huolong-drama] 已进入添加视频页面");
 }
 
-export async function submitTencentHuolongVideos(page: Page, options: TencentHuolongRuntimeOptions, successTimeoutMs = 60_000, expectedEpisodeCount?: number) {
+export async function submitTencentHuolongVideos(
+  page: Page,
+  options: TencentHuolongRuntimeOptions,
+  expected: { cid: string; saved: number; total: number },
+  successTimeoutMs = 60_000,
+) {
+  const origin = new URL(page.url()).origin;
   const postSubmitSettleMs = 10_000;
   const preciseSubmit = page.locator('button[dt-mpid="video_submit_click"]').filter({ visible: true });
   const submit = await preciseSubmit.count() > 0
@@ -913,19 +919,19 @@ export async function submitTencentHuolongVideos(page: Page, options: TencentHuo
     })
     .catch(() => undefined);
 
-  await Promise.race([
-    page.waitForURL((url) => /^\/kairos\/list\/?$/.test(url.pathname), { timeout: successTimeoutMs }),
-    page.getByText("提交成功", { exact: false }).filter({ visible: true }).waitFor({ state: "visible", timeout: successTimeoutMs }),
-    page.waitForFunction((expected) => {
-      if (!/^\/kairos\/list\/[^/]+\/?$/.test(location.pathname)) return false;
-      const counts = document.body.innerText.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/);
-      return Boolean(counts && Number(counts[1]) > 0 && counts[1] === counts[2]
-        && (expected === undefined || Number(counts[2]) === expected));
-    }, expectedEpisodeCount, { timeout: successTimeoutMs }),
-  ]).catch(async () => {
+  await page.waitForFunction(({ expected, origin }) => {
+    if (location.origin !== origin || !/^\/kairos\/list\/[^/]+\/?$/.test(location.pathname)) return false;
+    if (location.pathname.replace(/\/$/, "") !== `/kairos/list/${expected.cid}`) return false;
+    const counts = document.body.innerText.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/);
+    if (!counts) return false;
+    const saved = Number(counts[1]);
+    const total = Number(counts[2]);
+    return saved === expected.saved && total === expected.total;
+  }, { expected, origin }, { timeout: successTimeoutMs }).catch(async () => {
     const validation = await page.locator('[class*="error"],[role="alert"]').filter({ visible: true }).allInnerTexts();
-    const message = validation.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean).join("；");
-    throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SUBMIT_FAILED${message ? `: ${message}` : ""}`);
+    const counts = (await page.locator("body").innerText()).match(/专辑正片数[：:]\s*\d+\s*\/\s*\d+/)?.[0];
+    const message = [...validation, counts].filter(Boolean).join("；");
+    throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SUBMIT_FAILED: ${page.url()} ${message}`);
   });
   const remainingSettleMs = postSubmitSettleMs - (Date.now() - finalSubmitClickedAt);
   if (remainingSettleMs > 0) {
@@ -935,5 +941,5 @@ export async function submitTencentHuolongVideos(page: Page, options: TencentHuo
     );
     await page.waitForTimeout(remainingSettleMs);
   }
-  log(options, "[tencent-huolong-drama] 全部视频已提交");
+  log(options, `[tencent-huolong-drama] 已核实专辑详情：${expected.cid} 已保存${expected.saved}/${expected.total}集`);
 }

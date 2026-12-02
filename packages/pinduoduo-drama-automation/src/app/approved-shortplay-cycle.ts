@@ -3,8 +3,7 @@ import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { assertPinduoduoDramaTitle, confirmPinduoduoDramaCreation } from "./create-drama-result.js";
 export { publishAllUploadedVideos } from "./publish-videos.js";
 import type { BrowserContext, Locator, Page } from "playwright";
-import { createHash } from "node:crypto";
-import { stat, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import {
   listLocalPosterImages,
@@ -16,6 +15,7 @@ import { preparePinduoduoResolutionRepair } from "./video-resolution-repair.js";
 import { pinduoduoTaskPollIntervalMs } from "../shared/polling.js";
 import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL } from "../shared/constants.js";
 import { resolvePinduoduoCreator } from "./creator-account.js";
+import { createPinduoduoUploadManifest, reconcilePinduoduoLegacyCheckpoint } from "./upload-manifest.js";
 import type { PinduoduoUploadStore } from "../storage/upload-store.js";
 import type {
   PinduoduoUploadRecord,
@@ -539,7 +539,7 @@ async function processUploadRecord(
         episodeCount: record.episodeCount ?? 1,
         downloadEpisodeVideos: true,
         downloadAssetMaterials: true,
-        forceAssetDownload: true,
+        forceAssetDownload: false,
         requireAllDiscoveredAssets: false,
         requiredPosterImages: 1,
         posterFallback: {
@@ -568,16 +568,18 @@ async function processUploadRecord(
 
     await repository.markUploading(record.platformApplyId);
     const fileBatches = splitPinduoduoVideoFiles(files);
-    const manifest = createHash("sha256");
-    for (const file of files) {
-      const info = await stat(file);
-      const originalTime = (baiduNetdiskResource as { materialFileModifiedTimes?: Record<string, number> } | undefined)?.materialFileModifiedTimes?.[file];
-      manifest.update(JSON.stringify([basename(file), info.size, Number.isFinite(originalTime) ? originalTime : info.mtimeMs]));
-    }
+    const plan = await createPinduoduoUploadManifest(files, MAX_FILES_PER_UPLOAD_PAGE,
+      (baiduNetdiskResource as { materialFileModifiedTimes?: Record<string, number> } | undefined)?.materialFileModifiedTimes, options.signal);
     const completedBatchCount = await repository.prepareUploadBatches(
       record.platformApplyId,
       fileBatches.length,
-      manifest.digest("hex"),
+      plan.manifest,
+      { legacyManifest: plan.legacyManifest, batchSize: MAX_FILES_PER_UPLOAD_PAGE,
+        verifyLegacy: async checkpoint => {
+          log(options, "info", "runtime", "旧版时间指纹不一致，正在只读核对平台已发布剧集；不会清空已发布批次", { title: record.title });
+          return reconcilePinduoduoLegacyCheckpoint(context, options.config?.creatorUid?.trim() ?? "", record.title, files, MAX_FILES_PER_UPLOAD_PAGE, checkpoint, options.signal);
+        },
+      },
     );
     log(options, "info", "runtime", "approved shortplay upload batches prepared", {
       platformApplyId: record.platformApplyId,

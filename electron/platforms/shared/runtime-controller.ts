@@ -56,6 +56,9 @@ export class RuntimeController<TRuntime extends { stop: () => Promise<void> }> {
     if (this.stopping) {
       const stopResult = await waitForRuntimeStop(this.stopping)
       if (stopResult.state === 'failed') throw stopResult.error
+      if (stopResult.state === 'timeout') {
+        throw new Error('上一轮服务仍在停止，请稍后重新启动')
+      }
     }
 
     if (!this.starting) {
@@ -109,6 +112,18 @@ export class RuntimeController<TRuntime extends { stop: () => Promise<void> }> {
     }
 
     const stopPromise = Promise.resolve().then(() => runtime.stop())
+    this.trackCleanup(stopPromise)
+
+    const result = await waitForRuntimeStop(stopPromise)
+    if (result.state === 'failed') throw result.error
+    if (result.state === 'timeout') {
+      console.warn(
+        `[runtime-controller] runtime cleanup exceeded ${runtimeStopGracePeriodMs}ms; continuing in background`,
+      )
+    }
+  }
+
+  private trackCleanup(stopPromise: Promise<void>) {
     this.stopping = stopPromise
     void stopPromise.then(
       () => {
@@ -120,13 +135,6 @@ export class RuntimeController<TRuntime extends { stop: () => Promise<void> }> {
       },
     )
 
-    const result = await waitForRuntimeStop(stopPromise)
-    if (result.state === 'failed') throw result.error
-    if (result.state === 'timeout') {
-      console.warn(
-        `[runtime-controller] runtime cleanup exceeded ${runtimeStopGracePeriodMs}ms; continuing in background`,
-      )
-    }
   }
 
   stopInBackground() {
@@ -136,16 +144,12 @@ export class RuntimeController<TRuntime extends { stop: () => Promise<void> }> {
     const starting = this.starting
     this.starting = null
     if (starting) {
-      void starting.catch((error: unknown) => {
-        if (!(error instanceof RuntimeStartCancelledError)) {
-          console.error('[runtime-controller] background runtime start failed', error)
-        }
-      })
+      this.trackCleanup(starting.then(() => undefined, (error: unknown) => {
+        if (!(error instanceof RuntimeStartCancelledError)) throw error
+      }))
     }
     if (runtime) {
-      void runtime.stop().catch((error: unknown) => {
-        console.error('[runtime-controller] background runtime stop failed', error)
-      })
+      this.trackCleanup(Promise.resolve().then(() => runtime.stop()))
     }
   }
 }

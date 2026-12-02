@@ -86,17 +86,15 @@ export async function planUploadDirectory(options: {
   const existing = siblings.find(entry => entry.path === options.remoteDirectory);
   const canonical = existing?.isdir ? await inspect(options.localDirectory, options.remoteDirectory)
     : { conflicts: existing ? [existing] : [], verifiedCount: 0 };
-  const legacyDirectories = siblings.filter(entry => entry.isdir && isLegacySummaryDirectory(entry.path, options.remoteDirectory));
+  const legacyDirectories = existing ? [] : siblings.filter(entry => entry.isdir && isLegacySummaryDirectory(entry.path, options.remoteDirectory));
   const preferred = legacyDirectories.find(entry => entry.path === options.preferredRemoteDirectory);
   let reuseFrom: RemoteUploadEntry | undefined;
-  let conflicts = canonical.conflicts;
   for (const candidate of preferred ? [preferred, ...legacyDirectories.filter(entry => entry !== preferred)] : legacyDirectories) {
     const legacy = await inspect(options.localDirectory, candidate.path);
-    if (legacy.verifiedCount > canonical.verifiedCount) {
+    if (!legacy.conflicts.length && legacy.verifiedCount > canonical.verifiedCount) {
       reuseFrom = candidate;
-      conflicts = legacy.conflicts.map(file => ({ ...file, path: options.remoteDirectory + file.path.slice(candidate.path.length) }));
       break;
     }
   }
-  return { remoteDirectory: options.remoteDirectory, identities, conflicts, existing, reuseFrom, legacyDirectories };
+  return { remoteDirectory: options.remoteDirectory, identities, conflicts: canonical.conflicts, reuseFrom };
 }

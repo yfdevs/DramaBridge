@@ -197,7 +197,8 @@ function options() {
           payload: { accountId?: string; rightsManagement?: boolean; uploadMethod?: string; channelId?: string;browserChannelKey?:string };
         }>(`/api/tasks/${request.taskId}`);
         if(!["uploading","processing"].includes(task.status))throw new Error(`任务当前状态为 ${task.status}，已停止网页操作`);
-        if(!task.payload.rightsManagement&&task.payload.uploadMethod!=="browser")throw new Error("任务未启用浏览器上传或版权设置，已停止网页操作");
+        if (task.payload.uploadMethod !== "browser") throw new Error("此任务未启用浏览器上传");
+        if (request.action === "rights" && !task.payload.rightsManagement) throw new Error("此任务未开启版权维护");
         if((task.payload.accountId??"default")!==request.accountId)throw new Error("请求频道与任务绑定频道不匹配，已停止网页操作");
         const bound=browserSessions.status(request.accountId);
         if (task.payload.uploadMethod === "browser" && (task.payload.browserChannelKey?task.payload.browserChannelKey!==bound.channelKey:task.payload.channelId!==bound.channelId))
@@ -230,6 +231,7 @@ function options() {
           checkpoint: value => uploadJournal!.set("uploads", {...uploadJournal!.get("uploads"),[key]:value}),
         }));
       }
+      if (request.action !== "rights") throw new Error("未知的浏览器操作");
       await browserSessions.withVideo(
         request.accountId,
         request.videoId!,

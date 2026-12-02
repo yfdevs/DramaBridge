@@ -1,7 +1,9 @@
+import { isDedicatedPosterDirectory } from "./poster-recognition.js";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import sharp from "sharp";
 import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
-import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
 import {
   collectEpisodeDirectorySummaries,
   classifyOwnershipProjectProofName,
@@ -39,7 +41,7 @@ export type BaiduNetdiskShareInfo = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
-  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
+  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string; localSubdir?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   remotePosters?: { files: Array<{ name: string; path: string; size?: number }> };
   share: BaiduNetdiskShareInfo;
   downloadRoot?: string;
@@ -51,6 +53,8 @@ export type BaiduNetdiskShareDownloadResult = {
   expectedMetadataTextFiles?: number;
   expectedMetadataFiles?: number;
   inferredEpisodeCount?: number;
+  reusedEpisodeIndexes?: number[];
+  episodeTaskNames?: string[];
   remoteVideos?: {
     files: SelectedEpisodeFileIdentity[];
     aiSelectionApplied?: boolean;
@@ -109,6 +113,7 @@ export type EnsureBaiduNetdiskEpisodeVideosOptions = {
   requiredPosterImages?: number;
   requiredAiProductionProofFiles?: number;
   requiredMetadataTextFiles?: number;
+  discoverProofs?: "ownership" | "production";
   /** Wait for every remotely discovered optional asset instead of only caller requirements. */
   requireAllDiscoveredAssets?: boolean;
   mergeOwnershipMaterials?: boolean;
@@ -125,6 +130,7 @@ export type EnsureBaiduNetdiskEpisodeVideosOptions = {
     expectedEpisodeCount?: number;
     episodeDownloadLimit?: number;
     episodeDownloadNumbers?: number[];
+    localEpisodeIndexes?: number[];
     inferEpisodeCount?: boolean;
     expectedOwnershipCounts?: OwnershipMaterialRequirements;
     expectedOwnershipFiles?: number;
@@ -133,6 +139,7 @@ export type EnsureBaiduNetdiskEpisodeVideosOptions = {
     expectedMetadataTextFiles?: number;
     downloadEpisodeVideos?: boolean;
     downloadAssetMaterials?: boolean;
+    discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
     downloadDir: string;
   }) => Promise<BaiduNetdiskShareDownloadResult>;
@@ -209,13 +216,14 @@ export function resolveBaiduNetdiskAssetCompletionRequirements(options: {
   discoveredAiProductionProofFiles?: number;
   requiredMetadataTextFiles?: number;
   discoveredMetadataFiles?: number;
+  discoverProofs?: "ownership" | "production";
   requireAllDiscoveredAssets?: boolean;
 }) {
   const count = (value: number | undefined) =>
     Number.isFinite(value) ? Math.max(0, Math.floor(value!)) : 0;
-  const requiredCount = (required: number | undefined, discovered: number | undefined) => {
+  const requiredCount = (required: number | undefined, discovered: number | undefined, includeDiscovered = false) => {
     const normalizedRequired = count(required);
-    return options.requireAllDiscoveredAssets
+    return options.requireAllDiscoveredAssets || includeDiscovered
       ? Math.max(normalizedRequired, count(discovered))
       : normalizedRequired;
   };
@@ -224,10 +232,12 @@ export function resolveBaiduNetdiskAssetCompletionRequirements(options: {
     ownershipImages: requiredCount(
       options.requiredOwnershipImages,
       options.discoveredOwnershipImages,
+      Boolean(options.discoverProofs),
     ),
     ownershipFiles: requiredCount(
       options.requiredOwnershipFiles,
       options.discoveredOwnershipFiles,
+      Boolean(options.discoverProofs),
     ),
     posterImages: requiredCount(
       options.requiredPosterImages,
@@ -236,6 +246,7 @@ export function resolveBaiduNetdiskAssetCompletionRequirements(options: {
     aiProductionProofFiles: requiredCount(
       options.requiredAiProductionProofFiles,
       options.discoveredAiProductionProofFiles,
+      options.discoverProofs === "production",
     ),
     metadataFiles: requiredCount(
       options.requiredMetadataTextFiles,
@@ -468,6 +479,12 @@ async function listCurrentRawOwnershipFiles(
   );
 }
 
+function downloadedPosterPath(root: string, entry: { name: string; localSubdir?: string }) {
+  if (!entry.name || entry.name === "." || entry.name === ".." || /[\\/]/.test(entry.name)
+    || entry.localSubdir && !/^source-[0-9a-f]{20}$/.test(entry.localSubdir)) throw new Error("封面文件位置无效");
+  return path.join(root, entry.localSubdir ?? "", entry.name);
+}
+
 async function listCurrentPosterImages(
   localPaths: string[],
   targetRoot: string,
@@ -490,7 +507,7 @@ async function listCurrentPosterImages(
     const candidates: LocalPosterImageFile[] = [];
     for (const expected of candidateDownload.files) {
       if (path.basename(expected.name) !== expected.name) throw new Error('封面候选文件名包含无效路径');
-      const file = path.join(candidateDownload.root, expected.name);
+      const file = downloadedPosterPath(candidateDownload.root, expected);
       const info = await stat(file).catch(() => undefined);
       if (!info?.isFile() || info.size <= 0 || expected.size && info.size !== expected.size) return [];
       const metadata = await sharp(file).metadata().catch(() => undefined);
@@ -502,7 +519,7 @@ async function listCurrentPosterImages(
       if (expected.path) await writeAiImageSource(file, { name: expected.name, netdiskPath: expected.path, originalFile: file });
     }
     await recordSources(candidates);
-    return requireRecognizedPosters(candidates, candidateDownload.selection !== "image-content", [resourceName, ...(candidateDownload.resourceNames ?? [])]);
+    return requireRecognizedPosters(candidates, candidateDownload, resourceName);
   }
   const downloaded: LocalPosterImageFile[] = [];
   const seen = new Set<string>();
@@ -527,16 +544,20 @@ async function listCurrentPosterImages(
   // Individual downloads (for example a highlight cover) can exist only in the
   // standard folder while other variants remain in their original directory.
   // Count each named asset once, preferring its original over a copied variant.
-  const byName = new Map<string, LocalPosterImageFile>();
-  for (const file of [...externalDownloaded, ...downloaded]) {
-    const key = file.name.toLowerCase();
-    if (!byName.has(key)) byName.set(key, file);
+  const unique = new Map<string, LocalPosterImageFile>();
+  const sources = new Map([...externalDownloaded, ...downloaded].map(image => [image.file, image]));
+  for (const image of sources.values()) {
+    const key = image.name.toLowerCase() + "#" + createHash("sha256").update(await readFile(image.file)).digest("hex");
+    if (!unique.has(key)) unique.set(key, image);
   }
-  return recordSources([...byName.values()]);
+  return recordSources([...unique.values()]);
 }
 
-async function requireRecognizedPosters(candidates: LocalPosterImageFile[], allowPortraitFallback = true, resourceNames: string[] = []) {
-  const selected = await recognizePosterCandidates(candidates, allowPortraitFallback, !allowPortraitFallback, resourceNames);
+async function requireRecognizedPosters(candidates: LocalPosterImageFile[], download: NonNullable<BaiduNetdiskShareDownloadResult["posterDownload"]>, title: string) {
+  const namedDirectoryFiles = new Set(download.files.filter(file => file.path
+    && isDedicatedPosterDirectory(path.posix.basename(path.posix.dirname(file.path))))
+    .map(file => downloadedPosterPath(download.root, file)));
+  const selected = await recognizePosterCandidates(candidates, { root: download.root, title, namedDirectoryFiles });
   // Only classify fully decoded, strictly landscape candidates as missing covers.
   // Explicit landscape posters have already been selected above and remain usable.
   if (!selected.length && candidates.length > 0 && candidates.every(file =>
@@ -549,7 +570,7 @@ async function requireRecognizedPosters(candidates: LocalPosterImageFile[], allo
     });
   }
   if (!selected.length) throw new Error('[poster-candidates-ambiguous] 候选图片已下载，但缺少足够证据确定封面。'
-    + '未命名图片的横竖尺寸不足以区分人物图和海报。请将真正封面文件名标注“封面”或“海报”（横版也支持），或放入独立的“封面”目录。候选：'
+    + '未找到可确认属于本剧的封面，请核对海报上印的剧名。候选：'
     + candidates.map(file => `${file.name}(${file.width}×${file.height})`).join('、'));
   return selected;
 }
@@ -719,6 +740,7 @@ async function standardizeCompleteResources(options: {
   targetRoot: string;
   resourceName: string;
   standardizeEpisodeVideos?: boolean;
+  preserveOtherEpisodes?: boolean;
   onLog?: (message: string) => void;
 }) {
   await standardizeOwnershipMaterialsToRoot({
@@ -751,6 +773,7 @@ async function standardizeCompleteResources(options: {
   }
   if (options.standardizeEpisodeVideos !== false) {
     return standardizeEpisodeFilesToRoot({
+      preserveOtherEpisodes: options.preserveOtherEpisodes,
       files: options.files,
       targetRoot: options.targetRoot,
       resourceName: options.resourceName,
@@ -825,7 +848,7 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
     const signatures: string[] = [];
     for (const expected of download.files) {
       if (path.basename(expected.name) !== expected.name) throw new Error("封面文件名包含无效路径");
-      const file = path.join(download.root, expected.name);
+      const file = downloadedPosterPath(download.root, expected);
       const info = await stat(file).catch(() => undefined);
       if (!info?.isFile() || info.size <= 0) { detail = `封面尚未落盘：${expected.name}`; continue; }
       if (expected.size && info.size !== expected.size) {
@@ -845,7 +868,7 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
     }
     const signature = signatures.join("|");
     const candidatesReady = !download.selection || posters.length === download.files.length;
-    const selected = download.selection && candidatesReady ? await requireRecognizedPosters(posters, download.selection !== "image-content", [options.resourceName, ...(download.resourceNames ?? [])]) : posters;
+    const selected = download.selection && candidatesReady ? await requireRecognizedPosters(posters, download, options.resourceName) : posters;
     stable = candidatesReady && selected.length >= options.requiredPosterImages ? signature === previous ? stable + 1 : 1 : 0;
     previous = signature;
     if (stable >= options.stableCompletePolls) {
@@ -854,28 +877,28 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
       return playletDir(options.targetRoot, options.resourceName);
     }
     let status: BaiduNetdiskDownloadTaskStatus | undefined;
-    const pendingName = download.files.find(expected => !posters.some(file => file.name === expected.name))?.name ?? download.files[0].name;
+    const pending = download.files.find(expected => !posters.some(file => file.file === downloadedPosterPath(download.root, expected))) ?? download.files[0];
     try {
       status = await options.getDownloadTaskStatus?.({
-        targetName: pendingName,
+        targetName: pending.name,
         // A single-file lookup retains the client's original status, including pause/error.
-        expectedDownloadRoot: download.root,
+        expectedDownloadRoot: path.dirname(downloadedPosterPath(download.root, pending)),
       });
       if (options.getDownloadTaskStatus && !status) throw new Error("客户端下载状态不可用");
       unavailable = 0;
     } catch (error) {
       detail = `无法读取百度网盘封面下载状态：${error instanceof Error ? error.message : String(error)}`;
       unavailable += 1;
-      if (unavailable >= 3) throw new Error(`[poster-download-status] ${detail}。文件：${pendingName}；下载目录：${download.root}。请检查百度网盘客户端后重试`, { cause: error });
+      if (unavailable >= 3) throw new Error(`[poster-download-status] ${detail}。文件：${pending.name}；下载目录：${download.root}。请检查百度网盘客户端后重试`, { cause: error });
     }
     if (status) {
       missing = status.found ? 0 : missing + 1;
       invalid = (status.completed || status.status === "4") && (!candidatesReady || posters.length < options.requiredPosterImages) ? invalid + 1 : 0;
-      if (missing >= 3) throw new Error(`[poster-download-missing] 客户端未找到封面下载任务「${pendingName}」。${detail}；下载目录：${download.root}`);
+      if (missing >= 3) throw new Error(`[poster-download-missing] 客户端未找到封面下载任务「${pending.name}」。${detail}；下载目录：${download.root}`);
       if (invalid >= 3) throw new Error(`[poster-download-invalid] 客户端显示封面已下载完成，但${detail}；下载目录：${download.root}`);
       const stopped = ({ "0": "已删除", "3": "已暂停", "5": "失败" } as Record<string, string>)[status.status || ""];
       if (stopped || /暂停|失败|错误|paused|failed|error/i.test(status.status || "")) {
-        throw new Error(`[poster-download-stopped] 封面下载${stopped || status.status}：${pendingName}。请在百度网盘检查此文件后重试；下载目录：${download.root}`);
+        throw new Error(`[poster-download-stopped] 封面下载${stopped || status.status}：${pending.name}。请在百度网盘检查此文件后重试；下载目录：${download.root}`);
       }
       await options.onProgress?.({ phase: "downloading", nativeStatus: status.status, localPath: download.root, speedText: status.rate, ...normalizeDownloadProgress(status.finishSize ?? 0, status.size) });
     }
@@ -892,6 +915,8 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   resourceName: string;
   episodeCount: number;
   requireEpisodeVideos: boolean;
+  reuseLocalEpisodes?: boolean;
+  reusedIndexes: Set<number>;
   ownershipRequirements: OwnershipMaterialRequirements;
   requiredOwnershipFiles: number;
   requiredPosterImages: number;
@@ -909,6 +934,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   expectedAiProductionProofFiles?: number;
   expectedMetadataFiles?: number;
   metadataDirectoryNames?: string[];
+  discoverProofs?: "ownership" | "production";
   requireAllDiscoveredAssets?: boolean;
   timeoutMs: number;
   pollIntervalMs: number;
@@ -922,7 +948,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   onProgress?: EnsureBaiduNetdiskEpisodeVideosOptions["onProgress"];
   onLog?: EnsureBaiduNetdiskEpisodeVideosOptions["onLog"];
 }) {
-  if (options.posterDownload && !options.requireEpisodeVideos && !options.requireAllDiscoveredAssets
+  if (options.posterDownload && !options.requireEpisodeVideos && !options.requireAllDiscoveredAssets && !options.discoverProofs
     && !options.requiredOwnershipFiles && !options.requiredAiProductionProofFiles && !options.requiredMetadataTextFiles
     && !options.ownershipRequirements.minimumImages && !options.ownershipRequirements.minimumJianyingImages) {
     return waitForRequiredPosters(options);
@@ -941,6 +967,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
     discoveredAiProductionProofFiles: options.expectedAiProductionProofFiles,
     requiredMetadataTextFiles: options.requiredMetadataTextFiles,
     discoveredMetadataFiles: options.expectedMetadataFiles,
+    discoverProofs: options.discoverProofs,
     requireAllDiscoveredAssets: options.requireAllDiscoveredAssets,
   });
   const stableSignatures = new Map<string, { signature: string; count: number }>();
@@ -955,9 +982,21 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   let missingNativeTaskSignature: string | undefined;
   let missingNativeTaskPolls = 0;
 
+  const readEpisodes = async (paths: string[]) => {
+    let files = await listCurrentDownloadEpisodeFiles(paths, options.targetRoot, options.resourceName, options.selectedEpisodeFiles);
+    if (options.reusedIndexes.size && !options.reuseLocalEpisodes) {
+      const local = await listLocalEpisodeFiles({ root: options.targetRoot, resourceName: options.resourceName });
+      files = [...files.filter(file => !options.reusedIndexes.has(file.index)),
+        ...local.filter(file => options.reusedIndexes.has(file.index))].sort((a, b) => a.index - b.index);
+    }
+    if (options.episodeDownloadNumbers) return files.filter(file => options.episodeDownloadNumbers!.includes(file.index));
+    if (options.episodeDownloadLimit !== undefined) return files.filter(file => file.index <= options.episodeDownloadLimit!);
+    return files;
+  };
+
   while (Date.now() - startedAt < options.timeoutMs) {
     throwIfAborted(options.signal);
-    let localPaths = currentDownloadLocalPaths(
+    let localPaths = options.reuseLocalEpisodes ? [] : currentDownloadLocalPaths(
       [options.sourceLocalPath],
       options.targetRoot,
       options.resourceName,
@@ -967,16 +1006,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
       options.targetRoot,
       options.resourceName,
     );
-    let files = await listCurrentDownloadEpisodeFiles(
-      localPaths,
-      options.targetRoot,
-      options.resourceName,
-      options.selectedEpisodeFiles,
-    );
-    if (options.episodeDownloadNumbers) files = files.filter(file => options.episodeDownloadNumbers!.includes(file.index));
-    else if (options.episodeDownloadLimit !== undefined) {
-      files = files.filter(file => file.index <= options.episodeDownloadLimit!);
-    }
+    let files = await readEpisodes(localPaths);
     const newlyStableFiles: LocalEpisodeFile[] = [];
     for (const file of files) {
       const key = path.resolve(file.file).toLowerCase();
@@ -1059,7 +1089,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         // Keep every downloaded proof, including portrait screenshots, when the
         // caller explicitly requests all discovered assets. Temporary sources
         // are cleaned after this step, so excluded images would otherwise vanish.
-        ownership: options.requireAllDiscoveredAssets ? rawOwnershipFiles : ownership,
+        ownership: options.requireAllDiscoveredAssets || options.discoverProofs ? rawOwnershipFiles : ownership,
         rawOwnershipFiles: ownershipSourceFiles,
         posters,
         aiProductionProofs,
@@ -1068,6 +1098,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         targetRoot: options.targetRoot,
         resourceName: options.resourceName,
         standardizeEpisodeVideos: options.requireEpisodeVideos,
+        preserveOtherEpisodes: options.episodeDownloadLimit !== undefined || options.episodeDownloadNumbers !== undefined,
         onLog: options.onLog,
       });
       if (options.mergeOwnershipMaterials) {
@@ -1087,7 +1118,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         if (!taskStatus.completed && (taskStatus.status === "5" || /失败|错误|failed|error/i.test(taskStatus.status ?? ""))) {
           throw new Error(`[download-task-failed] 百度网盘客户端下载失败：${options.resourceName}（状态 ${taskStatus.status}）。请检查素材盘剩余空间及客户端错误提示后重试`);
         }
-        localPaths = currentDownloadLocalPaths(
+        localPaths = options.reuseLocalEpisodes ? [] : currentDownloadLocalPaths(
           [options.sourceLocalPath, taskStatus.localPath],
           options.targetRoot,
           options.resourceName,
@@ -1100,16 +1131,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
           options.targetRoot,
           options.resourceName,
         );
-        files = await listCurrentDownloadEpisodeFiles(
-          localPaths,
-          options.targetRoot,
-          options.resourceName,
-          options.selectedEpisodeFiles,
-        );
-        if (options.episodeDownloadNumbers) files = files.filter(file => options.episodeDownloadNumbers!.includes(file.index));
-        else if (options.episodeDownloadLimit !== undefined) {
-          files = files.filter(file => file.index <= options.episodeDownloadLimit!);
-        }
+        files = await readEpisodes(localPaths);
         const bestLocalSummary = episodeFileSummary(files);
         complete = !options.requireEpisodeVideos
           || isCompleteEpisodeFileSet(files, options.episodeCount, options.episodeDownloadNumbers);
@@ -1263,7 +1285,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         ) {
           const completedPath = await standardizeCompleteResources({
             files,
-            ownership: options.requireAllDiscoveredAssets ? rawOwnershipFiles : ownership,
+            ownership: options.requireAllDiscoveredAssets || options.discoverProofs ? rawOwnershipFiles : ownership,
             rawOwnershipFiles: ownershipSourceFiles,
             posters,
             aiProductionProofs,
@@ -1272,6 +1294,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
             targetRoot: options.targetRoot,
             resourceName: options.resourceName,
             standardizeEpisodeVideos: options.requireEpisodeVideos,
+            preserveOtherEpisodes: options.episodeDownloadLimit !== undefined || options.episodeDownloadNumbers !== undefined,
             onLog: options.onLog,
           });
           if (options.mergeOwnershipMaterials) {
@@ -1349,6 +1372,17 @@ export async function ensureBaiduNetdiskEpisodeVideos(
     ? existingEpisodes.filter(episode => episodeDownloadNumbers.includes(episode.index))
     : episodeDownloadLimit === undefined ? existingEpisodes
       : existingEpisodes.filter(episode => episode.index <= episodeDownloadLimit);
+  const reuseLocalEpisodes = downloadEpisodeVideos && hasConfiguredEpisodeCount
+    && isCompleteEpisodeFileSet(expectedExistingEpisodes, expectedLocalEpisodeCount, episodeDownloadNumbers)
+    && expectedExistingEpisodes.every(file => file.size > 0);
+  const submitEpisodeDownload = downloadEpisodeVideos && !reuseLocalEpisodes;
+  const uniqueIndexes = new Set<number>();
+  const ambiguousIndexes = new Set<number>();
+  for (const file of expectedExistingEpisodes) {
+    if (uniqueIndexes.has(file.index)) ambiguousIndexes.add(file.index);
+    uniqueIndexes.add(file.index);
+  }
+  const reusableIndexes = [...uniqueIndexes].filter(index => !ambiguousIndexes.has(index));
   const existingOwnership = await listLocalOwnershipMaterials({
     root: options.localEpisodeVideoRoot,
     resourceName: options.resourceName,
@@ -1365,7 +1399,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
     root: options.localEpisodeVideoRoot,
     resourceName: options.resourceName,
   });
-  if (!downloadEpisodeVideos && requiredPosterImages > 0) {
+  if (requiredPosterImages > 0) {
     existingPosters = (await Promise.all(existingPosters.map(async file => {
       try { await sharp(file.file).stats(); return file; } catch { return undefined; }
     }))).filter((file): file is LocalPosterImageFile => Boolean(file));
@@ -1383,13 +1417,8 @@ export async function ensureBaiduNetdiskEpisodeVideos(
   if (
     !options.forceAssetDownload
     // Local minimum counts cannot prove that every remote asset is present.
-    && !requireAllDiscoveredAssets
-    &&
-    (!downloadEpisodeVideos || (
-      hasConfiguredEpisodeCount
-      && isCompleteEpisodeFileSet(expectedExistingEpisodes, expectedLocalEpisodeCount, episodeDownloadNumbers)
-      && expectedExistingEpisodes.every(file => file.size > 0)
-    ))
+    && !requireAllDiscoveredAssets && !options.discoverProofs
+    && (!downloadEpisodeVideos || reuseLocalEpisodes)
     && hasRequiredOwnershipMaterials(existingOwnership, ownershipRequirements)
     && existingRawOwnershipFiles.length >= requiredOwnershipFiles
     && existingPosters.length >= requiredPosterImages
@@ -1413,7 +1442,9 @@ export async function ensureBaiduNetdiskEpisodeVideos(
     };
   }
 
-  if (downloadEpisodeVideos && hasConfiguredEpisodeCount) {
+  if (reuseLocalEpisodes) {
+    options.onLog?.(`[video-assets] 已复用本地 ${expectedLocalEpisodeCount} 集正片，仅核对配套素材：${targetLocalPath}`);
+  } else if (downloadEpisodeVideos && hasConfiguredEpisodeCount) {
     await logEpisodeDirectoryDetails({
       root: options.localEpisodeVideoRoot,
       resourceName: options.resourceName,
@@ -1427,14 +1458,11 @@ export async function ensureBaiduNetdiskEpisodeVideos(
   const result = await abortable(options.downloadShare({
     shareText: options.shareText,
     resourceName: options.resourceName,
-    expectedEpisodeCount: !downloadEpisodeVideos
-      || !hasConfiguredEpisodeCount
-      || isCompleteEpisodeFileSet(expectedExistingEpisodes, configuredEpisodeCount)
-      ? undefined
-      : configuredEpisodeCount,
-    episodeDownloadLimit: options.episodeDownloadLimit,
-    episodeDownloadNumbers,
-    inferEpisodeCount: options.inferEpisodeCount === true,
+    expectedEpisodeCount: submitEpisodeDownload && hasConfiguredEpisodeCount ? configuredEpisodeCount : undefined,
+    episodeDownloadLimit: submitEpisodeDownload ? episodeDownloadLimit : undefined,
+    episodeDownloadNumbers: submitEpisodeDownload ? episodeDownloadNumbers : undefined,
+    localEpisodeIndexes: submitEpisodeDownload ? reusableIndexes : undefined,
+    inferEpisodeCount: !reuseLocalEpisodes && options.inferEpisodeCount === true,
     expectedOwnershipCounts: {
       minimumImages: Math.max(
         0,
@@ -1458,8 +1486,9 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       0,
       requiredMetadataTextFiles - existingMetadataFiles.filter((file) => file.isText).length,
     ),
-    downloadEpisodeVideos,
+    downloadEpisodeVideos: submitEpisodeDownload,
     downloadAssetMaterials: options.downloadAssetMaterials,
+    discoverProofs: options.discoverProofs,
     requireAllDiscoveredAssets,
     downloadDir,
   }), options.signal);
@@ -1478,6 +1507,10 @@ export async function ensureBaiduNetdiskEpisodeVideos(
   const downloadEpisodeCount = episodeDownloadNumbers?.length ?? (episodeDownloadLimit === undefined
     ? resolvedEpisodeCount : Math.min(resolvedEpisodeCount, episodeDownloadLimit));
 
+  const reusedIndexes = new Set(result.reusedEpisodeIndexes);
+  const useLocalEpisodeSource = reuseLocalEpisodes || (reusedIndexes.size > 0 && reusedIndexes.size === downloadEpisodeCount);
+  const trackEpisodeTasks = submitEpisodeDownload && !useLocalEpisodeSource
+    && (result.episodeTaskNames !== undefined || episodeDownloadLimit !== undefined || episodeDownloadNumbers !== undefined);
   await options.onProgress?.({
     phase: "download-submitted",
     localPath: result.localPath,
@@ -1493,19 +1526,16 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       targetRoot: options.localEpisodeVideoRoot,
       // The ownership directory is downloaded alongside the selected video directory;
       // scan the download root as well so both materials are standardized together.
-      sourceLocalPath: result.localPath
-        ? result.localPath
-        : downloadEpisodeVideos && hasConfiguredEpisodeCount
-            && isCompleteEpisodeFileSet(expectedExistingEpisodes, expectedLocalEpisodeCount, episodeDownloadNumbers)
-          ? targetLocalPath
-          : result.downloadRoot ?? options.sourceLocalPath,
+      reuseLocalEpisodes: useLocalEpisodeSource,
+      reusedIndexes,
+      sourceLocalPath: result.localPath ?? result.downloadRoot ?? options.sourceLocalPath,
       assetSourceLocalPath: result.localPath
         ? path.dirname(result.localPath)
         : result.downloadRoot ?? options.sourceLocalPath,
       resourceName: options.resourceName,
       downloadTaskName: result.share.name || options.downloadTaskName || options.resourceName,
-      downloadTaskNames: (options.episodeDownloadLimit !== undefined || episodeDownloadNumbers !== undefined) ? result.remoteVideos?.files.map(file => file.name) : undefined,
-      expectedDownloadRoot: (options.episodeDownloadLimit !== undefined || episodeDownloadNumbers !== undefined) ? result.downloadRoot ?? options.downloadDir : undefined,
+      downloadTaskNames: trackEpisodeTasks ? result.episodeTaskNames ?? result.remoteVideos?.files.map(file => file.name) : undefined,
+      expectedDownloadRoot: trackEpisodeTasks ? result.downloadRoot ?? options.downloadDir : undefined,
       expectedOwnershipImages: result.expectedOwnershipImages,
       expectedOwnershipFiles: result.expectedOwnershipFiles,
       expectedPosterImages: result.expectedPosterImages,
@@ -1514,6 +1544,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       metadataDirectoryNames: result.remoteMetadata?.roots
         .map((root) => path.basename(root.path))
         .filter(Boolean),
+      discoverProofs: options.discoverProofs,
       requireAllDiscoveredAssets,
       episodeCount: downloadEpisodeVideos ? downloadEpisodeCount : 0,
       episodeDownloadLimit,
@@ -1528,8 +1559,8 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       timeoutMs,
       pollIntervalMs,
       stableCompletePolls,
-      selectedEpisodeFiles: result.remoteVideos?.aiSelectionApplied
-        ? result.remoteVideos.files
+      selectedEpisodeFiles: !useLocalEpisodeSource && submitEpisodeDownload && (result.remoteVideos?.aiSelectionApplied || result.episodeTaskNames !== undefined)
+        ? result.remoteVideos?.files
         : undefined,
       signal: options.signal,
       getDownloadTaskStatus: options.getDownloadTaskStatus,

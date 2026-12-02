@@ -14,7 +14,7 @@
   "scripts": {
     "build": "vp pack",
     "check": "tsc --noEmit",
-    "install:browser": "playwright install chromium",
+    "install:browser": "playwright install --no-shell chromium",
     "start": "tsx src/main.ts"
   },
   "dependencies": {

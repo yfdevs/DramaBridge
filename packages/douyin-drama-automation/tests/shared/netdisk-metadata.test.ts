@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -108,7 +109,7 @@ test("generates a role portrait when fewer than two netdisk role images can be m
   await mkdir(textDir, { recursive: true });
   await writeFile(path.join(originalImageDir, "刘晓.png"), "fake-image");
   const referenceCover = path.join(resourceDir, "海报封面", "测试剧-海报.jpg");
-  await writeFile(referenceCover, "fake-cover");
+  await sharp({ create: { width: 96, height: 128, channels: 3, background: "blue" } }).jpeg().toFile(referenceCover);
   await writeFile(path.join(textDir, "简介.txt"), "刘晓是货车司机，货主长期要求他免费拉货。", "utf8");
   const response = JSON.stringify({
     summary: "刘晓经营货车运输，却长期被人以人情为由当成免费的拉货工具。面对货主一次次得寸进尺，他终于选择收回车辆，拒绝继续无偿付出，并在冲突中守住自己的劳动成果与生活边界。故事围绕他的觉醒与反抗展开，呈现普通劳动者维护尊严并重新掌握人生方向的过程。",

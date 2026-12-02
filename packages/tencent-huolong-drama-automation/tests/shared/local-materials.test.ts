@@ -47,7 +47,7 @@ test("fills partial supplied evidence from standardized AI proof files and dedup
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("requests a full asset download even when episode videos and a poster already exist", async () => {
+test("requests proof candidates only until the eight required process images are available", async () => {
   const task = createTencentHuolongTaskFixture();
   let requested: Record<string, unknown> | undefined;
   await ensureTencentHuolongTaskResource(task, {
@@ -55,8 +55,13 @@ test("requests a full asset download even when episode videos and a poster alrea
     ensureBaiduNetdiskResource: async request => { requested = request; },
   });
   assert.equal(requested?.downloadAssetMaterials, true);
-  assert.equal(requested?.forceAssetDownload, true);
-  assert.equal(requested?.requireAllDiscoveredAssets, true);
+  assert.equal(requested?.discoverProofs, "production");
+  task.playlet.productionProcessFiles = Array.from({ length: 8 }, (_, i) => `https://example.test/${i}.jpg`);
+  await ensureTencentHuolongTaskResource(task, {
+    localMaterialRoot: "D:/materials",
+    ensureBaiduNetdiskResource: async request => { requested = request; },
+  });
+  assert.equal(requested?.discoverProofs, undefined);
 });
 
 test("duplicate copies and standardized generic ownership names cannot satisfy the eight-image requirement", async () => {

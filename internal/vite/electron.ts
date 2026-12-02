@@ -11,6 +11,7 @@ export const electronRequireBanner = [
 ].join("\n");
 
 const electronMainExternalPatterns = [
+  /^@huggingface\/transformers(?:\/.*)?$/,
   /^@folio\/sdk(?:\/.*)?$/,
   // Electron provides this built-in; ASAR readers need its unpatched file I/O.
   /^original-fs$/,
@@ -20,6 +21,7 @@ const electronMainExternalPatterns = [
   /^playwright(?:\/.*)?$/,
   /^playwright-core(?:\/.*)?$/,
   /^chromium-bidi(?:\/.*)?$/,
+  /^onnxruntime-node(?:\/.*)?$/,
   /^sharp(?:\/.*)?$/,
   // This CommonJS package reads __filename when creating its temporary files.
   // Keep Node's module wrapper instead of inlining it into the ESM bundle.
@@ -180,6 +182,7 @@ export function createElectronOptions(rootDir: string, development = false) {
         },
         build: {
           // Production cleanup must never remove chunks loaded by the dev app.
+          reportCompressedSize: false,
           ...(development ? { outDir: devDir } : {}),
           rollupOptions: {
             external: electronMainExternals,
@@ -205,6 +208,7 @@ export function createElectronOptions(rootDir: string, development = false) {
           },
         },
         build: {
+          reportCompressedSize: false,
           ...(development ? { outDir: devDir } : {}),
           rollupOptions: {
             output: {

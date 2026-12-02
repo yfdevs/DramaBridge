@@ -127,11 +127,10 @@ try {
   }
 
   await withReleaseVersion(new URL("../package.json", import.meta.url), async () => {
-    await run("pnpm", ["build:app"]);
     if (proxy.httpsProxy) {
       console.log(`Publishing GitHub assets through proxy: ${displayProxy(proxy.httpsProxy)}`);
     }
-    await run("node", ["scripts/package-electron-hoisted.mjs", "--win", "--publish", "never"]);
+    await run("node", ["scripts/package-electron-hoisted.mjs", "--build-app", "--win", "--publish", "never"]);
 
     const publishEnvironment = { ...process.env, NODE_USE_ENV_PROXY: "1" };
     delete publishEnvironment.NODE_OPTIONS;

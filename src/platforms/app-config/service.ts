@@ -14,10 +14,8 @@ export type GlobalAppConfig = {
   aiImageModel: string;
   aiCoverGenerationRetryAttempts: string;
   aiPosterFallbackEnabled: boolean;
-  ownershipLocalOcrEnabled: boolean;
   baiduNetdiskDownloadTimeoutMinutes: string;
-  baiduNetdiskCleanupPlayletAfterTaskSuccess: boolean;
-  baiduNetdiskAutoCleanupEnabled: boolean;
+  baiduNetdiskAutoConnectOnStartup: boolean;
   runDataRoot: string;
   localMaterialRoot: string;
 };
@@ -85,13 +83,13 @@ export const globalAppConfigService = {
   getExternalApiConfig: () => invokeGlobalAppConfig<ExternalApiConfigResult>("app:config:external-api:get"),
   getExternalApiStatus: () => invokeGlobalAppConfig<ExternalApiStatus>("app:config:external-api:status"),
   saveExternalApiConfig: (config: ExternalApiConfig) => invokeGlobalAppConfig<ExternalApiConfigResult>("app:config:external-api:save", config),
-  testLocalOcr: () => invokeGlobalAppConfig<{ available: boolean; message: string; latencyMs?: number }>("app:config:local-ocr:test"),
   getTheme: () => invokeGlobalAppConfig<AppTheme>("app:theme:get"),
   getConfig: () => invokeGlobalAppConfig<GlobalAppConfigResult>("app:config:get"),
   saveConfig: (config: GlobalAppConfig) =>
     invokeGlobalAppConfig<GlobalAppConfigResult>("app:config:save", config),
   testConfig: (config: GlobalAppConfig) =>
     invokeGlobalAppConfig<AiConfigTestResult>("app:config:test", config),
+  testLocalVision: () => invokeGlobalAppConfig<{ elapsedMs: number }>("app:config:test-local-vision"),
   openArkApiKeyPage: () => invokeGlobalAppConfig<void>("app:config:open-ark-api-key-page"),
   selectDirectory: (key: "runDataRoot" | "localMaterialRoot", currentPath?: string) =>
     invokeGlobalAppConfig<string | null>("app:config:select-directory", key, currentPath),

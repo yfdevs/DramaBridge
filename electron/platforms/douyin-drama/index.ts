@@ -21,7 +21,6 @@ import { cleanupBaiduNetdiskPlayletAfterTaskSuccess, ensureBaiduNetdiskShareDown
 import {
   assertGlobalDirectoriesConfigured,
   createConfiguredAiClient,
-  classifyConfiguredOwnershipLocally,
   getConfiguredAiImageModel,
   resolveGlobalPlatformDirectories,
 } from "../../global-app-config";
@@ -326,7 +325,6 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
         paidEpisodeStart: Number.parseInt(config.paidEpisodeStart, 10),
         taskPollIntervalMs: Number.parseFloat(config.taskPollIntervalSeconds) * 1_000,
         aiClientFactory: createConfiguredAiClient,
-        classifyOwnershipLocally: classifyConfiguredOwnershipLocally,
         aiImageModelFactory: getConfiguredAiImageModel,
         ensureBaiduNetdiskResource: (request: Parameters<typeof ensureBaiduNetdiskShareDownloaded>[0]) => ensureBaiduNetdiskShareDownloaded({
           ...request,

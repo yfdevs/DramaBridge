@@ -272,6 +272,7 @@ export type DouyinDramaRuntimeOptions = {
       minimumJianyingImages?: number;
     };
     requiredPosterImages?: number;
+    discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
     posterFallback?: { title?: string; summary: string };
     requiredAiProductionProofFiles?: number;

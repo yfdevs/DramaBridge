@@ -5,7 +5,10 @@ import path from "node:path";
 import type { DramaAiClient } from "@dramabridge/ai";
 import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import sharp from "sharp";
-import { isPosterRatioName, isResourceTitleImageName, recognizePosterCandidates } from "./poster-recognition.js";
+import { isMaterialVisionShadowEnabled, observeMaterialVision } from "./material-vision-shadow.js";
+export { classifyMaterialImage, compareMaterialImages, selectVisualPosters, testLocalImageRecognition } from "./material-vision.js";
+export { configureMaterialVisionShadow } from "./material-vision-shadow.js";
+import { isDedicatedPosterDirectory, isExplicitPosterFileName, recognizePosterCandidates } from "./poster-recognition.js";
 export { inspectImageGeneration, classifyImageGenerationMetadata } from "./image-forensics.js";
 export { recognizePosterCandidates } from "./poster-recognition.js";
 export { ensureRenamedPortraitPoster, ensureRenamedPortraitPosters, renamedPortraitPosterRecipe } from "./renamed-portrait-poster.js";
@@ -766,40 +769,48 @@ export async function findOwnershipProjectProofFiles(options: {
       if (timeout) clearTimeout(timeout);
     });
   };
-  for (const material of candidates) {
-    // Prefer the individual filename over an inherited folder label, and avoid
-    // unrelated platform words on ancestor paths outside the resource directory.
-    const namedKind = options.preferNamedKinds
-      ? classifyOwnershipProjectProofName(material.name) ?? classifyOwnershipProjectProofName(
-        path.relative(playletDir(options.root, options.resourceName), material.file),
-      )
-      : undefined;
-    classificationSource = "name";
-    const kind = namedKind ?? await classifyBeforeDeadline(material);
-    classified.push({
-      material,
-      kind,
-    });
-    options.onClassificationProgress?.({
-      completed: classified.length,
-      file: material.file,
-      kind,
-      total: candidates.length,
-      source: classificationSource,
-    });
-    if (
-      classified.filter((item) => item.kind === "jianying").length >= filesPerKind.jianying
-      && classified.filter((item) => item.kind === "juchuang").length >= filesPerKind.juchuang
-    ) break;
+  // Start shadow inference while the existing name/OCR/cloud classifier runs.
+  // Retain the files until the comparison is logged, including legacy failures.
+  const proofRoot = playletDir(options.root, options.resourceName);
+  const shadowInputs = isMaterialVisionShadowEnabled() ? await listLocalOwnershipMaterials({
+    root: options.root, resourceName: options.resourceName, includePortraitImages: true, deduplicateByContent: false,
+  }).catch(() => materials) : [];
+  const ruleFiles: string[] = [];
+  const shadow = observeMaterialVision("ownership", proofRoot, shadowInputs.map(x => x.file), ruleFiles, options.resourceName, true);
+  try {
+    for (const material of candidates) {
+      // Prefer the individual filename over an inherited folder label, and avoid
+      // unrelated platform words on ancestor paths outside the resource directory.
+      const namedKind = options.preferNamedKinds
+        ? classifyOwnershipProjectProofName(material.name) ?? classifyOwnershipProjectProofName(
+          path.relative(playletDir(options.root, options.resourceName), material.file),
+        )
+        : undefined;
+      classificationSource = "name";
+      const kind = namedKind ?? await classifyBeforeDeadline(material);
+      classified.push({
+        material,
+        kind,
+      });
+      options.onClassificationProgress?.({
+        completed: classified.length,
+        file: material.file,
+        kind,
+        total: candidates.length,
+        source: classificationSource,
+      });
+      if (
+        classified.filter((item) => item.kind === "jianying").length >= filesPerKind.jianying
+        && classified.filter((item) => item.kind === "juchuang").length >= filesPerKind.juchuang
+      ) break;
+    }
+    const selected = selectOwnershipProjectProofFiles(classified, filesPerKind);
+    ruleFiles.push(...selected.files);
+    return selected;
+  } finally {
+    const finish = await shadow;
+    finish?.();
   }
-
-  return selectOwnershipProjectProofFiles(classified, filesPerKind);
-}
-
-export function selectUniqueRootPortrait(files: LocalPosterImageFile[]): LocalPosterImageFile[] {
-  const portraits = files.filter(file => !/角色|头像|avatar/iu.test(file.name)
-    && (file.height ?? 0) > (file.width ?? 0));
-  return portraits.length === 1 ? portraits : [];
 }
 
 export async function listLocalPosterImages(options: {
@@ -809,100 +820,34 @@ export async function listLocalPosterImages(options: {
   includeAllMatches?: boolean;
 }): Promise<LocalPosterImageFile[]> {
   const resourceDir = options.rootIsResourceDir ? options.root : playletDir(options.root, options.resourceName);
-  const namedCandidates: LocalPosterImageFile[] = [];
-  const directoryCandidates: LocalPosterImageFile[] = [];
-  const rootCandidates: LocalPosterImageFile[] = [];
-  const contentCandidates: LocalPosterImageFile[] = [];
-  const titleCandidates: LocalPosterImageFile[] = [];
-  const resourceNames = [options.resourceName, path.basename(resourceDir)];
-  const seenFiles = new Set<string>();
-
+  const candidates: LocalPosterImageFile[] = [];
+  const namedDirectoryFiles = new Set<string>();
   for (const dir of await recursiveDirs(resourceDir)) {
-    const relativeDirectoryParts = path.relative(resourceDir, dir).split(path.sep);
-    if (relativeDirectoryParts.some((part) =>
-      part === dramaPosterOriginalImageDirectoryName || part === dramaPosterTextDirectoryName
-    )) continue;
-    const directoryScope = [path.basename(resourceDir), ...relativeDirectoryParts];
-    // Match remote discovery: explicit finished covers can live in 工程, but
-    // numbered proof images must not inherit a poster ancestor's meaning.
-    if (directoryScope.some(part => /ai制作证明/iu.test(part.replace(/\s+/g, "")))) continue;
-    const inOwnershipScope = directoryScope.some(isOwnershipDirectoryName);
-    const posterPattern = /封面|海报|漫剧封(?:[-_\s（(]|$)|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/i;
-    const proofPattern = /截图|截屏|证明|制作记录|生成记录|创作记录|制作过程|生成过程|创作过程|screenshot|screen[ _-]?shot|proof/iu;
-    const entries = (await readdir(dir, { withFileTypes: true }).catch(() => []))
-      .filter((entry) => entry.isFile() && ownershipImageExtensions.has(path.extname(entry.name).toLowerCase()) && !proofPattern.test(entry.name))
-      .sort((left, right) => left.name.localeCompare(right.name, "zh-CN", { numeric: true }));
-    const namedMatches = entries.filter((entry) => posterPattern.test(entry.name)
-      || isPosterRatioName(entry.name, posterPattern.test(path.basename(dir))));
-    const titleParts = relativeDirectoryParts.filter(Boolean);
-    const roleScope = titleParts.some(part => /角色头像|人物图片|人物形象|主形象|演员头像|avatar|^(?:角色|人物|演员)(?:素材|设定|信息)?$/iu.test(part));
-    const proofOnlyScope = titleParts.some(part => proofPattern.test(part) && !posterPattern.test(part));
-    const titleAllowed = !roleScope && !proofOnlyScope && (!inOwnershipScope
-      || titleParts.some(part => /工程/iu.test(part) || posterPattern.test(part)));
-    const titleMatches = titleAllowed ? entries.filter(entry => isResourceTitleImageName(entry.name, resourceNames)) : [];
-    const fromFileName = namedMatches.length > 0;
-    const fromDirectory = posterPattern.test(path.basename(dir)) && !proofPattern.test(path.basename(dir))
-      && (!inOwnershipScope || !isOwnershipDirectoryName(path.basename(dir)));
-    const fromTitle = !fromFileName && !fromDirectory && titleMatches.length > 0;
-    const fromRoot = !fromFileName && !fromDirectory && !fromTitle && dir === resourceDir && entries.length > 0
-      && !isOwnershipDirectoryName(path.basename(resourceDir)) && !/ai制作证明/i.test(path.basename(resourceDir));
-    const fromContent = !fromFileName && !fromDirectory && !fromTitle && inOwnershipScope;
-    let selectedEntries = fromTitle ? titleMatches : namedMatches;
-    if (fromContent) selectedEntries = entries;
-    if (fromRoot) selectedEntries = entries;
-    if (!fromFileName && fromDirectory) {
-      for (const entry of entries) {
-        const metadata = await sharp(path.join(dir, entry.name)).metadata().catch(() => undefined);
-        if (metadata?.width && metadata?.height) {
-          selectedEntries.push(entry);
-        }
-      }
-    }
-    for (const entry of selectedEntries) {
+    const parts = path.relative(resourceDir, dir).split(path.sep).filter(Boolean);
+    if (parts.some(part => part === dramaPosterOriginalImageDirectoryName || part === dramaPosterTextDirectoryName
+      || /ai制作证明|角色头像|人物形象|主形象|演员头像|avatar|^(?:角色|人物|场景|道具)(?:素材|原图|设定|图片|信息)?$/iu.test(part))) continue;
+    const screenshots = parts.some(part => /^(?:截图|工程截图|截屏)$/u.test(part));
+    const directoryName = path.basename(dir);
+    const coverDirectory = directoryName !== options.resourceName && isDedicatedPosterDirectory(directoryName);
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isFile() || !ownershipImageExtensions.has(path.extname(entry.name).toLowerCase())) continue;
+      if (screenshots && !isExplicitPosterFileName(entry.name)) continue;
       const file = path.join(dir, entry.name);
-      const resolved = path.resolve(file).toLowerCase();
-      if (seenFiles.has(resolved)) continue;
-      const fileStat = await stat(file).catch(() => undefined);
-      if (!fileStat?.isFile() || fileStat.size <= 0) continue;
+      const info = await stat(file).catch(() => undefined);
       const metadata = await sharp(file).metadata().catch(() => undefined);
-      if (fromRoot && (!metadata?.width || !metadata?.height)) continue;
-      const swapsOrientation = [5, 6, 7, 8].includes(metadata?.orientation ?? 1);
-      seenFiles.add(resolved);
-      (fromFileName ? namedCandidates : fromRoot ? rootCandidates : fromTitle ? titleCandidates : fromContent ? contentCandidates : directoryCandidates).push({
-        name: entry.name,
-        file,
-        size: fileStat.size,
-        width: swapsOrientation ? metadata?.height : metadata?.width,
-        height: swapsOrientation ? metadata?.width : metadata?.height,
-      });
+      if (!info?.size || !metadata?.width || !metadata.height) continue;
+      const swapped = [5, 6, 7, 8].includes(metadata.orientation ?? 1);
+      candidates.push({ file, name: entry.name, size: info.size,
+        width: swapped ? metadata.height : metadata.width, height: swapped ? metadata.width : metadata.height });
+      if (coverDirectory) namedDirectoryFiles.add(file);
     }
   }
-
-  const sortCandidates = (files: LocalPosterImageFile[]) => files.sort((left, right) =>
-    Number(!left.name.includes("海报")) - Number(!right.name.includes("海报"))
-    || left.name.localeCompare(right.name, "zh-CN", { numeric: true })
-    || left.file.localeCompare(right.file));
-  const sortedNamedCandidates = sortCandidates(namedCandidates);
-  const sortedDirectoryCandidates = sortCandidates(directoryCandidates).sort((left, right) =>
-    Number((right.height ?? 0) > (right.width ?? 0)) - Number((left.height ?? 0) > (left.width ?? 0)));
-  const selectedTitleCandidates = await recognizePosterCandidates(sortCandidates(titleCandidates), false, false, resourceNames);
-  const selectedRootCandidates = rootCandidates.length <= 1
-    ? rootCandidates.filter(file => !/角色|头像|avatar/iu.test(file.name))
-    : await recognizePosterCandidates(rootCandidates);
-  let selectedContentCandidates = await recognizePosterCandidates(contentCandidates, false);
-  if (!selectedContentCandidates.length) {
-    const mixedCoverCandidates = contentCandidates.filter(file => {
-      const parts = [path.basename(resourceDir), ...path.relative(resourceDir, path.dirname(file.file)).split(path.sep)];
-      return !parts.some(part => /角色|头像|人物形象|主形象|演员头像|avatar/iu.test(part))
-        && parts.some(part => /封面|海报|(?:^|[^a-z])(?:cover|poster)(?:[^a-z]|$)/iu.test(part));
-    });
-    selectedContentCandidates = await recognizePosterCandidates(mixedCoverCandidates, false, true);
-  }
-  if (options.includeAllMatches) {
-    return [...sortedNamedCandidates, ...sortedDirectoryCandidates, ...selectedTitleCandidates, ...selectedContentCandidates, ...selectedRootCandidates];
-  }
-  const selected = sortedNamedCandidates[0] ?? sortedDirectoryCandidates[0] ?? selectedTitleCandidates[0] ?? selectedContentCandidates[0] ?? selectedRootCandidates[0];
-  return selected ? [selected] : [];
+  candidates.sort((a, b) => Number(!a.name.includes("海报")) - Number(!b.name.includes("海报"))
+    || Number(b.height! > b.width!) - Number(a.height! > a.width!)
+    || a.name.localeCompare(b.name, "zh-CN", { numeric: true }) || a.file.localeCompare(b.file));
+  const selected = await recognizePosterCandidates(candidates, { root: resourceDir, title: options.resourceName, namedDirectoryFiles });
+  return options.includeAllMatches ? selected : selected.slice(0, 1);
 }
 
 export async function listLocalAiProductionProofFiles(options: {
@@ -1394,6 +1339,7 @@ export async function standardizeEpisodeFilesToRoot(options: {
   files: LocalEpisodeFile[];
   targetRoot: string;
   resourceName: string;
+  preserveOtherEpisodes?: boolean;
   onLog?: (message: string) => void;
 }) {
   const targetDir = playletDir(options.targetRoot, options.resourceName);
@@ -1410,7 +1356,7 @@ export async function standardizeEpisodeFilesToRoot(options: {
   if (sourceDir) {
     const sourceResolved = path.resolve(sourceDir);
     const targetResolved = path.resolve(targetDir);
-    if (sourceResolved.toLowerCase() !== targetResolved.toLowerCase() && !targetExists) {
+    if (!options.preserveOtherEpisodes && sourceResolved.toLowerCase() !== targetResolved.toLowerCase() && !targetExists) {
       await mkdir(path.dirname(targetDir), { recursive: true });
       try {
         await rename(sourceDir, targetDir);
@@ -1434,6 +1380,7 @@ export async function standardizeEpisodeFilesToRoot(options: {
     await mkdir(targetDir, { recursive: true });
   }
 
+  const standardizedIndexes = new Set(workingFiles.map(file => file.index));
   const standardPaths = new Set<string>();
   let movedCount = 0;
   let copiedCount = 0;
@@ -1456,6 +1403,7 @@ export async function standardizeEpisodeFilesToRoot(options: {
     if (!entry.isFile() || !isSupportedEpisodeVideoFileName(entry.name)) continue;
 
     const entryPath = path.join(targetDir, entry.name);
+    if (options.preserveOtherEpisodes && !standardizedIndexes.has(matchLocalEpisodeIndex(entry.name, options.resourceName) ?? -1)) continue;
     if (standardPaths.has(path.resolve(entryPath).toLowerCase())) continue;
     await rm(entryPath, { force: true });
   }

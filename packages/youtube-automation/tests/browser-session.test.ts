@@ -18,33 +18,19 @@ const dashboard = `https://studio.youtube.com/channel/${channel}`;
 test("ordinary video settings cannot be mistaken for Content ID controls or saved partially", async () => {
   let saves = 0;
   const missing = {
-    or() {
-      return this;
-    },
-    filter() {
-      return this;
-    },
-    count: async () => 0,
+    or() { return this; },
+    filter() { return this; },
+    isVisible: async () => false,
+    click: async () => { throw new Error("未找到权利管理入口"); },
   };
   const page = {
     url: () => youtubeVideoEditUrl("abcdefghijk"),
-    getByRole: (_role: string, options: { name: RegExp }) => {
-      if (options.name.test("保存"))
-        return {
-          waitFor: async () => {},
-          click: async () => {
-            saves++;
-          },
-        };
-      if (options.name.test("显示高级设置"))
-        return { isVisible: async () => true, click: async () => {} };
-      return missing;
-    },
+    getByText: () => missing,
+    locator: () => missing,
+    getByRole: (_role: string, options: { name: RegExp }) =>
+      options.name.test("保存") ? { click: async () => { saves++; } } : missing,
   };
-  await assert.rejects(
-    applyYoutubeBrowserRights(page as never, async () => {}),
-    /上传政策.*全球获利/,
-  );
+  await assert.rejects(applyYoutubeBrowserRights(page as never, async () => {}), /权利管理/);
   assert.equal(saves, 0);
   await assert.rejects(
     applyYoutubeBrowserRights(

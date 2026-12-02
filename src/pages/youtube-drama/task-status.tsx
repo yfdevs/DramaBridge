@@ -17,6 +17,7 @@ export const youtubeModeLabels: Record<string, string> = {
   merge: "合并人声版",
   mute: "合并静音版",
   episodes: "逐集人声版",
+  episodes_mute: "逐集静音版",
 };
 
 export const youtubeActiveStatuses = ["downloading", "processing", "uploading", "waiting"];

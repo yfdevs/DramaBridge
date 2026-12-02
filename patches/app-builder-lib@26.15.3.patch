@@ -1,0 +1,25 @@
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+index 92cac56e79f94f01525dd9ae007d8e866075de1b..756fe030bbf5e8cf347089a44208984e8375bb4a 100644
+--- a/out/targets/nsis/NsisTarget.js
++++ b/out/targets/nsis/NsisTarget.js
+@@ -84,7 +84,19 @@ class NsisTarget extends core_1.Target {
+             excluded: preCompressedFileExtensions == null ? null : preCompressedFileExtensions.map(it => `*${it}`),
+         };
+         const timer = (0, timer_1.time)(`nsis package, ${builder_util_1.Arch[arch]}`);
+-        await (0, archive_1.archive)(format, archiveFile, appOutDir, isBuildDifferentialAware ? (0, differentialUpdateInfoBuilder_1.configureDifferentialAwareArchiveOptions)(archiveOptions) : archiveOptions);
++        const compression = isBuildDifferentialAware ? (0, differentialUpdateInfoBuilder_1.configureDifferentialAwareArchiveOptions)(archiveOptions) : archiveOptions;
++        const createArchive = () => (0, archive_1.archive)(format, archiveFile, appOutDir, compression);
++        const cacheModule = process.env.DRAMABRIDGE_NSIS_ARCHIVE_MODULE;
++        if (cacheModule && this.name === "nsis" && arch === builder_util_1.Arch.x64 && isBuildDifferentialAware) {
++            await require(cacheModule)({
++                archiveFile, appOutDir, compression, createArchive,
++                executable: packager.appInfo.productFilename + ".exe",
++                compressArgs: (0, archive_1.compute7zCompressArgs)(format, compression),
++                get7za: require("../../toolsets/7zip").getPath7za,
++            });
++        } else {
++            await createArchive();
++        }
+         timer.end();
+         if (isBuildDifferentialAware && this.isWebInstaller) {
+             const data = await (0, differentialUpdateInfoBuilder_1.appendBlockmap)(archiveFile);

@@ -231,47 +231,8 @@ export async function uploadBaiduNetdiskDirectory(options: {
     );
     const remoteDirectory = plan.remoteDirectory;
     await options.onRemoteDirectorySelected?.(remoteDirectory);
-    const legacyPaths = new Set(plan.legacyDirectories.map((entry) => entry.path));
-    const deleteEntries = async (entries: RemoteUploadEntry[]) => {
-      for (const entry of entries) {
-        options.signal?.throwIfAborted();
-        if (
-          entry.path !== remoteDirectory &&
-          !entry.path.startsWith(remoteDirectory + "/") &&
-          !legacyPaths.has(entry.path)
-        )
-          throw new Error("拒绝清理当前二创版本范围以外的网盘文件");
-        const current = (await list(path.posix.dirname(entry.path), true)).find(
-          (file) => file.path === entry.path,
-        );
-        if (!current) continue;
-        if (!entry.fs_id || String(current.fs_id) !== String(entry.fs_id))
-          throw new Error(`网盘文件已变化，停止清理：${entry.path}`);
-        options.onProgress?.(`清理重复或冲突内容：${path.posix.basename(entry.path)}`);
-        await api(
-          "/api/filemanager",
-          { filelist: JSON.stringify([entry.path]) },
-          { opera: "delete", async: "2", onnest: "fail" },
-          `删除网盘文件：${entry.path}`,
-        );
-        directories.invalidate(entry.path);
-        let missing = false;
-        for (let attempt = 0; attempt < 20; attempt++) {
-          if (
-            !(await list(path.posix.dirname(entry.path), true)).some(
-              (file) => file.path === entry.path,
-            )
-          ) {
-            missing = true;
-            break;
-          }
-          await delay(Math.min(500 * 2 ** attempt, 5_000), undefined, { signal: options.signal });
-        }
-        if (!missing) throw new Error(`网盘尚未确认清理完成，请稍后重试：${entry.path}`);
-      }
-    };
+    if (plan.conflicts.length) throw new Error(`网盘版本目录存在冲突，已保留原文件：${plan.conflicts[0].path}`);
     if (plan.reuseFrom) {
-      if (plan.existing) await deleteEntries([plan.existing]);
       options.onProgress?.("复用已上传内容，恢复固定版本目录名");
       const current = (await list(parent, true)).find((file) => file.path === plan.reuseFrom!.path);
       if (!current || String(current.fs_id) !== String(plan.reuseFrom.fs_id))
@@ -307,7 +268,6 @@ export async function uploadBaiduNetdiskDirectory(options: {
       if (!renamed) throw new Error("网盘尚未确认版本目录重命名完成，请稍后重试");
       verifyFile.relocate(plan.reuseFrom.path, remoteDirectory);
     }
-    await deleteEntries(plan.conflicts);
     const existingDirectory = (await list(parent)).find((file) => file.path === remoteDirectory);
     const directory =
       existingDirectory ??
@@ -348,7 +308,7 @@ export async function uploadBaiduNetdiskDirectory(options: {
             reportReady();
             return;
           }
-          throw new Error(`网盘文件在预检后发生变化，请重试以清理冲突内容：${destination}`);
+          throw new Error(`网盘文件在预检后发生变化，已保留原文件，请核对：${destination}`);
         }
         const pre = await api(
           "/api/precreate",
@@ -675,17 +635,6 @@ export async function uploadBaiduNetdiskDirectory(options: {
       throw new Error("百度网盘未确认生成有效分享链接");
     // Keep the client task surface alive for the platform's minimum settle period.
     await new Promise((resolve) => setTimeout(resolve, 10_000));
-    // Old sibling attempts are outside the verified shared directory. Their
-    // cleanup is optional and must not discard an already-created share result.
-    // Required conflicts above remain blocking: never share mixed contents.
-    try {
-      await deleteEntries(plan.legacyDirectories);
-    } catch (error) {
-      options.signal?.throwIfAborted();
-      options.onProgress?.(
-        `上传及分享已完成，旧目录清理未完成，已保留：${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
     return { remotePath: remoteDirectory, shareUrl, extractionCode, verifiedEntries, fileShares };
   });
 }

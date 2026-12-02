@@ -18,13 +18,18 @@ class BrowserRightsTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = web_service.Store(self.root / 'data')
+        self.account_id = self.store.save_account('浏览器频道', upload_method='browser')['id']
 
     def task(self, **values):
+        if values.get('uploadMethod', 'browser') == 'browser':
+            values.update(accountId=self.account_id, uploadMethod='browser')
         return self.store.create(dict(resourceName='test', shareText='https://pan.baidu.com/s/test', **values))
 
     def test_task_defaults_and_boolean_validation(self):
         self.assertFalse(self.task()['payload']['rightsManagement'])
         self.assertTrue(self.task(rightsManagement=True)['payload']['rightsManagement'])
+        with self.assertRaisesRegex(ValueError, '仅适用于浏览器'):
+            self.task(uploadMethod='api', rightsManagement=True)
         for value in ('true', 1, None):
             with self.assertRaises(ValueError):
                 self.task(rightsManagement=value)
@@ -103,7 +108,7 @@ class BrowserRightsTests(unittest.TestCase):
                         patch.object(worker, 'run_pipeline', side_effect=uploaded), \
                         patch.object(worker, 'apply_browser_rights', side_effect=lambda *_: events.append('browser')):
                     worker.execute(self.store.claim())
-                self.assertEqual(events, ['preflight', 'upload', 'browser'] if enabled else ['upload'])
+                self.assertEqual(events, ['preflight', 'upload', 'browser'] if enabled else ['preflight', 'upload'])
                 self.assertEqual(self.store.get(task['id'])['status'], 'completed')
 
     def test_browser_preflight_failure_stops_download_and_upload(self):
@@ -141,7 +146,7 @@ class BrowserRightsTests(unittest.TestCase):
         with patch.object(desktop_bridge, 'call_parent') as call:
             worker.check_browser_credentials(task)
             worker.apply_browser_rights(task, 'abcdefghijk')
-        self.assertEqual(call.call_args.args, ('browser', dict(action='rights', accountId='default',
+        self.assertEqual(call.call_args.args, ('browser', dict(action='rights', accountId=self.account_id,
             taskId=task['id'], videoId='abcdefghijk')))
         self.assertEqual(call.call_args.kwargs['timeout'], 420)
 

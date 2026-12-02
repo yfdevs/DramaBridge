@@ -3,7 +3,7 @@ export type RepairSettings = { enabled: boolean; intervalMinutes: number; accoun
 export type RepairState = {
   running: boolean; stopping: boolean; message: string; error?: string; added: number; updated: number;
   lastSuccessAt?: string; nextRunAt?: string; accountName?: string;
-  checkpoints: Record<string, { nextPage: number; creatorUid: string; updatedAt: string }>;
+  checkpoints: Record<string, { nextPage: number; creatorUid: string; updatedAt: string; source?: "reviewed-dramas" }>;
   settings: RepairSettings;
   phase?: "preparing" | "login" | "scanning" | "writing" | "completed" | "stopped" | "failed";
   pages?: number; plannedPages?: number; currentPage?: number; platformTotal?: number;

@@ -1,5 +1,6 @@
 import type { ShortplayApplyRecord } from "../app/shortplay-manage-page.js";
 import type { PinduoduoUploadRecord, PinduoduoUploadRecordStage } from "./pinduoduo-upload-records-types.js";
+import type { PinduoduoUploadPlanOptions } from "./upload-checkpoint.js";
 
 /** Injected by the desktop platform. All durable task state lives in the backend. */
 export interface PinduoduoUploadStore {
@@ -14,7 +15,7 @@ export interface PinduoduoUploadStore {
   markReady(id: number): Promise<void>;
   markUploading(id: number): Promise<void>;
   markInterrupted(id: number): Promise<void>;
-  prepareUploadBatches(id: number, total: number, manifest: string): Promise<number>;
+  prepareUploadBatches(id: number, total: number, manifest: string, options?: PinduoduoUploadPlanOptions): Promise<number>;
   markPublishing(id: number, batch: number): Promise<void>;
   markUploadBatchPublished(id: number, count: number): Promise<void>;
   markUploaded(id: number): Promise<void>;

@@ -34,10 +34,8 @@ export function taobaoBaiduResourceRequest(
       && options.collectionUploadPlan.missingEpisodeNumbers.length < task.episodeCount
       ? options.collectionUploadPlan.missingEpisodeNumbers : undefined,
     requiredPosterImages: 0,
-    // Creating a collection also needs synopsis/poster materials when the share contains them.
-    downloadAssetMaterials: !options.collectionUploadPlan || !task.summary?.trim(),
-    forceAssetDownload: !options.collectionUploadPlan,
-    requireAllDiscoveredAssets: !options.collectionUploadPlan,
+    // The publisher can generate a cover and synopsis from the title alone.
+    downloadAssetMaterials: false,
     requiredMetadataTextFiles: 0,
   };
 }

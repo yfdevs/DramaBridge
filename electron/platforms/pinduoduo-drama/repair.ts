@@ -27,7 +27,8 @@ export const collectPinduoduoRepairInBackground: NonNullable<PinduoduoDramaRunti
   const { collectPinduoduoRejectedVideos } = await import("@dramabridge/pinduoduo-drama-automation");
   for (const pass of ["recent", "backfill"] as const) {
     signal.throwIfAborted();
-    const checkpoint = saved().get("checkpoints")[id];
+    const previous = saved().get("checkpoints")[id];
+    const checkpoint = previous?.source === "reviewed-dramas" ? previous : undefined;
     await collectPinduoduoRejectedVideos(options, {
       startPage: pass === "recent" ? 1 : Math.max(1, (checkpoint?.nextPage ?? 1) - 1),
       maxPages: pass === "recent" ? 5 : 20, signal,
@@ -43,7 +44,7 @@ export const collectPinduoduoRepairInBackground: NonNullable<PinduoduoDramaRunti
         const write = folioWriteQueue.then(async () => {
           signal.throwIfAborted();
           await upsertRepairVideos(table, videos);
-          if (pass === "backfill") saved().set("checkpoints", { ...saved().get("checkpoints"), [id]: { nextPage: progress.nextPage, creatorUid: progress.creatorUid, updatedAt: new Date().toISOString() } });
+          if (pass === "backfill") saved().set("checkpoints", { ...saved().get("checkpoints"), [id]: { nextPage: progress.nextPage, creatorUid: progress.creatorUid, updatedAt: new Date().toISOString(), source: "reviewed-dramas" } });
         });
         folioWriteQueue = write.catch(() => undefined);
         await write;

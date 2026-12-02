@@ -28,7 +28,6 @@ import { registerRuntimeAssetCleanupRoot } from '../../runtime-asset-cleanup'
 import {
   assertGlobalDirectoriesConfigured,
   createConfiguredAiClient,
-  classifyConfiguredOwnershipLocally,
   resolveGlobalPlatformDirectories,
 } from '../../global-app-config'
 
@@ -574,7 +573,6 @@ async function startRuntime() {
       save: (reports) => getStore().set('pendingTaskReports', reports),
     },
     ownershipAiClient: createConfiguredAiClient(),
-    classifyOwnershipLocally: classifyConfiguredOwnershipLocally,
     ensureBaiduNetdiskResource: (request) => ensureBaiduNetdiskShareDownloaded({
       ...request,
       requesterPlatform: "wechat-drama",

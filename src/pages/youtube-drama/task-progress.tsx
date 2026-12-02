@@ -1,3 +1,4 @@
+import { isEpisodeMode } from "./task-modes";
 import { OverflowText } from "@/components/ui/overflow-text";
 import {YoutubeOverallProgress} from "./overall-progress";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
@@ -90,7 +91,7 @@ export function YoutubeTaskProgress({
     !task.error &&
     Boolean(stage) &&
     ["downloading", "processing", "uploading"].includes(task.status);
-  const episodes = task.payload.mode === "episodes" && task.result?.episodeCount
+  const episodes = isEpisodeMode(task.payload.mode) && task.result?.episodeCount
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result.completedEpisodes ?? 0}/${task.result.episodeCount} 集`
     : undefined;
   if (compact) {

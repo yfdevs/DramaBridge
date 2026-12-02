@@ -75,3 +75,22 @@ test("deduplicates concurrent runtime stops", async () => {
   assert.equal(stopCalls, 1);
   assert.equal(controller.running, false);
 });
+
+test("keeps a replacement from starting after the cleanup grace period", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new RuntimeController<TestRuntime>();
+  const cleanup = deferred<void>();
+  await controller.start(async () => ({ stop: () => cleanup.promise }));
+  controller.stopInBackground();
+
+  const replacement = { stop: async () => undefined };
+  const factory = t.mock.fn(async () => replacement);
+  const rejected = assert.rejects(controller.start(factory), /仍在停止/);
+  t.mock.timers.tick(5_000);
+  await rejected;
+  assert.equal(factory.mock.callCount(), 0);
+
+  cleanup.resolve();
+  assert.equal(await controller.start(factory), replacement);
+  assert.equal(factory.mock.callCount(), 1);
+});

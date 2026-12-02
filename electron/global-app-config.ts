@@ -15,7 +15,6 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import sharp from "sharp";
 
-import { WindowsOwnershipOcr } from "./local-ownership-ocr";
 
 import { createValidatedStore } from "./core/config-store";
 import { emitIpcEvent, trpcIpc as ipcMain } from "./ipc";
@@ -42,10 +41,8 @@ export type GlobalAppConfig = {
   aiImageModel: string;
   aiCoverGenerationRetryAttempts: string;
   aiPosterFallbackEnabled: boolean;
-  ownershipLocalOcrEnabled: boolean;
   baiduNetdiskDownloadTimeoutMinutes: string;
-  baiduNetdiskCleanupPlayletAfterTaskSuccess: boolean;
-  baiduNetdiskAutoCleanupEnabled: boolean;
+  baiduNetdiskAutoConnectOnStartup: boolean;
   runDataRoot: string;
   localMaterialRoot: string;
 };
@@ -61,10 +58,8 @@ type StoredGlobalAppConfig = {
   aiImageModel: string;
   aiCoverGenerationRetryAttempts?: string;
   aiPosterFallbackEnabled?: boolean;
-  ownershipLocalOcrEnabled?: boolean;
   baiduNetdiskDownloadTimeoutMinutes?: string;
-  baiduNetdiskCleanupPlayletAfterTaskSuccess?: boolean;
-  baiduNetdiskAutoCleanupEnabled?: boolean;
+  baiduNetdiskAutoConnectOnStartup?: boolean;
   runDataRoot?: string;
   localMaterialRoot?: string;
 };
@@ -91,10 +86,8 @@ const defaultStoredConfig: StoredGlobalAppConfig = {
   aiImageModel: RECOMMENDED_AI_IMAGE_MODEL,
   aiCoverGenerationRetryAttempts: DEFAULT_AI_COVER_GENERATION_RETRY_ATTEMPTS,
   aiPosterFallbackEnabled: true,
-  ownershipLocalOcrEnabled: false,
   baiduNetdiskDownloadTimeoutMinutes: DEFAULT_BAIDU_NETDISK_DOWNLOAD_TIMEOUT_MINUTES,
-  baiduNetdiskCleanupPlayletAfterTaskSuccess: false,
-  baiduNetdiskAutoCleanupEnabled: false,
+  baiduNetdiskAutoConnectOnStartup: true,
   runDataRoot: "",
   localMaterialRoot: "",
 };
@@ -197,17 +190,12 @@ function normalizeGlobalAppConfig(config: Partial<GlobalAppConfig>): GlobalAppCo
       config.aiCoverGenerationRetryAttempts,
     ),
     aiPosterFallbackEnabled: normalizeBoolean(config.aiPosterFallbackEnabled, true),
-    ownershipLocalOcrEnabled: normalizeBoolean(config.ownershipLocalOcrEnabled, false),
     baiduNetdiskDownloadTimeoutMinutes: normalizePositiveNumberText(
       config.baiduNetdiskDownloadTimeoutMinutes,
       DEFAULT_BAIDU_NETDISK_DOWNLOAD_TIMEOUT_MINUTES,
     ),
-    baiduNetdiskCleanupPlayletAfterTaskSuccess: normalizeBoolean(
-      config.baiduNetdiskCleanupPlayletAfterTaskSuccess,
-      false,
-    ),
     runDataRoot: config.runDataRoot?.trim() ?? "",
-    baiduNetdiskAutoCleanupEnabled: normalizeBoolean(config.baiduNetdiskAutoCleanupEnabled, false),
+    baiduNetdiskAutoConnectOnStartup: normalizeBoolean(config.baiduNetdiskAutoConnectOnStartup, true),
     localMaterialRoot: config.localMaterialRoot?.trim() ?? "",
   };
 }
@@ -242,17 +230,12 @@ export function readGlobalAppConfig(): GlobalAppConfig {
       config.aiCoverGenerationRetryAttempts,
     ),
     aiPosterFallbackEnabled: normalizeBoolean(config.aiPosterFallbackEnabled, true),
-    ownershipLocalOcrEnabled: normalizeBoolean(config.ownershipLocalOcrEnabled, false),
     baiduNetdiskDownloadTimeoutMinutes: normalizePositiveNumberText(
       config.baiduNetdiskDownloadTimeoutMinutes,
       DEFAULT_BAIDU_NETDISK_DOWNLOAD_TIMEOUT_MINUTES,
     ),
-    baiduNetdiskCleanupPlayletAfterTaskSuccess: normalizeBoolean(
-      config.baiduNetdiskCleanupPlayletAfterTaskSuccess,
-      false,
-    ),
     runDataRoot: config.runDataRoot?.trim() ?? "",
-    baiduNetdiskAutoCleanupEnabled: normalizeBoolean(config.baiduNetdiskAutoCleanupEnabled, false),
+    baiduNetdiskAutoConnectOnStartup: normalizeBoolean(config.baiduNetdiskAutoConnectOnStartup, true),
     localMaterialRoot: config.localMaterialRoot?.trim() ?? "",
   };
 }
@@ -265,29 +248,12 @@ export function getConfiguredBaiduNetdiskDownloadTimeoutMs() {
   return Number.parseFloat(value) * 60 * 1000;
 }
 
-const ownershipOcr = new WindowsOwnershipOcr();
-
-export const classifyConfiguredOwnershipLocally = (file: string) =>
-  getStore().get("config").ownershipLocalOcrEnabled === true
-    ? ownershipOcr.classify(file)
-    : Promise.resolve("unknown" as const);
-
-export const stopLocalOwnershipOcr = () => ownershipOcr.stop();
-
 export function isAiPosterFallbackEnabled() {
   return normalizeBoolean(getStore().get("config").aiPosterFallbackEnabled, true);
 }
 
-export function isBaiduNetdiskPlayletCleanupEnabled() {
-  if (isBaiduNetdiskAutoCleanupEnabled()) return false;
-  return normalizeBoolean(
-    getStore().get("config").baiduNetdiskCleanupPlayletAfterTaskSuccess,
-    false,
-  );
-}
-
-export function isBaiduNetdiskAutoCleanupEnabled() {
-  return getStore().get("config").baiduNetdiskAutoCleanupEnabled === true;
+export function isBaiduNetdiskAutoConnectOnStartupEnabled() {
+  return normalizeBoolean(getStore().get("config").baiduNetdiskAutoConnectOnStartup, true);
 }
 
 function saveGlobalAppConfig(config: Partial<GlobalAppConfig>) {
@@ -304,12 +270,9 @@ function saveGlobalAppConfig(config: Partial<GlobalAppConfig>) {
     aiImageModel: normalized.aiImageModel,
     aiCoverGenerationRetryAttempts: normalized.aiCoverGenerationRetryAttempts,
     aiPosterFallbackEnabled: normalized.aiPosterFallbackEnabled,
-    ownershipLocalOcrEnabled: normalized.ownershipLocalOcrEnabled,
     baiduNetdiskDownloadTimeoutMinutes: normalized.baiduNetdiskDownloadTimeoutMinutes,
-    baiduNetdiskCleanupPlayletAfterTaskSuccess:
-      normalized.baiduNetdiskCleanupPlayletAfterTaskSuccess,
     runDataRoot: normalized.runDataRoot,
-    baiduNetdiskAutoCleanupEnabled: normalized.baiduNetdiskAutoCleanupEnabled,
+    baiduNetdiskAutoConnectOnStartup: normalized.baiduNetdiskAutoConnectOnStartup,
     localMaterialRoot: normalized.localMaterialRoot,
   });
 
@@ -472,7 +435,6 @@ export function registerGlobalAppConfigHandlers(
   ipcMain.handle("app:theme:get", () => normalizeTheme(getStore().get("config").theme));
 
   ipcMain.handle("app:config:get", () => configResult());
-  ipcMain.handle("app:config:local-ocr:test", () => ownershipOcr.test());
   const externalApiResult = () => ({ config: readExternalApiConfig(),
     status: options.getExternalApiStatus?.() ?? { running: false } });
   let externalApiSave: Promise<unknown> = Promise.resolve();
@@ -512,6 +474,10 @@ export function registerGlobalAppConfigHandlers(
   });
   ipcMain.handle("app:config:test", (_event, config: Partial<GlobalAppConfig>) => {
     return testAiConfig(config);
+  });
+  ipcMain.handle("app:config:test-local-vision", async () => {
+    const { testLocalImageRecognition } = await import("@dramabridge/media-assets");
+    return testLocalImageRecognition();
   });
   ipcMain.handle("app:config:open-ark-api-key-page", () => shell.openExternal(ARK_API_KEY_URL));
   ipcMain.handle(

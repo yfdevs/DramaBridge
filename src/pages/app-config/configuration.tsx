@@ -15,7 +15,6 @@ import {
 } from "@/pages/shared/configuration-page";
 import { globalAppConfigService, type AppTheme, type GlobalAppConfig } from "@/platforms/app-config/service";
 import { ExternalApiConfiguration } from "./external-api";
-import { BaiduAutoCleanupStatus } from "./baidu-auto-cleanup";
 import { cn } from "@/lib/utils";
 
 const emptyConfig: GlobalAppConfig = {
@@ -29,10 +28,8 @@ const emptyConfig: GlobalAppConfig = {
   aiImageModel: "doubao-seedream-5-0-flash-260915",
   aiCoverGenerationRetryAttempts: "3",
   aiPosterFallbackEnabled: true,
-  ownershipLocalOcrEnabled: false,
   baiduNetdiskDownloadTimeoutMinutes: "60",
-  baiduNetdiskCleanupPlayletAfterTaskSuccess: false,
-  baiduNetdiskAutoCleanupEnabled: false,
+  baiduNetdiskAutoConnectOnStartup: true,
   runDataRoot: "",
   localMaterialRoot: "",
 };
@@ -70,42 +67,20 @@ const sections = {
     description: "",
     fields: [
       {
+        kind: "switch",
+        key: "baiduNetdiskAutoConnectOnStartup",
+        label: "启动时自动连接",
+        description: "保存后下次启动生效。未连接时启动网盘，必要时重启网盘以建立连接",
+        activeLabel: "已开启",
+        inactiveLabel: "已关闭",
+      },
+      {
         key: "baiduNetdiskDownloadTimeoutMinutes",
         label: "下载时限",
         description: "单个资源下载超时后，任务失败",
         type: "number",
         suffix: "分钟",
         min: 1,
-      },
-      {
-        kind: "switch",
-        key: "baiduNetdiskCleanupPlayletAfterTaskSuccess",
-        label: "任务成功后清理文件",
-        description: "仅清理本次任务的网盘文件。开启容量自动清理后，由容量规则接管",
-        activeLabel: "自动清理",
-        inactiveLabel: "保留文件",
-      },
-      {
-        kind: "switch",
-        key: "baiduNetdiskAutoCleanupEnabled",
-        label: "按容量自动清理",
-        description: "用量超过 80% 时，清理所有符合条件的旧目录，直至本轮清理完成。当天素材、使用中的目录和回收站内容会保留",
-        activeLabel: "已开启",
-        inactiveLabel: "已关闭",
-      },
-    ],
-  },
-  ocr: {
-    title: "本机图片识别",
-    description: "用于区分剪映和 AI 剧创工程截图",
-    fields: [
-      {
-        kind: "switch",
-        key: "ownershipLocalOcrEnabled",
-        label: "优先使用本机识别",
-        description: "本机识别不了时，改用 AI",
-        activeLabel: "已开启",
-        inactiveLabel: "已关闭",
       },
     ],
   },
@@ -224,7 +199,7 @@ function ConfigurationCategory({ title, children }: {
 }) {
   return (
     <section aria-label={title} className="space-y-2 not-first:border-t not-first:border-border/60 not-first:pt-3">
-      <p aria-hidden="true" className="text-xs text-muted-foreground">{title}</p>
+      <h2 className="text-sm font-medium">{title}</h2>
       <div className="grid gap-3.5">{children}</div>
     </section>
   );
@@ -243,18 +218,18 @@ export function GlobalConfigurationPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const [testing, setTesting] = useState(false);
-  const [testingOcr, setTestingOcr] = useState(false);
-  const [ocrMessage, setOcrMessage] = useState("");
-  const testLocalOcr = async () => {
-    setTestingOcr(true);
-    setOcrMessage("");
+  const [testingVision, setTestingVision] = useState(false);
+  const [visionMessage, setVisionMessage] = useState("");
+  const testLocalVision = async () => {
+    setTestingVision(true);
+    setVisionMessage("");
     try {
-      const result = await globalAppConfigService.testLocalOcr();
-      setOcrMessage(result.message);
-    } catch {
-      setOcrMessage("测试未完成，请稍后重试。任务会自动使用 AI");
+      const { elapsedMs } = await globalAppConfigService.testLocalVision();
+      setVisionMessage(`测试通过。素材分类可用，已读出剧名“山海之间”，耗时 ${(elapsedMs / 1000).toFixed(1)} 秒。`);
+    } catch (error) {
+      setVisionMessage(`测试失败。 ${error instanceof Error ? error.message : String(error)}`);
     } finally {
-      setTestingOcr(false);
+      setTestingVision(false);
     }
   };
   const returnRoute = returnRouteFromLocationState(location.state);
@@ -306,7 +281,7 @@ export function GlobalConfigurationPage() {
             : field,
         )}
         footer={
-          key === "baidu" ? <BaiduAutoCleanupStatus enabled={String(configState.config.baiduNetdiskAutoCleanupEnabled) === "true"} /> : key === "ai" ? (
+          key === "ai" ? (
             <div className="flex flex-wrap justify-end gap-2">
               <Button
                 className="w-fit"
@@ -331,22 +306,6 @@ export function GlobalConfigurationPage() {
                 {testing ? "连接中…" : "测试连接"}
               </Button>
             </div>
-          ) : key === "ocr" ? (
-            <div className="flex flex-wrap items-center justify-end gap-3">
-              <p role="status" className="text-sm text-muted-foreground">
-                {ocrMessage}
-              </p>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={configState.loading || testingOcr}
-                onClick={() => {
-                  void testLocalOcr();
-                }}
-              >
-                {testingOcr ? "测试中…" : "测试本机识别"}
-              </Button>
-            </div>
           ) : undefined
         }
         section={section}
@@ -368,24 +327,32 @@ export function GlobalConfigurationPage() {
       onDiscard={configState.discardChanges}
       onSave={configState.persistConfig}
     >
-      <ConfigurationCategory title="通用设置">
+      <ConfigurationCategory title="基础设置">
         <ThemeConfiguration
           theme={configState.config.theme}
           disabled={configState.loading}
           onChange={(theme) => configState.updateConfig("theme", theme)}
         />
+      </ConfigurationCategory>
+      <ConfigurationCategory title="文件与网盘">
         {renderSection("storage")}
-      </ConfigurationCategory>
-      <ConfigurationCategory title="下载与网盘">
         {renderSection("baidu")}
-        <ExternalApiConfiguration />
       </ConfigurationCategory>
-      <ConfigurationCategory title="识别与生成">
-        {renderSection("ocr")}
+      <ConfigurationCategory title="AI 与图片识别">
+        <ConfigPanelSection title="本地图片识别" description="">
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+            <p className="text-xs leading-relaxed text-muted-foreground">使用内置样例，检查素材分类和剧名识别是否正常</p>
+            <Button className="shrink-0" type="button" size="sm" variant="outline" disabled={configState.loading || testingVision} onClick={testLocalVision}>
+              {testingVision ? "正在测试…" : "测试识别"}
+            </Button>
+          </div>
+          <p role="status" aria-live="polite" className="break-words text-sm leading-relaxed empty:hidden">{visionMessage}</p>
+        </ConfigPanelSection>
         {renderSection("ai")}
       </ConfigurationCategory>
-      <ConfigurationCategory title="数据连接">
+      <ConfigurationCategory title="服务与接口">
         <ConfigSection config={configState.config} section={sections.backend} fields={sections.backend.fields} onChange={configState.updateConfig} />
+        <ExternalApiConfiguration />
       </ConfigurationCategory>
     </ConfigurationPageFrame>
   );

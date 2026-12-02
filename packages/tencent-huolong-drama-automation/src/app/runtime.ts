@@ -19,6 +19,8 @@ import {
 } from "../shared/logger.js";
 import {
   materialRoot,
+  minimumTencentHuolongProductionProcessFiles,
+  resolveTencentHuolongProductionProcessFiles,
   validateTencentHuolongTaskMaterialReferences,
 } from "../shared/local-materials.js";
 import type {
@@ -72,17 +74,15 @@ async function ensureResource(
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
+      const proofs = await resolveTencentHuolongProductionProcessFiles(task, options);
       return await options.ensureBaiduNetdiskResource({
         shareText: link,
         resourceName: task.originalTitle,
         localEpisodeVideoRoot: materialRoot(options),
         episodeCount: task.playlet.episodeCount,
         requiredPosterImages: 1,
-        // Existing episodes/posters do not prove that project screenshots have
-        // finished downloading. Scan and wait for the full discovered asset set.
         downloadAssetMaterials: true,
-        forceAssetDownload: true,
-        requireAllDiscoveredAssets: true,
+        discoverProofs: proofs.length < minimumTencentHuolongProductionProcessFiles ? "production" : undefined,
         posterFallback: { title: task.playlet.title, summary: task.playlet.summary },
       });
     } catch (error) {
@@ -126,6 +126,9 @@ async function runTask(
       },
       async () => {
         baiduNetdiskResource = await ensureTencentHuolongTaskResource(task, options);
+        if (page.isClosed()) {
+          throw new Error("素材准备结束时任务页已关闭：Target page, context or browser has been closed");
+        }
         await runTencentHuolongPublishTask(page, context, task, options);
       },
     );
@@ -144,6 +147,7 @@ async function runTask(
       status: "succeeded",
       updatedAt: new Date().toISOString(),
     });
+    return true;
   } catch (error) {
     const message = formatAutomationErrorReport(error, {
       fallbackMessage: "腾讯火龙漫剧任务提交失败，未获取到具体错误原因",
@@ -176,9 +180,9 @@ async function runTask(
     );
     errorLog(
       options,
-      `[tencent-huolong-drama] 失败诊断目录：${diagnostics?.directory ?? "不可用"}`,
+      `[tencent-huolong-drama] 任务 ${task.accountTaskId} 执行失败：${errorMessage(error)}；诊断目录：${diagnostics?.directory ?? "不可用"}`,
     );
-    throw error;
+    return false;
   } finally {
     releaseLocalMaterial(baiduNetdiskResource);
   }
@@ -230,25 +234,22 @@ export async function startTencentHuolongDramaRuntime(
         });
         if (task) {
           const taskPage = await activeContext.newPage();
-          let taskFailed = false;
+          let succeeded = false;
           log(
             options,
             `[tencent-huolong-drama] 已打开独立任务标签页：accountTaskId=${task.accountTaskId}`,
           );
           try {
-            await runTask(taskPage, activeContext, task, options, (value) => {
+            succeeded = await runTask(taskPage, activeContext, task, options, (value) => {
               lastTask = value;
             });
-          } catch (error) {
-            taskFailed = true;
-            throw error;
           } finally {
             if (taskPage.isClosed()) {
               log(
                 options,
                 `[tencent-huolong-drama] 任务标签页已被关闭：accountTaskId=${task.accountTaskId}`,
               );
-            } else if (!taskFailed || options.closeFailedTaskPages === true) {
+            } else if (succeeded || options.closeFailedTaskPages === true) {
               await taskPage.close().catch(() => undefined);
               log(
                 options,
@@ -291,6 +292,9 @@ export async function startTencentHuolongDramaRuntime(
       };
     },
     async stop() {
+      log(options, "[tencent-huolong-drama] 开始停止运行时", {
+        accountTaskId: lastTask?.status === "running" ? lastTask.accountTaskId : undefined,
+      });
       running = false;
       wake?.();
       if (context) await saveCredentialState(context, options).catch(() => undefined);

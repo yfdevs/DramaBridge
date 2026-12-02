@@ -13,7 +13,7 @@ import { uploadBaiduNetdiskDirectory } from "../../src/workflows/upload-director
 import type { RemoteVerifiedFile } from "../../src/workflows/upload-verification.js";
 
 test(
-  "verifies uploads, reuses a legacy attempt under the canonical name, and cleans only this version duplicates",
+  "verifies uploads, reuses a legacy attempt under the canonical name, and preserves cloud files",
   { timeout: 120_000 },
   async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "baidu-upload-"));
@@ -431,6 +431,11 @@ test(
       files.set(unrelated, folder(unrelated));
       const uploadCountBefore = uploadedIndexes.length;
       let selected = "";
+      await assert.rejects(uploadBaiduNetdiskDirectory(options), /网盘版本目录存在冲突/);
+      assert.ok(files.has(base + "/未知.txt"));
+      assert.deepEqual(deletedPaths, []);
+      // Simulate the owner moving the conflicting folder before retrying.
+      moveTree(base, base + "-保留");
       const isolated = await uploadBaiduNetdiskDirectory({
         ...options,
         preferredRemoteDirectory: legacy,
@@ -447,7 +452,7 @@ test(
         "legacy uploaded files are reused without retransmission",
       );
       assert.ok(!files.has(`${base}/未知.txt`));
-      assert.ok(!files.has(legacy) && !files.has(base + "汇总"));
+      assert.ok(!files.has(legacy) && files.has(base + "汇总"));
       assert.ok(files.has(unrelated), "other dramas and versions are preserved");
       assert.ok(!deletedPaths.includes(unrelated));
       assert.equal(shares, 2);
@@ -473,11 +478,9 @@ test(
         "https://pan.baidu.com/s/1test3",
         "optional cleanup cannot lose the completed share",
       );
-      assert.equal(deniedDeletes, 1, "identity verification is never retried");
-      assert.ok(files.has(legacy), "denied cleanup retains the old directory");
-      assert.ok(
-        messages.some((message) => /上传及分享已完成.*清理未完成.*errno=132/.test(message)),
-      );
+      assert.equal(deniedDeletes, 0);
+      assert.ok(files.has(legacy));
+      assert.deepEqual(deletedPaths, []);
       // A different version contains identical bytes under different names.
       // It must copy inside Baidu, without new multipart transfers/readbacks.
       const nextLocal = path.join(directory, "next-version");

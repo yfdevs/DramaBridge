@@ -51,10 +51,6 @@ async function downloadResource(task: ClaimedWeiboDramaTask, options: WeiboDrama
         localEpisodeVideoRoot: options.localEpisodeVideoRoot,
         episodeCount: task.playlet.episodeCount,
         requiredPosterImages: 1,
-        // Probe the share even when episodes/poster are cached. Optional proofs
-        // must be discovered and downloaded before deciding to use the cover fallback.
-        forceAssetDownload: true,
-        requireAllDiscoveredAssets: true,
         mergeOwnershipMaterials: false,
         posterFallback: { title: task.playlet.title, summary: task.playlet.summary },
       });

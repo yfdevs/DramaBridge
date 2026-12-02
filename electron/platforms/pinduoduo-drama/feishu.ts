@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { FeishuTables, TableSnapshot } from "@dramabridge/feishu";
 import type { PinduoduoUploadStore } from "@dramabridge/pinduoduo-drama-automation";
+import { checkPinduoduoUploadCheckpoint } from "../../../packages/pinduoduo-drama-automation/src/storage/upload-checkpoint";
 import { PINDUODUO_DEFAULT_SOURCE_TABLE_URL } from "../../../src/platforms/pinduoduo-drama/defaults";
 import { PinduoduoSourceTable, PINDUODUO_FULL_SOURCE_URL } from "./source-table";
 
@@ -57,6 +58,7 @@ const recordSchema = z.object({
 });
 const metaSchema = z.object({
   version: z.literal(1), record: recordSchema, manifest: z.string().optional(),
+  manifestUpgrade: z.unknown().optional(),
   pendingPublishBatch: z.number().int().positive().optional(),
   confirmedRequired: z.boolean().optional(),
   sourceTableUrl: z.string().optional(), sourceRow: z.number().int().positive().optional(),
@@ -162,7 +164,7 @@ export class PinduoduoFeishuTables {
     });
   }
   forAccount(account: PinduoduoFeishuAccount): PinduoduoUploadStore {
-    const update = async (id: number, change: (meta: Meta) => void) => this.serial(async () => {
+    const update = async (id: number, change: (meta: Meta) => void | Promise<void>) => this.serial(async () => {
       const { table, c, rows } = await this.snapshot();
       const matches = rows.filter(row => row.meta?.record.accountProfileName === account.name && row.meta.record.platformApplyId === id);
       if (matches.length !== 1) throw new Error(`飞书任务“${account.name}/${id}”不存在或重复，已停止回写`);
@@ -170,7 +172,7 @@ export class PinduoduoFeishuTables {
       // Visible edits can pause retries, but must not fabricate completed checkpoints.
       const label = row.values[c["状态"]];
       if (label === "待处理" && meta.record.status === "FAILED" && !meta.confirmedRequired) meta.record.attempts = 0;
-      change(meta); meta.record.updatedAt = new Date().toISOString();
+      await change(meta); meta.record.updatedAt = new Date().toISOString();
       await this.write(table, row.number, c, meta);
     });
     const records = async () => {
@@ -290,11 +292,12 @@ export class PinduoduoFeishuTables {
         meta.confirmedRequired = !!meta.pendingPublishBatch;
         meta.record.errorMessage = meta.pendingPublishBatch ? "发布时服务停止，请核对平台结果后人工处理" : undefined;
       }),
-      prepareUploadBatches: async (id, total, manifest) => {
+      prepareUploadBatches: async (id, total, manifest, options) => {
         let completed = 0;
-        await update(id, meta => {
+        await update(id, async meta => {
           completed = meta.record.uploadedBatchCount ?? 0;
-          if (completed && (meta.manifest !== manifest || meta.record.totalBatchCount !== total)) throw new Error("本地素材或批次已变化，不能继续断点上传，请人工核对");
+          const upgrade = await checkPinduoduoUploadCheckpoint({ manifest: meta.manifest, totalBatchCount: meta.record.totalBatchCount, uploadedBatchCount: completed, pendingPublishBatch: meta.pendingPublishBatch }, total, manifest, options);
+          if (upgrade) meta.manifestUpgrade = upgrade;
           meta.manifest = manifest; meta.record.totalBatchCount = total;
         }); return completed;
       },

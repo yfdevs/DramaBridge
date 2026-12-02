@@ -1,7 +1,7 @@
 import type { FolioTable, TableSnapshot } from "@dramabridge/folio";
-import { pinduoduoRepairKey, pinduoduoRepairStatuses, rejectionTags, type PinduoduoRepairVideo } from "../../../packages/pinduoduo-drama-automation/src/repair/records";
+import { pinduoduoRepairKey, pinduoduoRepairStatuses, pinduoduoRepairProblemTypes, rejectionTags, type PinduoduoRepairVideo } from "../../../packages/pinduoduo-drama-automation/src/repair/records";
 
-export const repairHeaders = ["归属主体", "剧名", "第几集", "总集数", "视频标题", "视频ID", "原因类型", "拒绝原因", "处理状态", "分析与修改方案", "修复文件", "补传视频ID", "处理备注", "发布时间", "采集时间", "视频链接"];
+export const repairHeaders = ["归属主体", "剧名", "审核是否通过", "第几集", "总集数", "视频标题", "视频ID", "视频状态", "原因类型", "拒绝原因", "处理状态", "分析与修改方案", "修复文件", "补传视频ID", "处理备注", "发布时间", "采集时间", "视频链接"];
 export const repairEditableHeaders = ["处理状态", "分析与修改方案", "修复文件", "补传视频ID", "处理备注"] as const;
 
 const obsoleteHeaders = ["记录主键", "创作者UID", "创作者", "来源账号", "集数", "平台状态", "原因分类", "平台状态码", "封面链接", "后台地址", "首次采集时间", "最后采集时间", "原因指纹", "原因变更时间", "负责人", "优先级", "AI定位结果", "本地视频文件"];
@@ -81,14 +81,13 @@ async function formatRepairCells(table: FolioTable, keys?: Set<string>) {
     sheet = (await table.client.getWorksheet(table.worksheetId)).worksheet;
   }
   const column = snapshot.headers.indexOf("原因类型");
-  const previous = sheet.validations?.find(rule => rule.id === "pinduoduo-repair-reason-tags");
-  const tags = [...new Set([...(previous?.options ?? []), ...rows.flatMap(row => (row.fields["原因类型"] ?? "").split("\n").filter(Boolean))])];
-  const colors = ["#c2e5ff", "#ffe0c2", "#e4defc", "#c4e8d1", "#f9d8e1", "#e0e1e6"];
-  const optionColors = Object.fromEntries(tags.map(tag => [tag, colors[[...tag].reduce((value, character) => value + character.charCodeAt(0), 0) % colors.length]!]));
+  const tags = [...pinduoduoRepairProblemTypes];
+  const colors = ["#ffe0d2", "#e4defc", "#f9d8e1", "#fff0c2", "#c7e9e7", "#e0e1e6"];
+  const optionColors = Object.fromEntries(tags.map((tag, index) => [tag, colors[index]!]));
   await table.client.updateWorksheet(table.worksheetId, { expectedRevision: sheet.revision,
     validations: [...(sheet.validations ?? []).filter(rule => rule.id !== "pinduoduo-repair-reason-tags"), {
       id: "pinduoduo-repair-reason-tags", top: 1, bottom: 100000, left: column, right: column,
-      type: "list", options: tags, optionColors, showColors: true, multiple: true, strict: false, hint: "可多选，也可输入新类型",
+      type: "list", options: tags, optionColors, showColors: true, multiple: true, strict: true, hint: "仅选参照表六类；无法对应时留空，查看拒绝原因后人工确认",
     }],
   });
 }
@@ -125,7 +124,9 @@ export async function upsertRepairVideos(table: FolioTable, videos: PinduoduoRep
     const reason = video.memo ?? "";
     const title = video.desc || video.title || "";
     const values: Record<string, string> = {
-      视频ID: key, 归属主体: video.subjectName, 视频标题: title, 拒绝原因: reason, 视频链接: video.mediaUrl ?? "",
+      视频ID: key, 归属主体: video.subjectName, 视频标题: title, 拒绝原因: reason, 视频链接: video.mediaUrl ?? old?.fields["视频链接"] ?? "",
+      审核是否通过: video.dramaAuditStatus ?? old?.fields["审核是否通过"] ?? "未核实",
+      视频状态: video.videoStatus ?? old?.fields["视频状态"] ?? "未核实",
       剧名: video.dramaTitle ?? old?.fields["剧名"] ?? "", 第几集: video.episodeNumber ? String(video.episodeNumber) : old?.fields["第几集"] ?? "",
       总集数: video.episodeCount ? String(video.episodeCount) : old?.fields["总集数"] ?? "",
       原因类型: rejectionTags(reason).join("\n"), 发布时间: repairDateSerial(video.publishTime), 采集时间: repairDateSerial(video.collectedAt),
@@ -149,6 +150,16 @@ export async function upsertRepairVideos(table: FolioTable, videos: PinduoduoRep
     const missing = additions.filter(row => !freshKeys.has(row["视频ID"]));
     revision = fresh.revision;
     if (missing.length) {
+      const worksheet = (await table.client.getWorksheet(table.worksheetId)).worksheet;
+      if (worksheet.revision !== revision) throw new Error("新增记录前表格已变更，请重试");
+      const requiredRows = Math.max(1, ...fresh.rows.map(row => row.number)) + missing.length;
+      if (requiredRows > worksheet.rows.length) {
+        const expanded = await table.client.updateStructure(table.worksheetId, {
+          op: "insert_row", index: worksheet.rows.length, count: requiredRows - worksheet.rows.length,
+          expectedRevision: revision,
+        });
+        revision = expanded.worksheet.revision;
+      }
       const result = await table.client.appendRecords(table.worksheetId, missing, { expectedWorksheetRevision: revision });
       if (result.conflicts.length) throw new Error("新增记录时发生 Folio 协作冲突，请重新采集");
     }
@@ -237,15 +248,42 @@ export async function configureRepairTable(table: FolioTable) {
     if (written.conflicts.length) throw new Error("新增列时发生协作冲突，请重试");
   }
   await orderRepairColumns(table);
-  const snapshot = await table.read(); repairRows(snapshot);
+  let snapshot = await table.read();
+  const unknownAudit = repairRows(snapshot).filter(row => !row.fields["审核是否通过"]).map(row => ({ rowNumber: row.number, values: { 审核是否通过: "未核实" } }));
+  if (unknownAudit.length) {
+    const written = await table.client.updateRecords(table.worksheetId, unknownAudit, { expectedWorksheetRevision: snapshot.revision });
+    if (written.conflicts.length) throw new Error("初始化审核列时发生协作冲突，请重试");
+    snapshot = await table.read();
+  }
   const sheet = (await table.client.getWorksheet(table.worksheetId)).worksheet;
   const column = snapshot.headers.indexOf("处理状态");
   await table.client.updateWorksheet(table.worksheetId, {
     expectedRevision: sheet.revision, frozenRows: 1,
-    validations: [...(sheet.validations ?? []).filter(rule => rule.id !== "pinduoduo-repair-status"), {
+    validations: [...(sheet.validations ?? []).filter(rule => !["pinduoduo-repair-status", "pinduoduo-repair-audit"].includes(rule.id)), {
       id: "pinduoduo-repair-status", top: 1, left: column, bottom: Math.max(100000, sheet.rows.length - 1), right: column,
       type: "list", options: [...pinduoduoRepairStatuses], strict: true,
+    }, {
+      id: "pinduoduo-repair-audit", top: 1, left: snapshot.headers.indexOf("审核是否通过"), bottom: 100000, right: snapshot.headers.indexOf("审核是否通过"),
+      type: "list", options: ["审核通过", "审核未通过", "未核实"], strict: true, showColors: true,
+      optionColors: { "审核通过": "#c7e9d3", "审核未通过": "#f9d8e1", "未核实": "#e0e1e6" },
     }],
   });
+  await alignRepairReasonTypes(table);
   await formatRepairCells(table);
+}
+
+/** Collapse historical sub-tags without changing rejection text or human work. */
+export async function alignRepairReasonTypes(table: FolioTable) {
+  const snapshot = await table.read();
+  const updates = repairRows(snapshot).flatMap(row => {
+    const current = row.fields["原因类型"] ?? "";
+    const next = [...new Set((current ? current.split("\n").filter(Boolean) : [row.fields["拒绝原因"] ?? ""]).flatMap(rejectionTags))].join("\n");
+    // Preserve a legacy unclassified tag if this row has no original reason.
+    return next === current ? [] : [{ rowNumber: row.number, values: {
+      原因类型: next, ...(!row.fields["拒绝原因"] && current ? { 拒绝原因: current } : {}),
+    } }];
+  });
+  if (!updates.length) return;
+  const result = await table.client.updateRecords(table.worksheetId, updates, { expectedWorksheetRevision: snapshot.revision });
+  if (result.conflicts.length) throw new Error("问题类型对齐时发生协作冲突，请刷新后重试");
 }

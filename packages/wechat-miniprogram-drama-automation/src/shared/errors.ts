@@ -139,9 +139,8 @@ export function classifyError(error: unknown, fallbackType = ErrorType.Unknown):
     };
   }
 
-  const matchedRule = errorTypeRules.find(
-    ([, pattern]) => pattern.test(rawMessage) || pattern.test(message),
-  );
+  const matchedRule = errorTypeRules.find(([, pattern]) => pattern.test(rawMessage))
+    ?? errorTypeRules.find(([, pattern]) => pattern.test(message));
   return {
     type: matchedRule?.[0] ?? fallbackType,
     name: extractName(error),

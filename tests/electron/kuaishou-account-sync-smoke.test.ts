@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { _electron } from "playwright";
 
-test("account sync page opens its Folio LAN address externally without embedding a web page", { timeout: 60_000 }, async () => {
+test("account sync page opens its Folio LAN address externally without embedding a web page", { timeout: 60_000 }, async t => {
   const root = process.cwd();
   await mkdir(path.join(root, ".cache"), { recursive: true });
   const directory = await mkdtemp(path.join(root, ".cache", "kuaishou-sync-smoke-"));
+  t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 3 }));
   const bootstrap = path.join(directory, "bootstrap.mjs");
   await writeFile(bootstrap, `import { app } from 'electron';
     app.setPath('userData', ${JSON.stringify(directory)});
+    app.setPath('downloads', ${JSON.stringify(directory)});
     const { default: Store } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("electron-store")).href)});
     new Store({name:'folio'}).set('port',0);
     app.on('browser-window-created', (_event, window) => window.hide());

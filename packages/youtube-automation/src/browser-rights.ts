@@ -11,7 +11,7 @@ export const youtubeRightsFields = [
   },
   {
     kind: "checkbox",
-    label: /^(启用 Content ID|开启 Content ID 匹配|Content ID 匹配|Enable Content ID matching)$/i,
+    label: /^(启用 Content ID|开启 Content ID 匹配|打开 Content ID 匹配|Content ID 匹配|Enable Content ID matching)$/i,
     description: "Content ID 匹配",
   },
   {
@@ -21,8 +21,8 @@ export const youtubeRightsFields = [
     description: "匹配政策：全球屏蔽",
   },
   {
-    kind: "checkbox",
-    label: /^(全球所有权|Worldwide ownership|我在全球拥有版权)$/i,
+    kind: "radio",
+    label: /^(全球|Worldwide|全球所有权|Worldwide ownership|我在全球拥有版权)$/i,
     description: "全球所有权",
   },
   {
@@ -35,6 +35,7 @@ export const youtubeRightsFields = [
 
 async function oneVisible(locator: Locator, description: string) {
   const visible = locator.filter({ visible: true });
+  await visible.first().waitFor({ state: "visible", timeout: 15_000 });
   if ((await visible.count()) !== 1)
     throw new Error(
       `当前视频编辑页未显示唯一的“${description}”选项，请检查频道权限或页面是否已变更`,
@@ -44,18 +45,18 @@ async function oneVisible(locator: Locator, description: string) {
   return visible;
 }
 
-async function fields(page: Page) {
-  const result: { field: (typeof youtubeRightsFields)[number]; locator: Locator }[] = [];
-  for (const field of youtubeRightsFields) {
-    const locator =
-      field.kind === "checkbox"
-        ? page.getByRole("checkbox", { name: field.label })
-        : page
-            .getByRole("combobox", { name: field.label })
-            .or(page.getByRole("button", { name: field.label }));
-    result.push({ field, locator: await oneVisible(locator, field.description) });
-  }
-  return result;
+type RightsField = (typeof youtubeRightsFields)[number];
+
+function controlFor(page: Page, field: RightsField) {
+  if (field.kind !== "choice") return page.getByRole(field.kind, { name: field.label });
+  // Studio dropdowns can expose both the floating label and the current value as their name.
+  const name = new RegExp(field.label.source.replace(/\$$/, "(?:$|\\s)"), "i");
+  return page.getByRole("combobox", { name }).or(page.getByRole("button", { name }))
+    .or(page.locator("ytcp-dropdown-trigger:not([role])").filter({ has: page.getByText(field.label) }));
+}
+
+async function visibleControl(page: Page, field: RightsField) {
+  return oneVisible(controlFor(page, field), field.description);
 }
 
 async function choiceMatches(control: Locator, value: RegExp) {
@@ -65,16 +66,20 @@ async function choiceMatches(control: Locator, value: RegExp) {
         node instanceof HTMLSelectElement
           ? (node.selectedOptions[0]?.textContent ?? "")
           : (node.textContent ?? "");
-      return new RegExp(pattern.source, pattern.flags).test(text.trim());
+      const expected = new RegExp(pattern.source, pattern.flags);
+      return expected.test(text.trim()) || [...node.querySelectorAll("*")].some(
+        child => !(node instanceof HTMLSelectElement) && child.getClientRects().length > 0 && expected.test((child.textContent ?? "").trim()),
+      );
     },
     { source: value.source, flags: value.flags },
   );
 }
 
 async function verified(page: Page) {
-  for (const { field, locator } of await fields(page)) {
+  for (const field of youtubeRightsFields) {
+    const locator = await visibleControl(page, field);
     if (
-      field.kind === "checkbox"
+      field.kind !== "choice"
         ? !(await locator.isChecked())
         : !(await choiceMatches(locator, field.value))
     )
@@ -89,18 +94,33 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
     !/^\/video\/[A-Za-z0-9_-]{11}\/edit$/.test(target.pathname)
   )
     throw new Error("未进入指定视频的 YouTube Studio 编辑页，停止版权操作");
+  const videoPath = target.pathname.slice(0, -"/edit".length);
+  const checkVideo = () => {
+    const current = new URL(page.url());
+    if (current.origin !== target.origin || !current.pathname.startsWith(videoPath + "/"))
+      throw new Error("当前页面已离开指定视频，停止版权维护");
+  };
+  const name = /^(权利管理|權利管理|Rights management)$/i;
+  const heading = page.getByRole("heading", { name });
+  const openRights = async (fromDetails = false) => {
+    checkVideo();
+    const nav = page.getByRole("link", { name }).or(page.getByRole("tab", { name }))
+      .or(page.getByRole("button", { name })).or(page.getByRole("menuitem", { name }));
+    if (fromDetails || (!(await heading.isVisible()) && !(await controlFor(page, youtubeRightsFields[0]).isVisible()))) {
+      await assertActive();
+      await nav.click({ timeout: 30_000 });
+    }
+    await visibleControl(page, youtubeRightsFields[0]);
+    checkVideo();
+  };
+  await openRights(true);
   const save = page.getByRole("button", { name: /^(保存|Save)$/i });
-  await save.waitFor({ state: "visible", timeout: 60_000 });
-  const more = page.getByRole("button", {
-    name: /^(显示高级设置|显示更多|展开更多|Show advanced settings|Show more)$/i,
-  });
-  if (await more.isVisible()) await more.click();
-  // Resolve the complete plan before making a single business-setting change.
-  const plan = await fields(page);
-  for (const { field, locator } of plan) {
+  for (const field of youtubeRightsFields) {
     await assertActive();
-    if (field.kind === "checkbox") {
-      await locator.setChecked(true);
+    checkVideo();
+    const locator = await visibleControl(page, field);
+    if (field.kind !== "choice") {
+      if (!(await locator.isChecked())) await locator.click();
     } else if (!(await choiceMatches(locator, field.value))) {
       if (await locator.evaluate((node) => node.tagName === "SELECT")) {
         const options = await locator
@@ -131,6 +151,8 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
   }
   await assertActive();
   await verified(page);
+  await save.waitFor({ state: "visible", timeout: 30_000 });
+  checkVideo();
   if (await save.isEnabled()) {
     await save.click();
     const submitted = Date.now();
@@ -141,22 +163,12 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
         setTimeout(resolve, Math.min(500, 10_000 - (Date.now() - submitted))),
       );
     }
-    await page.waitForFunction(
-      () => {
-        const buttons = [...document.querySelectorAll<HTMLElement>('[role="button"],button')];
-        return buttons.some(
-          (button) =>
-            /^(保存|Save)$/i.test((button.textContent ?? "").trim()) &&
-            (button.getAttribute("aria-disabled") === "true" || button.hasAttribute("disabled")),
-        );
-      },
-      undefined,
-      { timeout: 30_000 },
-    );
+    if (!(await save.isDisabled()))
+      await page.getByRole("button", { name: /^(保存|Save)$/i, disabled: true })
+        .waitFor({ state: "visible", timeout: 30_000 });
   }
   await assertActive();
   await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
-  await save.waitFor({ state: "visible", timeout: 60_000 });
-  if (await more.isVisible()) await more.click();
+  await openRights();
   await verified(page);
 }

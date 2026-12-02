@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import ExcelJS from "exceljs";
 import type { PinduoduoUploadStore, PinduoduoUploadRecord } from "@dramabridge/pinduoduo-drama-automation";
+import { checkPinduoduoUploadCheckpoint } from "../../../packages/pinduoduo-drama-automation/src/storage/upload-checkpoint";
 import { claimIdentity, type RpaBackend, type RpaClaim, type RpaTask, type PublishResult } from "../shared/rpa-backend";
 
 export type PinduoduoBackendAccount = { id: string; name: string; creatorName: string; phone: string; enabled: boolean };
@@ -10,7 +11,7 @@ export type PublishJournal = { load(): Record<string, PublishCheckpoint>; save(v
 const prefix = "/pinduoduoDramaRpa";
 function clientResult(result: PublishResult = {}): PublishResult {
   const output: PublishResult = {};
-  for (const key of ["stage", "manifest", "totalBatchCount", "uploadedBatchCount", "pendingPublishBatch"] as const) {
+  for (const key of ["stage", "manifest", "totalBatchCount", "uploadedBatchCount", "pendingPublishBatch", "manifestUpgrade"] as const) {
     if (Object.prototype.hasOwnProperty.call(result, key)) Object.assign(output, { [key]: result[key] });
   }
   return output; // Human publishConfirmations belong exclusively to the backend.
@@ -177,10 +178,10 @@ export class PinduoduoBackend {
       markReady: id => progress(id, { stage: "OPEN_PAGE" }),
       markUploading: id => progress(id, { stage: "UPLOAD" }),
       markInterrupted: id => fail(id, "FAILED", "INTERRUPTED", "客户端已停止，请核对断点后重新处理"),
-      prepareUploadBatches: async (id, total, manifest) => {
+      prepareUploadBatches: async (id, total, manifest, options) => {
         const previous = entry(id).result;
-        if ((previous.uploadedBatchCount || previous.pendingPublishBatch) && (previous.manifest !== manifest || previous.totalBatchCount !== total)) throw new Error("素材或批次划分已变化，请人工核对");
-        await progress(id, { totalBatchCount: total, manifest }); return previous.uploadedBatchCount ?? 0;
+        const upgrade = await checkPinduoduoUploadCheckpoint(previous, total, manifest, options);
+        await progress(id, { totalBatchCount: total, manifest, ...(upgrade ? { manifestUpgrade: upgrade } : {}) }); return previous.uploadedBatchCount ?? 0;
       },
       markPublishing: async (id, batch) => {
         await this.available(account);

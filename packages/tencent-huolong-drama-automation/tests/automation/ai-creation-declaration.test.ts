@@ -1,7 +1,7 @@
 // oxlint-disable typescript/no-floating-promises
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -92,14 +92,14 @@ test("wizard advances once and waits for the expected step, preserving validatio
   } finally { await page.close(); }
 });
 
-test("a new album URL alone is never treated as successful video submission", async () => {
+test("a success toast on the album creation page cannot confirm video submission", async () => {
   const page = await browser.newPage();
   try {
     await page.route("https://huolong.test/kairos/album/create", route => route.fulfill({
-      contentType: "text/html", body: '<button dt-mpid="video_submit_click">提交</button>',
+      contentType: "text/html; charset=utf-8", body: '<button dt-mpid="video_submit_click">提交</button><div>提交成功</div>',
     }));
     await page.goto("https://huolong.test/kairos/album/create");
-    await assert.rejects(submitTencentHuolongVideos(page, {}, 100), /VIDEO_SUBMIT_FAILED/);
+    await assert.rejects(submitTencentHuolongVideos(page, {}, { cid: "album-1", saved: 60, total: 70 }, 100), /VIDEO_SUBMIT_FAILED/);
   } finally { await page.close(); }
 });
 
@@ -114,13 +114,83 @@ test("accepts the submitted album detail only with the full expected episode cou
         : `<main>专辑正片数：${count}/${count} 专辑内容审核中</main>`,
     }));
     await page.goto("https://huolong.test/kairos/publish");
-    await assert.rejects(submitTencentHuolongVideos(page, {}, 100, 89), /VIDEO_SUBMIT_FAILED/);
+    await assert.rejects(submitTencentHuolongVideos(page, {}, { cid: "album-1", saved: 89, total: 89 }, 100), /VIDEO_SUBMIT_FAILED/);
     count = 89;
     await page.goto("https://huolong.test/kairos/publish");
+    await assert.rejects(submitTencentHuolongVideos(page, {}, { cid: "other", saved: 89, total: 89 }, 100), /VIDEO_SUBMIT_FAILED/);
+    await page.goto("https://huolong.test/kairos/publish");
     const started = Date.now();
-    await submitTencentHuolongVideos(page, {}, 1000, 89);
+    await submitTencentHuolongVideos(page, {}, { cid: "album-1", saved: 89, total: 89 }, 1000);
     assert.ok(Date.now() - started >= 10_000);
     assert.match(page.url(), /\/kairos\/list\/album-1$/);
+  } finally { await page.close(); }
+});
+
+test("submits 60 then 10 episodes through the same album detail and verifies both counts", async () => {
+  const { uploadTencentHuolongEpisodePages } = await import("../../src/automation/publish-runner.js");
+  const directory = await mkdtemp(path.join(tmpdir(), "huolong-page-batches-"));
+  const page = await browser.newPage();
+  const files = Array.from({ length: 70 }, (_, index) => path.join(directory, `测试-第${index + 1}集.mp4`));
+  const selected: string[][] = [];
+  let saved = 0;
+  const uploadUrl = "/kairos/publish/cid/vid?batch=1&cid=sample&from=detail";
+  try {
+    await Promise.all(files.map(file => writeFile(file, "test")));
+    await page.exposeFunction("recordSelection", (names: string[]) => { selected.push(names); });
+    await page.route("https://huolong.test/**", route => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/kairos/list/sample") {
+        saved += selected.at(-1)?.length ?? 0;
+        return route.fulfill({ contentType: "text/html; charset=utf-8", body:
+          `<main>专辑正片数：${saved}/70</main><a href="${uploadUrl}">上传视频</a>` });
+      }
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+        <input id="VideoUploader-UploadButton" type="file" multiple><div id="rows"></div>
+        <header>上传完成（60/60）</header>
+        <button disabled dt-mpid="video_submit_click" onclick="location.href='/kairos/list/sample'">提交</button>
+        <script>
+          const input = document.querySelector("input");
+          input.__reactFiber$test = { memoizedProps: {options: {maxUploadNumber: ${saved === 0 ? 60 : 10}}},
+            return: {memoizedProps: {value: {video_num: ${saved}, video_remain_num: ${70 - saved}}}} };
+          input.onchange = async () => {
+            const names = Array.from(input.files, file => file.name);
+            await window.recordSelection(names);
+            for (const [offset, name] of names.entries()) {
+              const index = ${saved} + offset + 1;
+              rows.insertAdjacentHTML("beforeend", '<section data-g-index="'+index+'"><header>上传成功</header>'
+                + '<label data-field-name="video.video_title"><input value="'+name.slice(0, -4)+'"></label></section>');
+            }
+            document.querySelector("button").disabled = false;
+          };
+        </script>` });
+    });
+    await page.goto(`https://huolong.test${uploadUrl}`);
+    const startTime = Date.now();
+    await uploadTencentHuolongEpisodePages(page, files, {});
+    assert.deepEqual(selected, [files.slice(0, 60), files.slice(60)].map(batch => batch.map(file => path.basename(file))));
+    assert.equal(saved, 70);
+    assert.ok(Date.now() - startTime >= 20_000);
+    assert.equal(new URL(page.url()).pathname, "/kairos/list/sample");
+  } finally {
+    await page.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("stops before selecting files if the upload page reports zero quota or unexpected saved episodes", async () => {
+  const { uploadTencentHuolongEpisodePages } = await import("../../src/automation/publish-runner.js");
+  const page = await browser.newPage();
+  try {
+    await page.route("https://huolong.test/**", route => route.fulfill({ contentType: "text/html",
+      body: '<input type="file" id="VideoUploader-UploadButton">' }));
+    await page.goto("https://huolong.test/kairos/publish/cid/vid?batch=1&cid=sample");
+    for (const saved of [0, 10]) {
+      await page.locator("input").evaluate((element, count) => Object.assign(element, {
+        __reactFiber$test: { memoizedProps: { options: { maxUploadNumber: 0 }, value: { video_num: count, video_remain_num: 0 } } },
+      }), saved);
+      await assert.rejects(uploadTencentHuolongEpisodePages(page, ["第1集.mp4"], {}),
+        saved ? /cid=sample.*VIDEO_COUNT_MISMATCH/ : /cid=sample.*VIDEO_UPLOAD_CAPACITY/);
+    }
   } finally { await page.close(); }
 });
 

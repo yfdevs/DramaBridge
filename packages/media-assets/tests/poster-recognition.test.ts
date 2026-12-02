@@ -21,22 +21,10 @@ function chunk(type: string, bytes: Buffer) {
   return Buffer.concat([length, data, checksum]);
 }
 
-test("multiple unnamed 3:4 covers pick one reproducibly, excluding proofs, avatars and other portrait ratios", async () => {
-  const candidates = [
-    { name: "搬砖工修百亿机组-1.png", file: "/covers/a.png", width: 1086, height: 1448 },
-    { name: "工地搬砖，修百亿设备-3.png", file: "/covers/b.png", width: 1086, height: 1448 },
-    { name: "陈峰.png", file: "/covers/c.png", width: 1672, height: 941 },
-    { name: "工程1.png", file: "/covers/d.png", width: 1086, height: 1448 },
-    { name: "角色头像.png", file: "/covers/e.png", width: 1086, height: 1448 },
-    { name: "other.png", file: "/covers/f.png", width: 900, height: 1600 },
-  ];
-  const selected = await recognizePosterCandidates(candidates);
-  assert.equal(selected.length, 1);
-  assert.ok(candidates.slice(0, 2).includes(selected[0]));
-  assert.deepEqual(await recognizePosterCandidates([...candidates].reverse()), selected);
-  assert.deepEqual(await recognizePosterCandidates(candidates), selected);
-  assert.deepEqual(await recognizePosterCandidates(candidates, false), [], "mixed engineering folders keep requiring stronger evidence");
-  assert.equal((await recognizePosterCandidates([...candidates, { name: "封面.png", file: "/covers/explicit.png", width: 1600, height: 900 }]))[0].name, "封面.png");
+test("an unreadable anonymous candidate reports recognition failure instead of guessing from its ratio", async () => {
+  await assert.rejects(recognizePosterCandidates([
+    { name: "a.png", file: "/missing/a.png", width: 1086, height: 1448 },
+  ], { root: "/missing", title: "工地短剧" }), /poster-recognition-failed/);
 });
 
 test("AI metadata is generation evidence; generic editing and credentials are not AI probabilities", () => {
@@ -83,7 +71,7 @@ test("mixed engineering folders retain ratio-named and explicit horizontal/portr
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
-test("high generation evidence can select unnamed landscape cover among portraits without selecting proof/character images",async()=>{
+test("generation metadata alone cannot establish poster identity",async()=>{
   const root=await mkdtemp(path.join(tmpdir(),"generated-cover-"));
   try{
     const png=await sharp({create:{width:80,height:60,channels:3,background:"blue"}}).png().toBuffer();
@@ -94,13 +82,13 @@ test("high generation evidence can select unnamed landscape cover among portrait
     }
     const portrait=path.join(root,"other.png");await sharp({create:{width:60,height:80,channels:3,background:"red"}}).png().toFile(portrait);
     files.push({name:"other.png",file:portrait,width:60,height:80});
-    assert.deepEqual((await recognizePosterCandidates(files)).map(file=>file.name),["a9f.png"]);
-    assert.deepEqual(await recognizePosterCandidates([files[3]],false),[]);
+    assert.deepEqual(await recognizePosterCandidates(files,{root,title:"本剧"}),[]);
+    assert.deepEqual(await recognizePosterCandidates([files[3]],{root,title:"本剧"}),[]);
   }finally{await rm(root,{recursive:true,force:true});}
 });
 
 
-test("localized ChatGPT and TT generator filenames need explicit mixed-cover context and preserve both poster orientations",async()=>{
+test("generator filenames in mixed folders still require a visible drama title",async()=>{
  const root=await mkdtemp(path.join(tmpdir(),"mixed-generator-covers-"));
  try{
   const images=["ChatGPT 图像 2026年11月17日 05_59_56-1.png","ChatGPT 图像 2026年11月17日 05_59_57-2.png","TT Image 2.5_1795526670249_0.png","TT Image 2.5_1795526731991_0.png"];
@@ -111,7 +99,7 @@ test("localized ChatGPT and TT generator filenames need explicit mixed-cover con
    const actorDir=path.join(folder,"角色头像");await mkdir(actorDir);
    await sharp({create:{width:600,height:800,channels:3,background:"blue"}}).png().toFile(path.join(actorDir,"TT Image 2.5_1795526670249_9.png"));
    const posters=await listLocalPosterImages({root,resourceName:title,includeAllMatches:true});
-   assert.deepEqual(posters.map(file=>file.name).sort(),title==="角色素材"?[]:[...names].sort());
+   assert.deepEqual(posters.map(file=>file.name).sort(),[]);
   }
  }finally{await rm(root,{recursive:true,force:true});}
 });
@@ -124,7 +112,7 @@ test("screenshot software metadata overrides generator-filename hints in mixed c
   await sharp({create:{width:600,height:800,channels:3,background:"white"}})
    .withXmp('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="Snipaste"/></rdf:RDF></x:xmpmeta>')
    .png().toFile(file);
-  assert.deepEqual(await recognizePosterCandidates([{name,file,width:600,height:800}],false,true),[]);
+  assert.deepEqual(await recognizePosterCandidates([{name,file,width:600,height:800}],{root,title:"本剧"}),[]);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 
@@ -161,4 +149,15 @@ test("resource-title posters are found in engineering and highlight folders with
   const posters=await listLocalPosterImages({root,resourceName,includeAllMatches:true});
   assert.deepEqual(posters.map(p=>path.relative(resource,p.file)).sort(),real.map(([directory,name])=>path.join(directory,name)).sort());
  }finally{await rm(root,{recursive:true,force:true});}
+});
+test("a poster filename cannot override a different printed drama title", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "poster-title-mismatch-"));
+  try {
+    const poster = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="900"><rect width="640" height="900" fill="white"/><text x="45" y="340" font-size="62" fill="black">ANOTHER DRAMA</text></svg>');
+    await sharp(poster).png().toFile(path.join(root, "封面.png"));
+    const selected = await listLocalPosterImages({ root, rootIsResourceDir: true, resourceName: "两根野山参" });
+    assert.deepEqual(selected, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

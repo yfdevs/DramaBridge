@@ -331,8 +331,8 @@ function translateActionableError(code: string, detail: string): string | undefi
   if (code === "poster-candidates-ambiguous") {
     const candidates = detail.match(/候选[：:]([\s\S]*)/)?.[1]?.trim();
     return "素材已下载，但没有识别出可用封面。\n"
-      + "原因：图片没有明确标注为封面，现有候选也不符合自动选择规则。\n"
-      + "处理建议：将要使用的图片改名为“封面”，或放入单独的“封面”文件夹后重试。"
+      + "原因：候选图片中未能确认当前剧目的封面。\n"
+      + "处理建议：请核对任务剧名和海报上的文字，并确认网盘内有本剧的清晰封面。"
       + (candidates ? `\n候选：${candidates}` : "");
   }
   if (code === "poster-landscape-only") return "没有找到可用封面。\n原因：候选图片都是横图，且没有明确标注封面。\n处理建议：开启 AI 封面兜底并补齐剧目简介，或提供一张标注为“封面”的图片后重试";

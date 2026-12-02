@@ -10,6 +10,7 @@ import { baiduDramaLocalRoot, baiduDramaResourceName } from "../shared/resources
 import { BAIDU_DRAMA_CREATE_URL } from "../shared/constants.js";
 import { errorLog, log } from "../shared/logger.js";
 import { waitForBaiduDramaCreatePageReady } from "./browser-session.js";
+import { ensureBaiduEpisodeCovers } from "./episode-covers.js";
 import {
   assertNoBaiduFormError,
   assertBaiduCoverUploadReceipt,
@@ -508,6 +509,14 @@ export async function runBaiduDramaPublishTask(
     await runAction("等待上传视频内容页面就绪", () =>
       page.getByText("上传视频内容", { exact: true }).first().waitFor({ state: "visible", timeout: 15_000 }));
     await uploadEpisodes(page, task, options, runAction);
+    await runAction("检查并补齐所有章节的横版、竖版封面", async () => {
+      const portrait = task.playlet.localPortraitCoverFile ?? task.playlet.localCoverFile;
+      const landscape = task.playlet.localLandscapeCoverFile ?? task.playlet.localCoverFile;
+      if (!portrait || !landscape) throw new Error("BAIDU_DRAMA_COVER_FILE_REQUIRED");
+      await ensureBaiduEpisodeCovers(page, task.playlet.episodeCount, { portrait, landscape }, {
+        onRepair: (message) => log(options, `[baidu-drama] ${message}`, undefined, "automation"),
+      });
+    });
 
     if (!task.playlet.submit) {
       throw new Error("BAIDU_DRAMA_SUBMIT_DISABLED: 任务设置为不提交审核，不能报告为提交成功");

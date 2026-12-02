@@ -65,31 +65,47 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Reuse Vite Plus task outputs
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.vite/task-cache
+          key: vp-node24-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vp-node24-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Prepare next release version
         id: version
         run: node scripts/prepare-ci-release.mjs
 
       - name: Type check
-        run: |
-          pnpm exec tsc --noEmit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm exec tsc -p tsconfig.node.json --noEmit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm -r exec tsc --noEmit
+        run: pnpm typecheck
 
-      - name: Install shared Chromium runtime
-        run: pnpm playwright:install-browsers
+      - name: Cache shared Chromium runtime
+        uses: actions/cache@v4
+        with:
+          path: .cache/playwright-browsers
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
 
-      - name: Build application
-        run: pnpm build:app
+      - name: Cache Windows packaging tools
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/electron-builder/Cache
+          key: electron-builder-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/app-builder-lib/package.json', 'node_modules/electron-builder/package.json') }}
+
+      - name: Reuse compressed Windows runtime
+        uses: actions/cache@v4
+        with:
+          path: .cache/nsis-payload
+          key: nsis-payload-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'electron-builder.json5', 'scripts/nsis-archive-cache.cjs', 'scripts/package-electron-hoisted.mjs', 'build/**', 'packages/media-assets/models/**', 'packages/jianying/python/**/*.py', 'packages/youtube-automation/python/**') }}
 
       - name: Package Windows installer
-        run: node scripts/package-electron-hoisted.mjs --win --x64 --publish never
+        run: node scripts/package-electron-hoisted.mjs --build-app --win --x64 --publish never
 
       - name: Preserve release files
         uses: actions/upload-artifact@v4
         with:
           name: DramaBridge-Windows-${{ steps.version.outputs.version }}
+          compression-level: 0
           path: |
             release/${{ steps.version.outputs.version }}/*.exe
             release/${{ steps.version.outputs.version }}/*.blockmap

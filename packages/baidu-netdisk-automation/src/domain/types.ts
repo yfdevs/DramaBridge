@@ -49,6 +49,7 @@ export type BaiduNetdiskShareDownloadOptions = {
   /** Download only episodes 1..N. Omit to preserve the full-directory download flow. */
   episodeDownloadLimit?: number;
   episodeDownloadNumbers?: number[];
+  localEpisodeIndexes?: number[];
   inferEpisodeCount?: boolean;
   expectedOwnershipCounts?: {
     minimumImages?: number;
@@ -60,6 +61,7 @@ export type BaiduNetdiskShareDownloadOptions = {
   expectedMetadataTextFiles?: number;
   downloadEpisodeVideos?: boolean;
   downloadAssetMaterials?: boolean;
+  discoverProofs?: "ownership" | "production";
   requireAllDiscoveredAssets?: boolean;
   port?: number;
   downloadDir?: string;
@@ -173,7 +175,7 @@ export type BaiduNetdiskRemoteMetadataListing = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
-  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
+  posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string; localSubdir?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   share: BaiduNetdiskShareInfo;
   downloadRoot?: string;
   localPath?: string;
@@ -189,6 +191,8 @@ export type BaiduNetdiskShareDownloadResult = {
   expectedMetadataTextFiles?: number;
   expectedMetadataFiles?: number;
   inferredEpisodeCount?: number;
+  reusedEpisodeIndexes?: number[];
+  episodeTaskNames?: string[];
   temporaryTransfer?: BaiduNetdiskTemporaryTransfer;
   remoteResourceRoot?: {
     path: string;

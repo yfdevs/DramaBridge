@@ -43,7 +43,7 @@ if (
   process.exit(0);
 }
 
-const result = spawnSync(process.execPath, [playwrightCli, "install", "chromium"], {
+const result = spawnSync(process.execPath, [playwrightCli, "install", "--no-shell", "chromium"], {
   cwd: root,
   stdio: "inherit",
   env: {

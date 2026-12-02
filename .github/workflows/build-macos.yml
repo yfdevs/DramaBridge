@@ -75,6 +75,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Reuse Vite Plus task outputs
+        uses: actions/cache@v4
+        with:
+          path: node_modules/.vite/task-cache
+          key: vp-node24-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vp-node24-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Type check
         run: pnpm typecheck
 
@@ -82,7 +90,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache/playwright-browsers
-          key: playwright-macos-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/playwright-core/browsers.json') }}
 
       - name: Build Apple Silicon DMG and ZIP
         run: pnpm build:mac
@@ -91,6 +99,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DramaBridge-Mac-arm64-${{ steps.version.outputs.version }}
+          compression-level: 0
           path: |
             release/${{ steps.version.outputs.version }}/*-arm64.dmg
             release/${{ steps.version.outputs.version }}/*-arm64.zip

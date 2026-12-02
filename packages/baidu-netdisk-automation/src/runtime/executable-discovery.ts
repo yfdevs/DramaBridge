@@ -28,7 +28,7 @@ export function defaultBaiduInstallRoots(options: {
   platform?: NodeJS.Platform;
 }) {
   if (options.platform === "darwin") {
-    return ["/Applications/BaiduNetdisk.app", path.join(options.homeDir, "Applications", "BaiduNetdisk.app")];
+    return ["/Applications/BaiduNetdisk.app", path.posix.join(options.homeDir, "Applications", "BaiduNetdisk.app")];
   }
   const join = path.win32.join;
   const roots = [

@@ -14,6 +14,7 @@ export default defineConfig(({ command }) => ({
   fmt: fmtConfig,
   lint: lintConfig,
   build: {
+    reportCompressedSize: false,
     rolldownOptions: {
       input: {
         app: path.resolve(__dirname, "index.html"),

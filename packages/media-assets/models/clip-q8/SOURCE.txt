@@ -1,0 +1,5 @@
+Quantized CLIP ViT-B/32 vision encoder, local CPU inference
+Upstream model and config: https://huggingface.co/Xenova/clip-vit-base-patch32
+Original architecture and license: https://github.com/openai/CLIP
+onnx/vision_model_quantized.onnx SHA-256: 583fd1110a514667812fee7d684952aaf82a99b959760c8d7dca7e0ab9839299
+reference.f32 contains 295 pairs of normalized, little-endian float32 image embeddings. Rows 1-258 are from the initial 43-drama gallery. Rows 259-263 represent five reviewed Baidu production layouts from the subsequent 15-drama diagnostic cohort. Each row has 512 values for the full letterboxed frame followed by 512 for the center crop. reference-labels.json maps the rows to P (finished poster), J (Jianying), E (other production interface), O (other material). Rows 264-295 are 13 positive and 19 negative examples from the first 50-drama Baidu holdout, reused for the subsequent revision. No images from the next independent 50-drama holdout are in the gallery.

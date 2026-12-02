@@ -92,7 +92,7 @@ test("serialized poster detection follows explicit cover ancestors without accep
   const select = runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
   const base = { imageNames: ["a9f3.png", "b7c1.png"], directoryName: "原始图片", relativeDirectoryPath: "/海报/原始图片", isResourceRoot: false, excludedScope: false };
   assert.equal(select(base).kind, "directory");
-  assert.deepEqual([...select(base).names], ["a9f3.png"]);
+  assert.deepEqual([...select(base).names], base.imageNames);
   assert.equal(select({ ...base, relativeDirectoryPath: "/海报/角色头像" }).kind, "none");
   assert.equal(select({ ...base, relativeDirectoryPath: "/海报/原始图片", excludedScope: true }).kind, "none");
   assert.equal(select({ ...base, relativeDirectoryPath: "/其他图片/原始图片" }).kind, "none");
@@ -719,4 +719,13 @@ test("resource-title image discovery reaches engineering/highlight folders but e
  assert.equal(select({...options,directoryName:"高光",relativeDirectoryPath:"高光",excludedScope:false}).kind,"title");
  for(const folder of["工程/人物信息","截图","权属"]){assert.equal(select({...options,directoryName:folder.split('/').at(-1)!,relativeDirectoryPath:folder}).kind,"none");}
  assert.equal(select({...options,directoryName:"AI制作证明",relativeDirectoryPath:"AI制作证明",allowNamedInExcludedScope:false}).kind,"none");
+});
+test("an unnamed cover directory keeps both orientations for download, with a separate fallback for unreadable names", () => {
+ const select=runInNewContext(`(${selectBaiduPosterCandidates.toString()})`) as typeof selectBaiduPosterCandidates;
+ const input={imageNames:["a.png","b.jpg"],directoryName:"原始图片",relativeDirectoryPath:"封面/原始图片",excludedScope:false,isResourceRoot:false,allowUnlabelledCandidates:true};
+ assert.deepEqual([...select(input).names],input.imageNames);
+ assert.equal(select({...input,relativeDirectoryPath:"其他资料/原图"}).kind,"unlabelled");
+ assert.deepEqual([...select({...input,imageNames:["2∶3.png","7∶10.png"]}).names],["2∶3.png","7∶10.png"]);
+ assert.equal(select({...input,relativeDirectoryPath:"人物形象/头像"}).kind,"none");
+ assert.equal(select({...input,relativeDirectoryPath:"AI制作证明",excludedScope:true}).kind,"none");
 });

@@ -28,8 +28,6 @@ import {
   getConfiguredAiImageModel,
   getConfiguredBaiduNetdiskDownloadTimeoutMs,
   isAiPosterFallbackEnabled,
-  isBaiduNetdiskPlayletCleanupEnabled,
-  isBaiduNetdiskAutoCleanupEnabled,
   resolveGlobalPlatformDirectories,
 } from "../../global-app-config";
 import { playwrightBrowsersPath, resolveFromAppRoot, selectDirectory } from "../shared";
@@ -38,7 +36,6 @@ import { runRuntimeAssetCleanup } from "../../runtime-asset-cleanup";
 import { MaterialDiskCleanup, baiduDownloadFailureReason } from "../../core/material-disk-cleanup";
 import { readStorageDiskStatus } from "../../core/storage-disk";
 import { captureMaterialFileIdentities, matchMaterialFileIdentities, preserveOriginalMaterialTimes, type MaterialFileIdentity } from "../../core/material-file-identities";
-import { BaiduAutoCleanup, type AutoCleanupJournal } from "./auto-cleanup";
 import { BAIDU_NETDISK_EXTERNAL_DIRECTORY } from "./material-location";
 import { resetLocalResourceForRedownload } from "./redownload";
 
@@ -132,6 +129,8 @@ type BaiduNetdiskShareDownloadResult = {
     roots: Array<{ path: string; fsId?: number | string }>;
   };
   inferredEpisodeCount?: number;
+  reusedEpisodeIndexes?: number[];
+  episodeTaskNames?: string[];
   temporaryTransfer?: {
     path: string;
     fsId: number | string;
@@ -168,6 +167,7 @@ export type BaiduNetdiskEnsureDownloadedRequest = {
   downloadAssetMaterials?: boolean;
   forceAssetDownload?: boolean;
   forceRedownload?: boolean;
+  discoverProofs?: "ownership" | "production";
   requireAllDiscoveredAssets?: boolean;
   requiredOwnership?: {
     minimumImages?: number;
@@ -244,6 +244,7 @@ type StableEpisodeFilesListener = NonNullable<
 >;
 
 type ActiveDownloadOperation = {
+  requestKey: string;
   promise: Promise<BaiduNetdiskDownloadRecord>;
   stableEpisodeFilesListeners: Set<StableEpisodeFilesListener>;
   localPath: string;
@@ -532,14 +533,6 @@ export async function uploadKuaishouRecreationVersion(options: {
     ...options, port: cdpPort(readConfig()),
     onProgress: (message) => {
       if (message.startsWith("上传阶段统计：")) baiduNetdiskLogger("upload").info(message);
-      // Optional cleanup can fail after a valid share already exists. Retain
-      // that result while still pausing subsequent cloud operations globally.
-      if (message.includes("BAIDU_NETDISK_RISK_CONTROL")) {
-        baiduRiskBlockedUntil = Math.max(baiduRiskBlockedUntil, Date.now() + 60_000);
-        baiduNetdiskLogger("netdisk").warn("Upload succeeded; remote cleanup requires identity verification", { message });
-      } else if (message.includes("BAIDU_NETDISK_IDENTITY_VERIFICATION")) {
-        baiduNetdiskLogger("netdisk").warn("Upload succeeded; legacy cleanup deferred without pausing other uploads", { message });
-      }
       options.onProgress?.(message);
     },
   }));
@@ -632,99 +625,6 @@ async function cleanupBaiduNetdiskDownloadArtifacts(options: {
   return true;
 }
 
-async function cleanupRecordedRemoteTransfer(
-  record: BaiduNetdiskDownloadRecord,
-  port: number,
-  reason: string,
-) {
-  if (
-    !record.remoteCleanupPending
-    || !record.remoteTransferOwned
-    || !record.remoteTransferPath
-    || !record.remoteTransferFsId
-  ) {
-    return record;
-  }
-
-  const cleanupLogger = baiduNetdiskLogger("storage", {
-    resourceName: record.resourceName,
-    remoteTransferPath: record.remoteTransferPath,
-  });
-  try {
-    const runtime = await importBaiduNetdiskDownloadRuntimePackage();
-    await runBaiduCdpOperationExclusive(`清理网盘中转目录：${record.resourceName}`, () =>
-      runtime.deleteBaiduNetdiskTemporaryTransfer({
-        port,
-        shareText: record.shareText,
-        path: record.remoteTransferPath!,
-        fsId: record.remoteTransferFsId!,
-      }),
-    );
-    cleanupLogger.info("Remote transfer directory cleanup completed", { reason });
-    return upsertDownloadRecord({
-      ...record,
-      remoteCleanupPending: false,
-      remoteCleanupError: undefined,
-    });
-  } catch (error) {
-    const cleanupError = readableError(error);
-    cleanupLogger.warn("Remote transfer directory cleanup failed; retained as pending cleanup task", {
-      reason,
-      error: cleanupError,
-    });
-    return upsertDownloadRecord({
-      ...record,
-      remoteCleanupPending: true,
-      remoteCleanupError: cleanupError,
-    });
-  }
-}
-
-let remoteCleanupRecovery: Promise<void> | null = null;
-
-function recoverPendingRemoteTransferCleanups() {
-  if (remoteCleanupRecovery) return remoteCleanupRecovery;
-  const pendingRecords = getDownloadRecordsRepository()
-    .list(1000)
-    .filter((record) => record.remoteCleanupPending && record.remoteTransferOwned);
-  if (pendingRecords.length === 0) return Promise.resolve();
-
-  remoteCleanupRecovery = (async () => {
-    const port = cdpPort(readConfig());
-    await startCdp(false);
-    for (const pendingRecord of pendingRecords) {
-      if (activeDownloadOperations.has(pendingRecord.id)) continue;
-      const stopped = await cleanupBaiduNetdiskDownloadArtifacts({
-        downloadDir: pendingRecord.downloadDir,
-        targetName: pendingRecord.resourceName,
-        port,
-      });
-      if (!stopped) continue;
-      const recovered = await cleanupRecordedRemoteTransfer(
-        pendingRecord,
-        port,
-        "应用启动恢复",
-      );
-      if (pendingRecord.state === "downloading") {
-        upsertDownloadRecord({
-          ...recovered,
-          state: "failed",
-          error: recovered.remoteCleanupPending
-            ? "上次运行异常中断；网盘中转目录仍待清理"
-            : "上次运行异常中断；网盘中转目录已清理",
-        });
-      }
-    }
-  })()
-    .catch((error) => {
-      baiduNetdiskLogger("storage").warn("Failed to recover remote transfer directory cleanup on startup", { error });
-    })
-    .finally(() => {
-      remoteCleanupRecovery = null;
-    });
-  return remoteCleanupRecovery;
-}
-
 function normalizeEnsureDownloadRequest(
   request: BaiduNetdiskEnsureDownloadedRequest,
 ): BaiduNetdiskEnsureDownloadedRequest {
@@ -780,6 +680,7 @@ function normalizeEnsureDownloadRequest(
     downloadAssetMaterials: request.downloadAssetMaterials,
     forceAssetDownload: request.forceAssetDownload,
     forceRedownload: request.forceRedownload === true,
+    discoverProofs: request.discoverProofs,
     requireAllDiscoveredAssets: request.requireAllDiscoveredAssets,
     requiredOwnership: request.requiredOwnership,
     requiredOwnershipFiles: request.requiredOwnershipFiles,
@@ -910,6 +811,7 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
       expectedEpisodeCount?: number;
       episodeDownloadLimit?: number;
       episodeDownloadNumbers?: number[];
+      localEpisodeIndexes?: number[];
       inferEpisodeCount?: boolean;
       expectedOwnershipCounts?: {
         minimumImages?: number;
@@ -921,6 +823,7 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
       expectedMetadataTextFiles?: number;
       downloadEpisodeVideos?: boolean;
       downloadAssetMaterials?: boolean;
+      discoverProofs?: "ownership" | "production";
       requireAllDiscoveredAssets?: boolean;
       port: number;
       downloadDir: string;
@@ -960,18 +863,6 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
       expectedDownloadRoot?: string;
       matchAllInDownloadRoot?: boolean;
     }) => Promise<boolean>;
-    deleteBaiduNetdiskTemporaryTransfer: (options: {
-      port?: number;
-      shareText: string;
-      path: string;
-      fsId: number | string;
-    }) => Promise<void>;
-    deleteBaiduNetdiskPlayletDirectory: (options: {
-      port?: number;
-      shareText: string;
-      path: string;
-      fsId: number | string;
-    }) => Promise<void>;
   };
   runtime.configureBaiduNetdiskAutomationLogging({
     logFilePath: baiduNetdiskLogFilePath(),
@@ -1130,7 +1021,6 @@ async function downloadShare(request?: BaiduNetdiskShareDownloadRequest) {
 export async function ensureBaiduNetdiskShareDownloaded(
   request: BaiduNetdiskEnsureDownloadedRequest,
 ): Promise<BaiduNetdiskDownloadRecord> {
-  await recoverPendingRemoteTransferCleanups();
   const normalizedRequest = normalizeEnsureDownloadRequest(request);
   const requestLogger = baiduNetdiskLogger("netdisk", {
     requesterPlatform: normalizedRequest.requesterPlatform,
@@ -1151,6 +1041,14 @@ export async function ensureBaiduNetdiskShareDownloaded(
     throw new Error("该剧仍有正在执行的下载任务，请等待完成或停止原任务后再重新下载");
   }
 
+  // Requests sharing a record can have different target roots and upload requirements.
+  const requestKey = JSON.stringify({ ...normalizedRequest, signal: undefined, onStableEpisodeFiles: undefined });
+  if (activeOperation && activeOperation.requestKey !== requestKey) {
+    await activeOperation.promise.catch(() => undefined);
+    normalizedRequest.signal?.throwIfAborted();
+    return ensureBaiduNetdiskShareDownloaded(request);
+  }
+
   const materialKey = normalizedPathKey(localPath);
   sessionMaterialPaths.set(materialKey, (sessionMaterialPaths.get(materialKey) ?? 0) + 1);
   const protectResult = (record: BaiduNetdiskDownloadRecord) => {
@@ -1167,17 +1065,6 @@ export async function ensureBaiduNetdiskShareDownloaded(
     }
     return activeOperation.promise.then(protectResult)
       .catch(error => { releaseSessionMaterial(localPath); throw error; });
-  }
-
-  const localPathKey = normalizedPathKey(localPath);
-  pendingDownloadPaths.add(localPathKey);
-  try {
-    await runDiskCleanup([localPath]);
-  } catch (error) {
-    releaseSessionMaterial(localPath);
-    throw error;
-  } finally {
-    pendingDownloadPaths.delete(localPathKey);
   }
 
   const stableEpisodeFilesListeners = new Set<StableEpisodeFilesListener>();
@@ -1201,17 +1088,21 @@ export async function ensureBaiduNetdiskShareDownloaded(
       }
     },
   };
-  const promise = ensureBaiduNetdiskShareDownloadedOnce(
-    id,
-    shareKey,
-    requestWithListenerBroadcast,
-  ).catch(error => {
+  const promise = (async () => {
+    pendingDownloadPaths.add(materialKey);
+    try {
+      await runDiskCleanup([localPath]);
+    } finally {
+      pendingDownloadPaths.delete(materialKey);
+    }
+    return ensureBaiduNetdiskShareDownloadedOnce(id, shareKey, requestWithListenerBroadcast);
+  })().catch(error => {
     releaseSessionMaterial(localPath);
     throw error;
   }).finally(() => {
     activeDownloadOperations.delete(id);
   });
-  activeDownloadOperations.set(id, { promise, stableEpisodeFilesListeners, localPath });
+  activeDownloadOperations.set(id, { promise, stableEpisodeFilesListeners, localPath, requestKey });
 
   return promise.then(protectResult);
 }
@@ -1263,12 +1154,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
   const timeoutMs = request.timeoutMs ?? getConfiguredBaiduNetdiskDownloadTimeoutMs();
   const port = cdpPort(config);
   const existingRecord = readDownloadRecords().find((record) => record.id === id);
-  if (existingRecord?.remoteCleanupPending) {
-    throw new Error(
-      `上一次任务的网盘中转目录仍待清理：${existingRecord.remoteTransferPath || "未知路径"}。` +
-        "系统已停止创建新的中转目录，请确认百度网盘在线后重试",
-    );
-  }
   const localPath = playletDir(request.localEpisodeVideoRoot, request.resourceName);
   const now = new Date().toISOString();
   let record = upsertDownloadRecord({
@@ -1290,12 +1175,8 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     remoteTransferPath: existingRecord?.remoteTransferPath,
     remoteTransferFsId: existingRecord?.remoteTransferFsId,
     remoteTransferOwned: existingRecord?.remoteTransferOwned,
-    remoteCleanupPending: existingRecord?.remoteCleanupPending,
-    remoteCleanupError: existingRecord?.remoteCleanupError,
     remoteResourcePath: existingRecord?.remoteResourcePath,
     remoteResourceFsId: existingRecord?.remoteResourceFsId,
-    remoteResourceCleanupCompletedAt: existingRecord?.remoteResourceCleanupCompletedAt,
-    remoteResourceCleanupError: existingRecord?.remoteResourceCleanupError,
   });
 
   record = upsertDownloadRecord({
@@ -1311,7 +1192,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     startedAt: new Date().toISOString(),
     completedAt: undefined,
   });
-  let downloadArtifactsCleaned = false;
 
   try {
     const {
@@ -1355,6 +1235,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       downloadAssetMaterials: request.downloadAssetMaterials,
       inferEpisodeCount: request.inferEpisodeCount,
       forceAssetDownload: request.forceAssetDownload,
+      discoverProofs: request.discoverProofs,
       requireAllDiscoveredAssets: request.requireAllDiscoveredAssets,
       requiredOwnership: request.requiredOwnership,
       requiredOwnershipFiles: request.requiredOwnershipFiles,
@@ -1377,6 +1258,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
             episodeDownloadLimit: downloadRequest.episodeDownloadLimit,
             episodeDownloadNumbers: downloadRequest.episodeDownloadNumbers,
             inferEpisodeCount: downloadRequest.inferEpisodeCount,
+            localEpisodeIndexes: downloadRequest.localEpisodeIndexes,
             expectedOwnershipCounts: downloadRequest.expectedOwnershipCounts,
             expectedOwnershipFiles: downloadRequest.expectedOwnershipFiles,
             expectedPosterImages: downloadRequest.expectedPosterImages,
@@ -1384,6 +1266,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
             expectedMetadataTextFiles: downloadRequest.expectedMetadataTextFiles,
             downloadEpisodeVideos: downloadRequest.downloadEpisodeVideos,
             downloadAssetMaterials: downloadRequest.downloadAssetMaterials,
+            discoverProofs: downloadRequest.discoverProofs,
             requireAllDiscoveredAssets: downloadRequest.requireAllDiscoveredAssets,
             port,
             downloadDir: downloadRequest.downloadDir,
@@ -1398,8 +1281,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
                 remoteTransferPath: transfer.path,
                 remoteTransferFsId: String(transfer.fsId),
                 remoteTransferOwned: transfer.createdByAutomation,
-                remoteCleanupPending: transfer.createdByAutomation,
-                remoteCleanupError: undefined,
               });
               baiduNetdiskLogger("storage", {
                 requesterPlatform: request.requesterPlatform,
@@ -1415,8 +1296,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
             ...record,
             remoteResourcePath: downloadResult.remoteResourceRoot.path,
             remoteResourceFsId: String(downloadResult.remoteResourceRoot.fsId),
-            remoteResourceCleanupCompletedAt: undefined,
-            remoteResourceCleanupError: undefined,
           });
         }
         return downloadResult;
@@ -1481,18 +1360,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
         );
       }
 
-      record = await cleanupRecordedRemoteTransfer(
-        record,
-        port,
-        "AI 海报兜底重试前",
-      );
-      if (record.remoteCleanupPending) {
-        throw Object.assign(
-          new Error("旧网盘中转目录尚未清理，已停止创建新的中转目录；下次启动将自动重试清理"),
-          { cause: error },
-        );
-      }
-
       const aiPosterLogger = baiduNetdiskLogger("ai-poster", {
         requesterPlatform: request.requesterPlatform,
         resourceName: request.resourceName,
@@ -1527,7 +1394,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       result = await runDownload();
     }
 
-    record = await cleanupRecordedRemoteTransfer(record, port, "本地下载及校验完成");
     const completedLocalPath = result.localPath || localPath;
     let materialFileModifiedTimes: Record<string, number> = {};
     const identities = getMaterialIdentityStore().get("directories")[normalizedPathKey(completedLocalPath)];
@@ -1558,20 +1424,6 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     // Persist this cause on the download record and propagate it to the
     // platform task's failure feedback; no modal interrupts other tasks.
     const message = baiduDownloadFailureReason(readableError(error));
-    if (record.remoteCleanupPending) {
-      const stopped = await cleanupBaiduNetdiskDownloadArtifacts({
-        downloadDir: uniqueDownloadDir,
-        targetName: request.resourceName,
-        port,
-        preserveLocalFiles: request.requesterPlatform === "kuaishou-drama-recreation",
-      });
-      downloadArtifactsCleaned = true;
-      if (stopped) record = await cleanupRecordedRemoteTransfer(
-        record,
-        port,
-        request.signal?.aborted ? "用户终止任务" : "任务失败",
-      );
-    }
     upsertDownloadRecord({
       ...record,
       state: "failed",
@@ -1579,22 +1431,20 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     });
     throw Object.assign(new Error(message), { cause: error });
   } finally {
-    if (!downloadArtifactsCleaned) {
-      // The caller may retry as soon as this operation settles. Cleanup must
-      // finish first, otherwise an old attempt can delete the native download
-      // task created by the next attempt for the same resource.
-      await cleanupBaiduNetdiskDownloadArtifacts({
-        downloadDir: uniqueDownloadDir,
-        targetName: request.resourceName,
-        port,
-        preserveLocalFiles: request.requesterPlatform === "kuaishou-drama-recreation" && record.state !== "completed",
-      }).catch((error) => {
-        baiduNetdiskLogger("storage", {
-          requesterPlatform: request.requesterPlatform,
-          resourceName: request.resourceName,
-        }).warn("Failed to cleanup downloaded temporary resources", { error });
-      });
-    }
+    // The caller may retry as soon as this operation settles. Cleanup must
+    // finish first, otherwise an old attempt can delete the native download
+    // task created by the next attempt for the same resource.
+    await cleanupBaiduNetdiskDownloadArtifacts({
+      downloadDir: uniqueDownloadDir,
+      targetName: request.resourceName,
+      port,
+      preserveLocalFiles: request.requesterPlatform === "kuaishou-drama-recreation" && record.state !== "completed",
+    }).catch((error) => {
+      baiduNetdiskLogger("storage", {
+        requesterPlatform: request.requesterPlatform,
+        resourceName: request.resourceName,
+      }).warn("Failed to cleanup downloaded temporary resources", { error });
+    });
   }
 }
 
@@ -1604,64 +1454,6 @@ export async function cleanupBaiduNetdiskPlayletAfterTaskSuccess(
   if (resource && typeof resource === "object" && "localPath" in resource && typeof resource.localPath === "string") {
     releaseLocalMaterial(resource);
     void runDiskCleanup().catch(error => baiduNetdiskLogger("storage").warn("任务完成后的素材盘检查失败", { error }));
-  }
-  if (!isBaiduNetdiskPlayletCleanupEnabled()) return;
-  if (!resource || typeof resource !== "object") return;
-  const candidate = resource as { id?: unknown; shareText?: unknown; resourceName?: unknown };
-  const id = typeof candidate.id === "string"
-    || typeof candidate.id === "number"
-    || typeof candidate.id === "bigint"
-    ? String(candidate.id)
-    : typeof candidate.shareText === "string" && typeof candidate.resourceName === "string"
-      ? createRecordId(shareKeyFromText(candidate.shareText), candidate.resourceName)
-      : "";
-  if (!id) return;
-  const record = getDownloadRecordsRepository().findById(id);
-  if (
-    !record
-    || record.state !== "completed"
-    || !record.remoteResourcePath
-    || !record.remoteResourceFsId
-    || record.remoteResourceCleanupCompletedAt
-  ) {
-    return;
-  }
-
-  const cleanupLogger = baiduNetdiskLogger("storage", {
-    resourceName: record.resourceName,
-    remoteResourcePath: record.remoteResourcePath,
-  });
-  try {
-    const config = readConfig();
-    await startCdp(false);
-    const runtime = await importBaiduNetdiskDownloadRuntimePackage();
-    await runBaiduCdpOperationExclusive(`清理网盘剧目目录：${record.resourceName}`, () =>
-      runtime.deleteBaiduNetdiskPlayletDirectory({
-        port: cdpPort(config),
-        shareText: record.shareText,
-        path: record.remoteResourcePath!,
-        fsId: record.remoteResourceFsId!,
-      }),
-    );
-    upsertDownloadRecord({
-      ...record,
-      remoteResourceCleanupCompletedAt: new Date().toISOString(),
-      remoteResourceCleanupError: undefined,
-    });
-    cleanupLogger.info("Remote playlet directory cleanup completed after task success");
-  } catch (error) {
-    const cleanupError = readableError(error);
-    upsertDownloadRecord({
-      ...record,
-      remoteResourceCleanupError: cleanupError,
-    });
-    cleanupLogger.warn("Remote playlet directory cleanup failed after task success", {
-      error: cleanupError,
-    });
-    throw Object.assign(
-      new Error(`任务已成功，但自动清理百度网盘剧目目录失败：${cleanupError}`),
-      { cause: error },
-    );
   }
 }
 
@@ -1767,42 +1559,20 @@ function broadcastDownloadRecordsChanged() {
 
 export function registerBaiduNetdiskPlatformHandlers() {
   startDiskCleanupMonitor();
-  const cleanupStore = createValidatedStore<AutoCleanupJournal>({ name: "baidu-netdisk-auto-cleanup", defaults: { pending: null, pausedReason: "" } });
-  const autoCleanup = new BaiduAutoCleanup({
-    enabled: isBaiduNetdiskAutoCleanupEnabled,
-    ready: async () => (await status()).ready,
-    occupied: () => queuedBaiduCdpOperations > 0 || activeDownloadOperations.size > 0,
-    port: () => cdpPort(readConfig()),
-    runtime: () => import("@dramabridge/baidu-netdisk-automation"),
-    exclusive: action => runBaiduCdpOperationExclusive("网盘容量自动清理", action),
-    protectedPaths: () => getDownloadRecordsRepository().list().filter(record => record.state === "pending" || record.state === "downloading").flatMap(record => [record.remoteResourcePath, record.remoteTransferPath].filter((path): path is string => !!path)),
-    journal: () => ({ pending: cleanupStore.get("pending"), pausedReason: cleanupStore.get("pausedReason"), sweepActive: cleanupStore.get("sweepActive") }),
-    saveJournal: value => cleanupStore.set(value),
-    warn: message => baiduNetdiskLogger("storage").warn("自动清理已暂停", { message }),
-  });
-  autoCleanup.start();
-  app.on("before-quit", () => autoCleanup.stop());
-  ipcMain.handle("baidu-netdisk:auto-cleanup:status", () => autoCleanup.getStatus());
-  ipcMain.handle("baidu-netdisk:auto-cleanup:resume", () => { autoCleanup.resume(); return autoCleanup.getStatus(); });
   type QuotaSnapshot = { used: number; total: number; checkedAt: string };
   let quotaCache: QuotaSnapshot | null = null;
   let nextQuotaCheck = 0;
   let quotaPending: Promise<QuotaSnapshot | null> | undefined;
   ipcMain.handle("baidu-netdisk:quota:get", async () => {
     if (quotaPending) return quotaPending;
-    const recent = autoCleanup.getStatus();
-    if (recent.used !== undefined && recent.total && recent.checkedAt && Date.now() - Date.parse(recent.checkedAt) < 60_000) {
-      quotaCache = { used: recent.used, total: recent.total, checkedAt: recent.checkedAt };
-      return quotaCache;
-    }
     if (Date.now() < nextQuotaCheck || queuedBaiduCdpOperations > 0 || activeDownloadOperations.size > 0) return quotaCache;
     nextQuotaCheck = Date.now() + 60_000;
     quotaPending = (async () => {
       try {
         if (!(await status()).ready) { quotaCache = null; return null; }
         const runtime = await import("@dramabridge/baidu-netdisk-automation");
-        const result = await runBaiduCdpOperationExclusive("读取网盘容量", () => runtime.readBaiduCleanup(cdpPort(readConfig()), "quota"));
-        quotaCache = result.quota ? { ...result.quota, checkedAt: new Date().toISOString() } : null;
+        const result = await runBaiduCdpOperationExclusive("读取网盘容量", () => runtime.readBaiduNetdiskQuota(cdpPort(readConfig())));
+        quotaCache = { ...result, checkedAt: new Date().toISOString() };
         return quotaCache;
       } catch { quotaCache = null; return null; }
       finally { quotaPending = undefined; }
@@ -1876,10 +1646,6 @@ export function registerBaiduNetdiskPlatformHandlers() {
       withAppVideoTranscode(request as BaiduNetdiskEnsureDownloadedRequest),
     ),
   );
-
-  setTimeout(() => {
-    void recoverPendingRemoteTransferCleanups();
-  }, 1_000);
 }
 
 export async function transferTiktokDramaNetdiskVideos(options: { title: string; shareText: string; episodeCount: number; onProgress?: (progress: { completed: number; total: number; stage: string }) => void }) {

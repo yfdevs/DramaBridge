@@ -34,7 +34,7 @@ test("resets native window bounds on launch, profile reopen and popup creation",
         left: screen.availLeft,
         top: screen.availTop,
         width: Math.round(screen.availWidth * 2 / 3),
-        height: Math.round(screen.availHeight * 2 / 3),
+        height: Math.round(screen.availHeight * 3 / 4),
         windowState: "normal",
       };
     });

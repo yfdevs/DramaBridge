@@ -40,154 +40,128 @@ type EpisodeUploadRowSnapshot = FailedEpisodeUpload & {
   statuses: string[];
 };
 
-type EpisodeUploadProgress = {
-  completed: number;
-  total: number;
-};
-
-const maxEpisodeFilesPerSelection = 60;
-
-export function splitTencentHuolongEpisodeUploadBatches(files: string[]) {
-  const batches: string[][] = [];
-  for (let offset = 0; offset < files.length; offset += maxEpisodeFilesPerSelection) {
-    batches.push(files.slice(offset, offset + maxEpisodeFilesPerSelection));
-  }
-  return batches;
-}
-
-export function parseTencentHuolongEpisodeUploadProgress(
-  titles: string[],
-): EpisodeUploadProgress | undefined {
-  for (const title of titles) {
-    if (!/(?:正在上传|上传完成)/u.test(title)) continue;
-    const match = title.match(/[（(]\s*(\d+)\s*\/\s*(\d+)\s*[)）]/u);
-    if (!match) continue;
-    return { completed: Number(match[1]), total: Number(match[2]) };
-  }
-  return undefined;
-}
-
 export function findFailedEpisodeUploads(rows: EpisodeUploadRowSnapshot[]): FailedEpisodeUpload[] {
   return rows
-    .filter(({ statuses }) => statuses.includes("上传失败"))
+    .filter(({ statuses }) => statuses.some(status => status.includes("上传失败")))
     .map(({ episodeNumber, title }) => ({ episodeNumber, title }));
 }
 
-export async function readFailedEpisodeUploads(page: Page): Promise<FailedEpisodeUpload[]> {
-  const rows = await page.locator("section[data-g-index]").evaluateAll((elements) => elements.map((row) => {
-    const episodeNumber = row.getAttribute("data-g-index")?.trim() ?? "未知";
-    const titleInput = row.querySelector<HTMLInputElement>('[data-field-name$=".video_title"] input');
-    const statuses = Array.from(row.querySelectorAll("header div, header span"))
-      .map((element) => element.textContent?.trim() ?? "")
-      .filter(Boolean);
-    return {
-      episodeNumber,
-      title: titleInput?.value.trim() ?? "",
-      statuses,
+async function readEpisodeRows(page: Page): Promise<EpisodeUploadRowSnapshot[]> {
+  return page.locator("section[data-g-index]").evaluateAll(elements => elements.map(row => ({
+    episodeNumber: row.getAttribute("data-g-index")?.trim() ?? "未知",
+    title: row.querySelector<HTMLInputElement>('[data-field-name$=".video_title"] input')?.value.trim() ?? "",
+    statuses: [row.querySelector("header")?.textContent?.trim() ?? ""],
+  })));
+}
+
+async function readUploadWindow(page: Page) {
+  // The uploader receives both the per-page file cap and the album's persisted
+  // episode count after Tencent loads this CID. Read the same values as the UI.
+  const input = page.locator("#VideoUploader-UploadButton");
+  await input.waitFor({ state: "attached", timeout: 30_000 });
+  return input.evaluate(element => {
+    type Fiber = {
+      return?: Fiber;
+      memoizedProps?: { options?: { maxUploadNumber?: number }; value?: { video_num?: number; video_remain_num?: number } };
     };
-  }));
-  return findFailedEpisodeUploads(rows);
+    const key = Object.keys(element).find(name => name.startsWith("__reactFiber$"));
+    let fiber = key ? (element as unknown as Record<string, Fiber>)[key] : undefined;
+    let limit: number | undefined;
+    let saved: number | undefined;
+    while (fiber) {
+      const props = fiber.memoizedProps;
+      limit ??= props?.options?.maxUploadNumber;
+      if (props?.value?.video_remain_num != null) saved ??= props.value.video_num;
+      fiber = fiber.return;
+    }
+    return { limit, saved };
+  });
 }
 
-async function readSuccessfulEpisodeUploadCount(page: Page) {
-  return page.locator("section[data-g-index]").evaluateAll((elements) => elements.filter((row) => {
-    const statuses = Array.from(row.querySelectorAll("header div, header span"))
-      .map((element) => element.textContent?.trim() ?? "");
-    return statuses.some((status) => /上传成功|上传完成/u.test(status));
-  }).length);
-}
-
-async function waitForEpisodeUploadBatch(options: {
-  page: Page;
-  runtimeOptions: TencentHuolongRuntimeOptions;
-  batchNumber: number;
-  batchSize: number;
-  uploadedBeforeBatch: number;
-  expectedUploadedTotal: number;
-  deadline: number;
-}) {
-  const {
-    page,
-    runtimeOptions,
-    batchNumber,
-    batchSize,
-    uploadedBeforeBatch,
-    expectedUploadedTotal,
-    deadline,
-  } = options;
-  const progressTitles = page.locator('header[class*="_header_"] div[class*="_title_"]').filter({ visible: true });
+async function waitForUploadedRows(page: Page, start: number, end: number, deadline: number, options: TencentHuolongRuntimeOptions) {
+  const batchSize = end - start + 1;
   let lastProgress = "";
-  let sawCurrentBatchInProgress = false;
-
+  let lastLogTime = 0;
+  let lastRowCount = 0;
+  let lastRowAddedAt = Date.now();
   while (Date.now() < deadline) {
-    const failedUploads = await readFailedEpisodeUploads(page);
-    if (failedUploads.length > 0) {
-      const failedEpisodes = failedUploads
-        .map(({ episodeNumber, title }) => `视频${episodeNumber}${title ? `（${title}）` : ""}`)
-        .join("、");
-      throw new Error(
-        `TENCENT_HUOLONG_DRAMA_EPISODE_UPLOAD_FAILED: failed=${failedEpisodes}`
-        + (lastProgress ? `; progress=${lastProgress}` : ""),
-      );
+    const rows = await readEpisodeRows(page);
+    const failed = findFailedEpisodeUploads(rows);
+    if (failed.length) {
+      throw new Error(`EPISODE_UPLOAD_FAILED: ${failed.map(row => `视频${row.episodeNumber}（${row.title}）`).join("、")}`);
     }
-
-    const bodyText = (await page.locator("body").innerText()).replace(/\s+/g, " ");
-    if (/上传失败/.test(bodyText)) {
-      throw new Error(`TENCENT_HUOLONG_DRAMA_EPISODE_UPLOAD_FAILED${lastProgress ? `: progress=${lastProgress}` : ""}`);
+    const warnings = await page.getByText(/最多上传\d+个视频，已默认选择前|视频内容重复|请选择码率|请选择分辨率/u)
+      .filter({ visible: true }).allInnerTexts();
+    if (warnings.length) throw new Error(`EPISODE_UPLOAD_REJECTED: ${warnings.join("；")}`);
+    const successful = rows.filter(row => row.statuses.some(status => /上传成功|上传完成/u.test(status)));
+    const progress = `第${start}～${end}集，已出现${rows.length}/${batchSize}行，上传成功${successful.length}/${batchSize}`;
+    if (rows.length !== lastRowCount) {
+      lastRowCount = rows.length;
+      lastRowAddedAt = Date.now();
     }
-
-    const successfulCount = await readSuccessfulEpisodeUploadCount(page);
-    if (successfulCount >= expectedUploadedTotal) {
-      log(
-        runtimeOptions,
-        `[tencent-huolong-drama] 第${batchNumber}批剧集视频已上传完成：累计${expectedUploadedTotal}集`,
-      );
+    if (rows.length < batchSize && successful.length === rows.length && Date.now() - lastRowAddedAt >= 120_000) {
+      throw new Error(`EPISODE_UPLOAD_SELECTION_INCOMPLETE: ${progress}`);
+    }
+    if (progress !== lastProgress || Date.now() - lastLogTime >= 60_000) {
+      log(options, `[tencent-huolong-drama] ${progress}`);
+      lastProgress = progress;
+      lastLogTime = Date.now();
+    }
+    if (rows.length > batchSize) throw new Error(`EPISODE_UPLOAD_COUNT_MISMATCH: ${progress}`);
+    if (successful.length === batchSize) {
+      for (const [index, row] of rows.entries()) {
+        const expected = start + index;
+        if (Number(row.episodeNumber) !== expected || Number(row.title.match(/第\s*(\d+)\s*集$/u)?.[1]) !== expected) {
+          throw new Error(`EPISODE_ORDER_INVALID: 预期第${expected}集，实际视频${row.episodeNumber}（${row.title}）`);
+        }
+      }
       return;
-    }
-
-    const progress = parseTencentHuolongEpisodeUploadProgress(await progressTitles.allInnerTexts());
-    if (progress) {
-      const isCumulativeProgress = progress.total >= expectedUploadedTotal;
-      const isCurrentBatchProgress = progress.total === batchSize;
-      if (!isCumulativeProgress && !isCurrentBatchProgress) {
-        await page.waitForTimeout(1_000);
-        continue;
-      }
-      if (isCurrentBatchProgress && progress.completed < progress.total) {
-        sawCurrentBatchInProgress = true;
-      }
-      const cumulativeCompleted = isCumulativeProgress
-        ? progress.completed
-        : uploadedBeforeBatch + progress.completed;
-      const cumulativeTotal = isCumulativeProgress
-        ? progress.total
-        : uploadedBeforeBatch + progress.total;
-      const progressText = `${Math.min(cumulativeCompleted, expectedUploadedTotal)}/${cumulativeTotal}`;
-      if (progressText !== lastProgress) {
-        log(runtimeOptions, `[tencent-huolong-drama] 剧集视频上传进度：${progressText}`);
-        lastProgress = progressText;
-      }
-
-      const currentBatchFinished = progress.completed >= progress.total
-        && (
-          isCumulativeProgress
-          || (isCurrentBatchProgress && (batchNumber === 1 || sawCurrentBatchInProgress || batchSize < maxEpisodeFilesPerSelection))
-        );
-      if (currentBatchFinished) {
-        log(
-          runtimeOptions,
-          `[tencent-huolong-drama] 第${batchNumber}批剧集视频已上传完成：累计${expectedUploadedTotal}集`,
-        );
-        return;
-      }
     }
     await page.waitForTimeout(1_000);
   }
+  throw new Error(`EPISODE_UPLOAD_TIMEOUT: ${lastProgress}`);
+}
 
-  throw new Error(
-    `TENCENT_HUOLONG_DRAMA_EPISODE_UPLOAD_TIMEOUT: batch=${batchNumber}`
-    + (lastProgress ? `; progress=${lastProgress}` : ""),
-  );
+async function openNextUploadWindow(page: Page, cid: string, origin: string) {
+  const link = page.getByRole("link", { name: "上传视频", exact: true });
+  const href = await link.getAttribute("href", { timeout: 15_000 });
+  const next = new URL(href ?? "", page.url());
+  if (next.origin !== origin || next.pathname !== "/kairos/publish/cid/vid" || next.searchParams.get("cid") !== cid
+    || next.searchParams.get("batch") !== "1" || (next.searchParams.get("video_type") ?? "1") !== "1") {
+    throw new Error("VIDEO_UPLOAD_NEXT_LINK_INVALID");
+  }
+  await link.click({ timeout: 15_000 });
+  await page.waitForURL(url => url.origin === origin && url.pathname === "/kairos/publish/cid/vid"
+    && url.searchParams.get("cid") === cid && url.searchParams.get("batch") === "1"
+    && (url.searchParams.get("video_type") ?? "1") === "1", { timeout: 30_000 });
+}
+
+export async function uploadTencentHuolongEpisodePages(page: Page, files: string[], options: TencentHuolongRuntimeOptions) {
+  const url = new URL(page.url());
+  const cid = url.searchParams.get("cid");
+  if (!cid || url.pathname !== "/kairos/publish/cid/vid" || url.searchParams.get("batch") !== "1"
+    || (url.searchParams.get("video_type") ?? "1") !== "1") throw new Error("TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_URL_INVALID");
+  let saved = 0;
+  const timeout = Math.max(1, options.episodeUploadWaitTimeoutMinutes ?? 120) * 60_000;
+  const deadline = Date.now() + timeout;
+  try {
+    while (saved < files.length) {
+      const { saved: pageSaved, limit } = await readUploadWindow(page);
+      if (pageSaved !== saved) throw new Error(`VIDEO_COUNT_MISMATCH: 上传页显示已有${pageSaved ?? "未知"}集`);
+      if (limit == null || !Number.isSafeInteger(limit) || limit < 1) {
+        throw new Error(`VIDEO_UPLOAD_CAPACITY: 本页可上传${limit ?? "未知"}集`);
+      }
+      const end = Math.min(files.length, saved + limit);
+      log(options, `[tencent-huolong-drama] 专辑${cid}本页可上传${limit}集，选择第${saved + 1}～${end}集`);
+      await page.locator("#VideoUploader-UploadButton").setInputFiles(files.slice(saved, end), { timeout: 120_000 });
+      await waitForUploadedRows(page, saved + 1, end, deadline, options);
+      await submitTencentHuolongVideos(page, options, { cid, saved: end, total: files.length });
+      saved = end;
+      if (saved < files.length) await openNextUploadWindow(page, cid, url.origin);
+    }
+  } catch (error) {
+    throw new Error(`TENCENT_HUOLONG_DRAMA_EPISODE_UPLOAD: cid=${cid}，最后核实已保存${saved}/${files.length}集；${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
 }
 
 async function uploadEpisodeVideos(
@@ -209,30 +183,7 @@ async function uploadEpisodeVideos(
     if (prepared.files.length !== task.playlet.episodeCount) {
       throw new Error(`TENCENT_HUOLONG_DRAMA_EPISODE_COUNT_MISMATCH: expected=${task.playlet.episodeCount} actual=${prepared.files.length}`);
     }
-    const timeoutMs = Math.max(1, options.episodeUploadWaitTimeoutMinutes ?? 120) * 60_000;
-    const deadline = Date.now() + timeoutMs;
-    const batches = splitTencentHuolongEpisodeUploadBatches(prepared.files);
-    let uploadedCount = 0;
-    for (const [batchIndex, batch] of batches.entries()) {
-      const batchNumber = batchIndex + 1;
-      log(
-        options,
-        `[tencent-huolong-drama] 开始上传第${batchNumber}/${batches.length}批剧集视频：${batch.length}集`,
-      );
-      const input = page.locator('input[type="file"][accept*="video"],input[type="file"][accept*="mp4"]').first();
-      await input.setInputFiles(batch, { timeout: 120_000 });
-      await waitForEpisodeUploadBatch({
-        page,
-        runtimeOptions: options,
-        batchNumber,
-        batchSize: batch.length,
-        uploadedBeforeBatch: uploadedCount,
-        expectedUploadedTotal: uploadedCount + batch.length,
-        deadline,
-      });
-      uploadedCount += batch.length;
-    }
-    log(options, `[tencent-huolong-drama] 剧集视频已全部上传完成：${uploadedCount}/${prepared.files.length}`);
+    await uploadTencentHuolongEpisodePages(page, prepared.files, options);
   } finally {
     await cleanupEpisodeUploadFiles(prepared);
   }
@@ -253,7 +204,6 @@ export async function runTencentHuolongPublishTask(
   await fillTencentHuolongFirstPage(page, task, metadata.subtitle, metadata.keywords, covers, options, metadata);
   await submitAndOpenVideoStep(page, options);
   await uploadEpisodeVideos(page, task, options, episodes);
-  await submitTencentHuolongVideos(page, options, 60_000, task.playlet.episodeCount);
   await saveCredentialState(context, options).catch(() => undefined);
   log(options, `[tencent-huolong-drama] 视频已添加并提交：${task.playlet.episodeCount} 集`);
 }

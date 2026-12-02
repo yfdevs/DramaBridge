@@ -8,6 +8,7 @@
     "node_modules/ffprobe-static/**/*",
     "node_modules/@ffprobe-installer/**/*",
     "node_modules/sharp/**/*",
+    "node_modules/onnxruntime-node/bin/**/*",
     "node_modules/is-url/**/*",
     "node_modules/node-fetch/**/*",
     "node_modules/regenerator-runtime/**/*",
@@ -25,8 +26,16 @@
     output: "release/${version}",
     buildResources: "build",
   },
-  files: ["dist", "dist-electron"],
+  files: [
+    "dist", "dist-electron",
+    // Material analysis runs in Electron's main process with native ONNX.
+    // Keep the Transformers Node entries and third-party license notices.
+    "!node_modules/onnxruntime-web/dist/*.{js,mjs,wasm,map}",
+    "!node_modules/@huggingface/transformers/dist/{ort-wasm*,transformers.js,transformers.min.js,transformers.web*.js,*.map}",
+    "!node_modules/pdfjs-dist/{build,legacy/build}/*.map",
+  ],
   extraResources: [
+    { from: "packages/media-assets/models/clip-q8", to: "media-vision" },
     { from: "packages/jianying/python", to: "jianying-automation", filter: ["**/*.py"] },
     {
       from: "packages/youtube-automation/python",
@@ -36,7 +45,7 @@
     {
       from: ".cache/playwright-browsers",
       to: "playwright-browsers",
-      filter: ["**/*", "!winldd-*", "!winldd-*/**"],
+      filter: ["chromium-*/**/*", "ffmpeg-*/**/*"],
     },
   ],
   mac: {

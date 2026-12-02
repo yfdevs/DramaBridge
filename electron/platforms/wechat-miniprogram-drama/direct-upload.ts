@@ -293,7 +293,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
 
       this.repository.update(task.id, { state: "downloading" })
       this.broadcast()
-      logger.info("Start checking and downloading Baidu Netdisk episodes and optional materials")
+      logger.info("Start checking Baidu Netdisk episodes")
       signal.throwIfAborted()
       const rememberedEpisodeCount = Number(task.inferredEpisodeCount)
       const hasRememberedEpisodeCount = Number.isInteger(rememberedEpisodeCount)
@@ -306,9 +306,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
         episodeCount: hasRememberedEpisodeCount ? rememberedEpisodeCount : undefined,
         inferEpisodeCount: !hasRememberedEpisodeCount,
         downloadEpisodeVideos: true,
-        downloadAssetMaterials: true,
-        forceAssetDownload: true,
-        requireAllDiscoveredAssets: true,
+        downloadAssetMaterials: false,
         requiredOwnership: { minimumImages: 0 },
         requiredOwnershipFiles: 0,
         requiredPosterImages: 0,

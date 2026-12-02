@@ -1,3 +1,4 @@
+import { isEpisodeMode } from "./task-modes";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 
 export function youtubeTaskStage(task: YoutubeTask): string | undefined {
@@ -10,7 +11,7 @@ export function youtubeTaskStage(task: YoutubeTask): string | undefined {
 
 export function youtubeOverallProgress(task:YoutubeTask){
   const upload=!task.payload.noUpload;
-  const episodes=task.payload.mode==="episodes";
+  const episodes=isEpisodeMode(task.payload.mode);
   const steps=[...(upload?["验证登录"]:[]),"下载素材",episodes&&upload?"处理并上传":"处理视频",...(!episodes&&upload?["上传视频"]:[])];
   const stage=youtubeTaskStage(task);
   let done=task.status==="completed"?steps.length:

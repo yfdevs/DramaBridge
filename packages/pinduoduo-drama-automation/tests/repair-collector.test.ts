@@ -1,3 +1,4 @@
+import { requestPinduoduoPageApi } from "../src/repair/page-api.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -45,6 +46,7 @@ test("collects only the requested creator's filtered response, paginates via UI,
       if (route.request().url().includes("/home/creator/manage")) {
         await route.fulfill({ contentType: "text/html; charset=utf-8", body: `<button onclick="load(1)">未通过</button><button data-testid="beast-core-pagination-next" onclick="load(++current)">下一页</button><script>let current=1;function load(page){current=page;return fetch('/mms/backbone/mcn/video/query',{method:'POST',headers:{'content-type':'application/json','x-site-owned':'yes'},body:JSON.stringify({status:3,uid:'123',page,pageSize:1})});}</script>` }); return;
       }
+      if (route.request().headers()["x-site-owned"] !== "yes") { await route.fulfill({status: 403, json: {error_code: 403}}); return; }
       const request = route.request().postDataJSON(); requests.push(request);
       assert.equal(route.request().headers()["x-site-owned"], "yes");
       await route.fulfill({ json: { success: true, result: { total: 2, feeds: [{ feedId: `705962923299679153${request.page}`, desc: `测试 - 第${request.page}集`, status: 300, publishTime: 1, memo: "剪辑混乱" }] } } });
@@ -86,4 +88,72 @@ test("stopping background collection closes only its own tab and preserves the s
     assert.deepEqual(context.pages(), [servicePage]);
     assert.equal(await servicePage.locator("p").textContent(), "service stays open");
   } finally { await browser.close(); }
+});
+
+
+test("requests history pages directly in the logged-in page, with no pagination clicks or advance after failed commits", async () => {
+  const browser = await chromium.launch({channel: "chromium", headless: true});
+  try {
+    const page = await browser.newPage();
+    const requested: number[] = [];
+    await page.route("https://mcn.pinduoduo.com/**", async route => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({contentType: "text/html", body: "<p>authenticated workspace, no pagination controls</p>"}); return;
+      }
+      const input = route.request().postDataJSON();
+      assert.equal(input.uid, "123"); assert.equal(input.status, 3);
+      assert.equal(input.queryType, 1); assert.equal(input.pageFrom, 602131); assert.equal(input.pageSize, 5);
+      requested.push(input.page);
+      await route.fulfill({json: {success: true, result: {total: 20, feeds: [{feedId: `705962923299679153${input.page}`, desc: "测试", status: 300, publishTime: 1}]}}});
+    });
+    const committed: number[] = [];
+    const options = {startPage: 3, maxPages: 2, signal: new AbortController().signal, onProgress() {}, onPage: async (_videos: unknown, progress: {page: number}) => {committed.push(progress.page);}};
+    await scanPinduoduoRejectedPage(page, {uid: "123", name: "创作者"}, "明星说", options);
+    assert.deepEqual(requested, [3, 4]); assert.deepEqual(committed, [3, 4]);
+    requested.length = 0;
+    await assert.rejects(scanPinduoduoRejectedPage(page, {uid: "123", name: "创作者"}, "明星说", {...options, onPage: async () => {throw new Error("Folio conflict");}}), /Folio conflict/);
+    assert.deepEqual(requested, [3]);
+  } finally {await browser.close();}
+});
+
+
+test("discovers the site's signed POST client without fixed module or export names", async () => {
+  const browser = await chromium.launch({channel: "chromium", headless: true});
+  try {
+    const page = await browser.newPage();
+    await page.evaluate(`(() => {
+      const post = async (url, body) => {
+        const method = "POST";
+        return {total: 1, url, uid: body.uid, method};
+      };
+      const require = Object.assign(() => ({renamedPost: post, get: () => "GET"}), {
+        m: {changedModuleId: function factory() { return "fetch-plugin-webfp"; }},
+      });
+      Object.assign(window, {webpackChunkmcn: {push: chunk => chunk[2](require)}});
+    })()`);
+    const result = await requestPinduoduoPageApi(page, "/mms/backbone/mcn/video/query", {uid: "123"});
+    assert.equal(result.native, true);
+    assert.deepEqual(result.body, {success: true, result: {total: 1, uid: "123", method: "POST", url: "/mms/backbone/mcn/video/query"}});
+    await assert.rejects(requestPinduoduoPageApi(page, "/mms/backbone/mcn/video/delete", {}), /不支持/);
+  } finally {await browser.close();}
+});
+
+test("loads further drama catalog pages with the last topic cursor without scroll controls", async () => {
+  const browser = await chromium.launch({channel: "chromium", headless: true});
+  try {
+    const context = await browser.newContext();
+    const cursors: unknown[] = [];
+    await context.route("https://mcn.pinduoduo.com/**", async route => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({contentType: "text/html", body: `<script>fetch('/mms/gaia/topic/list',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({anchor_uid:'123',tab_type:1,page_context:null})})</script>`});return;
+      }
+      const input = route.request().postDataJSON();cursors.push(input.page_context);
+      const next = input.page_context === "next-topic";
+      await route.fulfill({json: {success: true, result: {total_count: 2, has_more: !next, topic_list: [{topic_id: next?2:1, title: next?"目标剧":"其他剧", plan_count: 71, page_context: next?"end":"next-topic"}]}}});
+    });
+    const catalog = createRepairCatalog(context, "123", {signal: new AbortController().signal, onProgress() {}});
+    try {assert.deepEqual(await catalog.match("目标剧22"), {dramaTitle: "目标剧", episodeNumber: 22, episodeCount: 71});}
+    finally {await catalog.close();}
+    assert.deepEqual(cursors, [null, "next-topic"]);
+  } finally {await browser.close();}
 });

@@ -9,7 +9,7 @@ import {
   taobaoBaiduResourceRequest,
 } from "../../src/automation/publish-runner.js";
 
-test("requests collection materials and episode videos from Baidu for Taobao publishing", () => {
+test("requests only episode videos from Baidu for Taobao publishing", () => {
   const request = taobaoBaiduResourceRequest({
     id: "task-1",
     originalTitle: "测试短剧",
@@ -19,9 +19,7 @@ test("requests collection materials and episode videos from Baidu for Taobao pub
     localMaterialRoot: "D:\\短剧素材",
   });
 
-  assert.equal(request.downloadAssetMaterials, true);
-  assert.equal(request.forceAssetDownload, true);
-  assert.equal(request.requireAllDiscoveredAssets, true);
+  assert.equal(request.downloadAssetMaterials, false);
   assert.equal(request.requiredMetadataTextFiles, 0);
   assert.equal(request.requiredPosterImages, 0);
   assert.equal(request.episodeCount, 66);
@@ -118,7 +116,5 @@ test("repair material preparation requests missing episode 19 without forcing co
   });
   assert.deepEqual(request.episodeDownloadNumbers, [19]);
   assert.equal(request.episodeCount, 51);
-  assert.equal(request.forceAssetDownload, false);
   assert.equal(request.downloadAssetMaterials, false);
-  assert.equal(request.requireAllDiscoveredAssets, false);
 });

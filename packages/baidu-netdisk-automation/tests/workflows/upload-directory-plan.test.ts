@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { planUploadDirectory, type RemoteUploadEntry } from "../../src/workflows/upload-directory-plan.js";
 
-test("same-name conflicts stay in the canonical directory and produce a targeted cleanup plan", async () => {
+test("same-name conflicts stay in the canonical directory and are reported before upload", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "baidu-upload-plan-"));
   try {
     await mkdir(path.join(root, "封面"));
@@ -24,7 +24,6 @@ test("same-name conflicts stay in the canonical directory and produce a targeted
     assert.equal(first.remoteDirectory, base);
     assert.deepEqual(first.conflicts.map(file => file.path), [base + "/封面/原剧-封面1.png"]);
     assert.equal(first.reuseFrom, undefined);
-    assert.equal(first.legacyDirectories.length, 1);
     cloud.get(base + "/封面")![0].md5 = first.identities.get(path.join(root, "封面", "原剧-封面1.png"))!.md5;
     const retry = await planUploadDirectory({ ...options, preferredRemoteDirectory: base + "汇总" });
     assert.equal(retry.remoteDirectory, base);

@@ -67,6 +67,26 @@ class MuteTests(unittest.TestCase):
                 self.assertEqual([s['codec_type'] for s in streams], ['video'])
                 self.assertTrue(output.is_file())
 
+            # Exercise real per-episode files at the upload boundary, including retry.
+            uploads = []
+            def upload(youtube, video, output, thumbnail, title, args, script, work, key):
+                streams = pipeline._probe_stream_signature(output)
+                self.assertEqual([s['codec_type'] for s in streams], ['video'])
+                uploads.append((video.name, output, title))
+                pipeline.mark_uploaded(args.upload_log, key, f'id{len(uploads)}')
+
+            args = pipeline.parse_args([str(source), '--episodes', '--mute', '--title', '剧名',
+                                        '--upload-log', str(root / 'uploads.json')])
+            args.temporary_outputs = True
+            with patch.object(pipeline, '_get_youtube_service', return_value=None), \
+                    patch.object(pipeline, '_upload_processed_video', upload), \
+                    patch.object(pipeline, 'merge_videos', side_effect=AssertionError('unexpected merge')):
+                outputs = pipeline._main_batch(source, args, root / 'work', root)
+                self.assertEqual(len(set(outputs)), 2)
+                self.assertEqual(uploads, [('ep1.mp4', outputs[0], '剧名-第1集'),
+                                           ('ep2.mp4', outputs[1], '剧名-第2集')])
+                self.assertEqual(pipeline._main_batch(source, args, root / 'work', root), [])
+
 
 if __name__ == '__main__':
     unittest.main()

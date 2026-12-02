@@ -143,6 +143,26 @@ test("publish checkpoints require claim, preserve identity and explicitly clear 
   assert.deepEqual(calls.at(-1)?.body, { ...identity, rpaStatus: "SUCCESS", resultJson: { totalBatchCount: 2, uploadedBatchCount: 2, pendingPublishBatch: null, manifest: "manifest", stage: "PUBLISH" } });
 });
 
+test("a legacy checkpoint upgrades only after platform proof and keeps its confirmed first batch", async () => {
+  const oldManifest = "a".repeat(64), manifest = "sha256-content-v2:" + "b".repeat(64);
+  const { store, calls } = publishing(path => path.endsWith("/claim") ? ok({ ...identity, pinduoduoAccountId: account.id, platformApplyId: "123", originalTitle: "测试剧", payloadJson: payload,
+    resultJson: { manifest: oldManifest, totalBatchCount: 2, uploadedBatchCount: 1, pendingPublishBatch: null } }) : undefined);
+  await store.resolveResource(123);
+  await assert.rejects(store.prepareUploadBatches(123, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50, verifyLegacy: async () => { throw new Error("平台实际只有49集"); } }), /49集/);
+  assert.equal(calls.filter(call => call.path.endsWith("/progress")).length, 0);
+  const resumed = await store.prepareUploadBatches(123, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50,
+    verifyLegacy: async () => ({ topicId: "923202090295", videoIds: Array.from({length:50},(_,i)=>String(7000000000000000000n+BigInt(i))), checkedAt: new Date().toISOString() }) });
+  assert.equal(resumed, 1);
+  const progress = calls.filter(call => call.path.endsWith("/progress")).at(-1)!;
+  assert.equal(progress.body.resultJson.uploadedBatchCount, 1);
+  assert.equal(progress.body.resultJson.manifest, manifest);
+  assert.equal(progress.body.resultJson.manifestUpgrade.previousManifest, oldManifest);
+  assert.equal(progress.body.workerId, identity.workerId);
+  await store.markPublishing(123, 2);await store.markUploadBatchPublished(123, 2);await store.markUploaded(123);
+  assert.equal(calls.at(-1)?.body.resultJson.uploadedBatchCount, 2);
+  assert.equal(calls.at(-1)?.body.resultJson.pendingPublishBatch, null);
+});
+
 test("publishing supplements synced pending tasks with Feishu full links through the supported Excel API before claiming", async () => {
   let journal: Record<string, PublishCheckpoint> = {}, imported = false, imports = 0;
   const fullLink = "https://pan.baidu.com/s/full?pwd=1234 提取码: 1234";

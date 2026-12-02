@@ -33,6 +33,7 @@ import {
   douyinDramaLocalRoot,
   douyinDramaResourceName,
   prepareDouyinDramaResources,
+  localDouyinProjectScreenshots,
 } from "../shared/resources.js";
 import {
   collectDouyinNetdiskMetadataInputs,
@@ -169,6 +170,15 @@ export async function ensureDouyinNetdiskResource(
     throw lastError;
   };
 
+  const localProofsReady = task.playlet.baiduNetdiskRedownload !== true
+    && await localDouyinProjectScreenshots(task, options).then(() => true, error => {
+      if (errorMessage(error).includes("DOUYIN_DRAMA_JIANYING_SCREENSHOTS_REQUIRED")) return false;
+      throw error;
+    });
+  const resourceDir = path.join(douyinDramaLocalRoot(options), douyinDramaResourceName(task));
+  const needsSynopsis = task.playlet.summary.trim().length < 101;
+  const hasLocalSynopsis = needsSynopsis && task.playlet.baiduNetdiskRedownload !== true
+    && (await collectDouyinNetdiskMetadataInputs(resourceDir)).texts.length > 0;
   let resource = await ensureWithRetry({
     shareText,
     forceRedownload: task.playlet.baiduNetdiskRedownload === true,
@@ -181,21 +191,20 @@ export async function ensureDouyinNetdiskResource(
     // for enough ownership images. prepareDouyinDramaResources performs the
     // definitive image-content classification and still requires four Jianying
     // screenshots before platform automation starts.
-    requiredOwnership: douyinNetdiskOwnershipDownloadRequirements,
-    requireAllDiscoveredAssets: true,
+    requiredOwnership: localProofsReady ? { minimumImages: 0 } : douyinNetdiskOwnershipDownloadRequirements,
+    discoverProofs: localProofsReady ? undefined : "ownership",
     requiredPosterImages: 1,
     posterFallback: {
       title: task.playlet.title,
       summary: task.playlet.summary || task.playlet.title,
     },
     requiredAiProductionProofFiles: 0,
-    requiredMetadataTextFiles: task.playlet.summary.trim().length < 101 ? 1 : 0,
+    requiredMetadataTextFiles: needsSynopsis && !hasLocalSynopsis ? 1 : 0,
     mergeOwnershipMaterials: false,
     signal,
   });
 
-  if (!douyinTaskNeedsNetdiskMetadata(task)) return resource;
-  const resourceDir = path.join(douyinDramaLocalRoot(options), douyinDramaResourceName(task));
+  if (!needsSynopsis || !douyinTaskNeedsNetdiskMetadata(task)) return resource;
   const inputs = await collectDouyinNetdiskMetadataInputs(resourceDir);
   const missingRequiredText = task.playlet.summary.trim().length < 101 && inputs.texts.length === 0;
   if (!missingRequiredText) return resource;

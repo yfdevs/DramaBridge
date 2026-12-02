@@ -22,7 +22,7 @@ export function AppWorkspaceHeader() {
   if (route === "app/updates") return null;
   return (
     <header className={cn(
-      "flex shrink-0 items-center gap-1.5 border-b border-border/60 px-2 font-workspace [&_[data-slot=button]]:text-xs [&_[data-slot=tabs-list][data-orientation=horizontal]]:h-7 [&_[data-slot=tabs-trigger]]:px-2 [&_[data-slot=tabs-trigger]]:text-xs",
+      "flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sidebar px-2 font-workspace [&_[data-slot=button]]:text-xs [&_[data-slot=tabs-list][data-orientation=horizontal]]:h-7 [&_[data-slot=tabs-trigger]]:px-2 [&_[data-slot=tabs-trigger]]:text-xs",
       route === "app/config" ? "@container min-h-10 flex-wrap py-1" : "h-10",
     )}>
       {route === "app/config" && <h1 className="shrink-0 text-xs font-medium whitespace-nowrap">全局配置</h1>}

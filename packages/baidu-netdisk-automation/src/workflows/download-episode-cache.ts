@@ -4,6 +4,15 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { normalizeBaiduMd5 } from "../domain/file-checksum.js";
 
+/** The caller has already validated and selected the remote episodes for this task. */
+export function partitionLocalEpisodes<T extends { index: number }>(episodes: T[], localEpisodeIndexes: number[] = []) {
+  const localIndexes = new Set(localEpisodeIndexes);
+  return {
+    reusedIndexes: episodes.filter(file => localIndexes.has(file.index)).map(file => file.index),
+    missingEpisodes: episodes.filter(file => !localIndexes.has(file.index)),
+  };
+}
+
 export async function selectIncompleteEpisodeDownloads<T extends { name: string; size?: number; contentHash?: string }>(
   episodes: T[], directory: string, signal?: AbortSignal,
 ): Promise<T[]> {

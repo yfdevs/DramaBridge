@@ -8,72 +8,53 @@ import { _electron } from "playwright";
 
 const require = createRequire(import.meta.url);
 test(
-  "Wechat and TikTok restore Feishu checkpoints, write links and show compact ring cards",
+  "WeChat and TikTok restore transfer checkpoints, report links and resume polling",
   { timeout: 60000 },
   async () => {
     const root = process.cwd(),
       cache = path.join(root, ".cache");
     await mkdir(cache, { recursive: true });
-    const directory = await mkdtemp(path.join(cache, "feishu-platform-smoke-"));
+    const directory = await mkdtemp(path.join(cache, "transfer-platform-smoke-"));
     const bootstrap = path.join(directory, "bootstrap.mjs");
     await writeFile(
       bootstrap,
       `
     import { app, safeStorage } from 'electron';
     import { mkdirSync } from 'node:fs';
-    import { createHash } from 'node:crypto';
-    import Database from 'better-sqlite3';
+    import Store from 'electron-store';
     const directory = ${JSON.stringify(directory)};
     mkdirSync(directory + '/profile', { recursive: true });
     app.setPath('userData', directory + '/profile');
     app.on('browser-window-created', (_event, window) => window.hide());
-    const Store = (await import('electron-store')).default;
-    new Store({ name: 'global-app-config' }).set('config', {
-      runDataRoot: directory + '/runs', localMaterialRoot: directory + '/materials', theme: 'light',
-      aiApiKeyCiphertext: '', aiBaseURL: 'https://example.com', aiModel: 'test-model',
-    });
-    new Store({ name: 'baidu-netdisk-config' }).set('config.executablePath', directory + '/missing.exe');
-    const feishu = new Store({ name: 'feishu-tables' });
-    feishu.store = { appId: 'cli_smoketest', secretCiphertext: '', tableUrl: 'https://example.feishu.cn/wiki/test' };
-    app.once('ready', () => feishu.set('secretCiphertext', safeStorage.encryptString('test-secret').toString('base64')));
-    const db = new Database(directory + '/profile/automation.sqlite');
-    db.exec('CREATE TABLE feishu_task_checkpoints (platform TEXT NOT NULL, source_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(platform, source_key))');
-    const input = { originalTitle: '飞书转存测试', episodeCount: 80, shareText: 'https://pan.baidu.com/s/1test', versions: [] };
-    for (const [platform, sheet] of [['wechat-drama', 'wechat'], ['tiktok-drama', 'tiktok']]) {
-      const id = createHash('sha256').update(JSON.stringify(['book', sheet, input])).digest('hex');
-      const task = { ...input, id, state: 'completed', results: [{ title: input.originalTitle, shareLayout: 'directory', shareUrl: 'https://pan.baidu.com/s/1result?pwd=1234' }], downloadCount: platform === 'wechat-drama' ? 48 : 80, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-      db.prepare('INSERT INTO feishu_task_checkpoints VALUES (?, ?, ?)').run(platform, id, JSON.stringify(task));
+    const baseUrl = 'https://transfer-test.invalid';
+    const config = new Store({ name: 'global-app-config' });
+    config.set('config', { runDataRoot: directory + '/runs', localMaterialRoot: directory + '/materials',
+      aiModel: 'test-model', aiBaseURL: 'https://unused.invalid', aiApiKeyCiphertext: '',
+      backendBaseUrl: baseUrl, backendUsername: 'test-user' });
+    app.once('ready', () => config.set('config.backendPasswordCiphertext', safeStorage.encryptString('test-password').toString('base64')));
+    const platforms = ['wechat-drama', 'tiktok-drama'];
+    for (const [index, platform] of platforms.entries()) {
+      new Store({ name: platform + '-transfer-reports' }).set('checkpoint', {
+        baseUrl, identity: { accountTaskId: index + 1, workerId: platform, attemptCount: 1 },
+        report: { rpaStatus: 'SUCCESS', resultJson: { shareUrl: 'https://pan.baidu.com/s/1result?pwd=1234' } },
+      });
     }
-    db.close();
-    const data = {
-      wechat: [['剧名','集数','原百度链接','二创百度链接','备注'], [input.originalTitle, '80', input.shareText, '', '']],
-      tiktok: [['剧名','集数','原百度链接','单层文件夹链接','备注'], [input.originalTitle, '80', input.shareText, '', '']],
-    };
-    globalThis.__feishuSmoke = { writes: [], reads: [] };
-    const nativeFetch = globalThis.fetch;
+    globalThis.__transferSmoke = { reports: [], polls: [] };
     globalThis.fetch = async (request, init) => {
       const url = new URL(typeof request === 'string' ? request : request.url ?? request);
-      if (!['accounts.feishu.cn', 'open.feishu.cn'].includes(url.hostname)) return nativeFetch(request, init);
-      const reply = (data) => new Response(JSON.stringify({ code: 0, data }), { headers: { 'content-type': 'application/json' } });
-      if (url.hostname === 'accounts.feishu.cn') return new Response(JSON.stringify({ code: 0, access_token: 'fake-token', expires_in: 3600 }));
-      if (url.pathname.includes('get_node')) return reply({ node: { obj_type: 'sheet', obj_token: 'book' } });
-      if (url.pathname.endsWith('/sheets/query')) return reply({ sheets: [['wechat', '微信二创'], ['tiktok', 'tiktok转存']].map(([sheet_id, title]) => ({ sheet_id, title, grid_properties: { row_count: 2, column_count: 5 } })) });
-      if (url.pathname.endsWith('/styles_batch_update')) return reply({});
-      if (url.pathname.endsWith('/values_batch_update')) {
-        for (const range of JSON.parse(init.body).valueRanges) {
-          const [sheet, cell] = range.range.split('!');
-          const column = cell.charCodeAt(0) - 65;
-          data[sheet][1][column] = range.values[0][0];
-          globalThis.__feishuSmoke.writes.push({ sheet, column, value: range.values[0][0] });
-        }
-        return reply({});
+      if (url.origin !== baseUrl) throw new Error('Unexpected origin: ' + url.origin);
+      const reply = data => Response.json({ code: 0, data });
+      if (url.pathname === '/user/login') return reply({ tokenValue: 'test-token' });
+      const body = JSON.parse(init.body);
+      if (url.pathname === '/dramaAiRpa/transfer/rpa/report') {
+        globalThis.__transferSmoke.reports.push(body);
+        return reply(null);
       }
-      if (url.pathname.includes('/values/')) {
-        const sheet = decodeURIComponent(url.pathname.split('/').at(-1)).split('!')[0];
-        globalThis.__feishuSmoke.reads.push(sheet);
-        return reply({ valueRange: { values: data[sheet] } });
+      if (url.pathname === '/dramaAiRpa/transfer/task/page') {
+        globalThis.__transferSmoke.polls.push(body.platform);
+        return reply({ total: 0, data: [] });
       }
-      throw new Error('Unexpected Feishu request: ' + url.pathname);
+      throw new Error('Unexpected request: ' + url.pathname);
     };
     await import(${JSON.stringify(pathToFileURL(path.join(root, "dist-electron/main.js")).href)});
   `,
@@ -105,48 +86,22 @@ test(
         await page.evaluate((route) => {
           location.hash = route;
         }, route);
-        const start = page.getByRole("button", { name: "开始处理", exact: true });
+        const start = page.getByRole("button", { name: "开始", exact: true });
         await start.waitFor();
         assert.ok((await start.boundingBox())!.height <= 28);
         await start.click();
         await page.waitForFunction(
-          async (channel) =>
-            (await window.ipcRenderer.invoke(channel + ":workspace")).completed === 1,
+          async (channel) => {
+            const state = await window.ipcRenderer.invoke(channel + ":workspace");
+            if (state.error) throw new Error(state.error);
+            return state.completed === 1;
+          },
           channel,
         );
-        const ring = page.getByRole("progressbar", { name: "飞书转存测试处理进度" });
-        await ring.waitFor();
-        assert.equal(await ring.getAttribute("aria-valuenow"), "100");
-        assert.equal(await page.getByRole("table").count(), 0);
-        assert.equal(await page.locator("main:visible details").count(), 0);
-        assert.ok(
-          (await page.getByRole("region", { name: "当前剧目进度" }).boundingBox())!.height < 140,
-        );
-        await page.screenshot({
-          path: path.join(
-            cache,
-            channel.startsWith("wechat")
-              ? "wechat-feishu-monitor.png"
-              : "tiktok-feishu-monitor.png",
-          ),
-        });
-      }
-      await assert.rejects(
-        page.evaluate(() => window.ipcRenderer.invoke("feishu:tables:save", {})),
-        /停止各平台/,
-      );
-      const snapshot = await app.evaluate(() => (globalThis as any).__feishuSmoke);
-      for (const sheet of ["wechat", "tiktok"]) {
-        assert.ok(snapshot.reads.includes(sheet));
-        assert.ok(
-          snapshot.writes.some(
-            (write: any) =>
-              write.sheet === sheet &&
-              write.column === 3 &&
-              write.value === "https://pan.baidu.com/s/1result?pwd=1234",
-          ),
-        );
-        const channel = sheet === "wechat" ? "wechat-drama:recreation" : "tiktok-drama:netdisk";
+        await page.getByText("等待新任务", { exact: true }).waitFor();
+        const state = await page.evaluate((channel) => window.ipcRenderer.invoke(channel + ":workspace"), channel);
+        assert.equal(state.failed, 0);
+        assert.equal(state.completed, 1);
         const stopped = await page.evaluate(
           (channel) => window.ipcRenderer.invoke(channel + ":pause"),
           channel,
@@ -154,6 +109,14 @@ test(
         assert.equal(stopped.running, false);
         assert.equal(stopped.stopping, false);
       }
+      const snapshot = await app.evaluate(() => (globalThis as any).__transferSmoke);
+      assert.deepEqual([...new Set(snapshot.polls)].sort(), ["tiktok-drama", "wechat-drama"]);
+      assert.deepEqual(snapshot.reports.map((report: any) => [
+        report.workerId, report.accountTaskId, report.attemptCount, report.rpaStatus, report.resultJson.shareUrl,
+      ]), [
+        ["wechat-drama", 1, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
+        ["tiktok-drama", 2, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
+      ]);
       assert.deepEqual(errors, []);
     } finally {
       await app.close();

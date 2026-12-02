@@ -291,6 +291,28 @@ export function selectDouyinCoverSources<T extends DouyinCoverCandidate>(posters
   return best ?? { douyin: posters[0], hongguo: posters[0] };
 }
 
+export async function localDouyinProjectScreenshots(task: ClaimedDouyinDramaTask, options: DouyinDramaRuntimeOptions) {
+  const ownershipMaterials = await listLocalOwnershipMaterials({
+    root: douyinDramaLocalRoot(options),
+    resourceName: douyinDramaResourceName(task),
+    includePortraitImages: true,
+    deduplicateByContent: false,
+  });
+  const aiClient = options.aiClientFactory?.();
+  return selectDouyinJianyingProjectScreenshots(
+    ownershipMaterials,
+    4,
+    aiClient
+      ? (material) => classifyOwnershipProjectProof(
+          material.file,
+          material.name,
+          aiClient as Parameters<typeof classifyOwnershipProjectProof>[2],
+          options.classifyOwnershipLocally,
+        )
+      : undefined,
+  );
+}
+
 export async function prepareDouyinDramaResources(
   task: ClaimedDouyinDramaTask,
   options: DouyinDramaRuntimeOptions,
@@ -309,12 +331,6 @@ export async function prepareDouyinDramaResources(
     episodeCount: task.playlet.episodeCount,
   });
 
-  const ownershipMaterials = await listLocalOwnershipMaterials({
-    root: localEpisodeVideoRoot,
-    resourceName,
-    includePortraitImages: true,
-    deduplicateByContent: false,
-  });
   if (task.playlet.payCommitmentFiles.length === 0) {
     task.playlet.payCommitmentFiles = await findLocalMaterialFiles(
       task,
@@ -324,19 +340,7 @@ export async function prepareDouyinDramaResources(
   }
   // 抖音要求的是当前剧目的剪映工程截图。即使接口或 mock 误传了通用
   // 图片，也必须由百度网盘下载目录重新选择，避免把占位图/封面传上去。
-  const aiClient = options.aiClientFactory?.();
-  task.playlet.projectScreenshotFiles = await selectDouyinJianyingProjectScreenshots(
-    ownershipMaterials,
-    4,
-    aiClient
-      ? (material) => classifyOwnershipProjectProof(
-          material.file,
-          material.name,
-          aiClient as Parameters<typeof classifyOwnershipProjectProof>[2],
-          options.classifyOwnershipLocally,
-        )
-      : undefined,
-  );
+  task.playlet.projectScreenshotFiles = await localDouyinProjectScreenshots(task, options);
   log(options, "[douyin-drama] 已从百度网盘权属目录选择 4 张剪映工程截图", {
     accountTaskId: task.accountTaskId,
     files: task.playlet.projectScreenshotFiles,

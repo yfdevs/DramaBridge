@@ -2,7 +2,7 @@ import type { chromium, BrowserContext, Page } from "playwright";
 
 type LaunchOptions = Parameters<typeof chromium.launchPersistentContext>[1];
 
-/** All platform browser windows use two thirds of their monitor's work area. */
+/** Size platform windows to two thirds of the available width and three quarters of the height. */
 export async function launchPlatformBrowserContext(
   userDataDir: string,
   options: LaunchOptions = {},
@@ -12,6 +12,8 @@ export async function launchPlatformBrowserContext(
   const { chromium } = await import("playwright");
   const context = await chromium.launchPersistentContext(userDataDir, {
     ...options,
+    // Use the full bundled Chromium for background jobs as well as visible windows.
+    channel: options.channel ?? (options.executablePath ? undefined : "chromium"),
     ...(options.headless === false ? { viewport: null } : {}),
   });
   // Playwright defaults to headless. Background checks need no native window.

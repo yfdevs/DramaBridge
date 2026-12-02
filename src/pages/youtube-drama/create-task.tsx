@@ -1,3 +1,4 @@
+import { isEpisodeMode } from "./task-modes";
 import { useYoutubeRuntime } from "./use-youtube-runtime";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -52,6 +53,7 @@ export function YoutubeCreateTaskPage({
   const [tags, setTags] = useState("");
   const [privacy, setPrivacy] = useState("private");
   const [mode, setMode] = useState("merge");
+  const muted = mode === "mute" || mode === "episodes_mute";
   const [compress, setCompress] = useState(false);
   const [rightsManagement, setRightsManagement] = useState(false);
   const active = useWorkspacePageActive();
@@ -86,7 +88,7 @@ export function YoutubeCreateTaskPage({
       await youtubeService.request("/api/tasks", {
         resourceName: name.trim(),
         shareText: share.trim(),
-        title: title.trim() || name.trim(),
+        title: isEpisodeMode(mode) ? name.trim() : title.trim() || name.trim(),
         description,
         tags: tags
           .split(/[,，\n]/)
@@ -94,9 +96,9 @@ export function YoutubeCreateTaskPage({
           .filter(Boolean),
         privacy,
         mode,
-        compress: mode === "mute" && compress,
+        compress: muted && compress,
         noUpload: false,
-        rightsManagement,
+        rightsManagement: uploadMethod === "browser" && rightsManagement,
         accountId,
         uploadMethod,
         episodeCount: count ? Number(count) : null,
@@ -185,16 +187,17 @@ export function YoutubeCreateTaskPage({
                   { value: "merge", label: "合并并分离人声" },
                   { value: "episodes", label: "不合并，逐集分离并上传" },
                   { value: "mute", label: "合并并静音" },
+                  { value: "episodes_mute", label: "不合并，逐集静音并上传" },
                 ]}
               />
             </label>
-            {mode === "episodes" && (
+            {isEpisodeMode(mode) && (
               <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
-                按文件名中的数字顺序逐集分离人声，每集处理完成后上传。标题为“{name.trim() || "剧名"}
+                按文件名中的数字顺序逐集{muted ? "移除音轨" : "分离人声"}，每集处理完成后上传。标题为“{name.trim() || "剧名"}
                 -第1集”，描述、标签和可见性应用到每集
               </p>
             )}
-            {mode === "mute" && (
+            {muted && (
               <div className="flex items-center justify-between gap-4 rounded-md bg-muted px-3 py-3 sm:col-span-2">
                 <div className="space-y-1">
                   <label htmlFor="youtube-compress" className="text-sm font-medium">
@@ -260,13 +263,13 @@ export function YoutubeCreateTaskPage({
             {uploadMethod === "browser" && <div className="flex items-center justify-between gap-4 rounded-md bg-muted px-3 py-3 sm:col-span-2">
               <div className="space-y-1">
                 <label htmlFor="youtube-rights-management" className="text-sm font-medium">
-                  上传后自动勾选版权设置
+                  版权维护
                 </label>
                 <p
                   id="youtube-rights-description"
                   className="text-xs leading-5 text-muted-foreground"
                 >
-                  上传完成后打开视频编辑页，使用此账号保存的浏览器登录状态勾选版权选项并保存。仅对本任务生效，默认关闭；可用选项取决于账号权限
+                  上传后为每个视频开启 Content ID 匹配。原创视频选择全球获利，匹配副本选择全球屏蔽，所有权设为全球，资产类型设为网络。
                 </p>
               </div>
               <Switch
@@ -289,11 +292,11 @@ export function YoutubeCreateTaskPage({
                       <Input
                         className="h-7 rounded-md"
                         maxLength={100}
-                        disabled={mode === "episodes"}
+                        disabled={isEpisodeMode(mode)}
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder={
-                          mode === "episodes" ? "逐集模式自动使用剧名-第x集" : "默认使用剧名"
+                          isEpisodeMode(mode) ? "逐集模式自动使用剧名-第x集" : "默认使用剧名"
                         }
                       />
                     </label>

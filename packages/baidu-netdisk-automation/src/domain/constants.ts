@@ -31,10 +31,10 @@ export const OWN_NETDISK_DIR_LIST_PAGE_SIZE = 100;
 export const REMOTE_DIR_ENTRY_SAMPLE_LIMIT = 10;
 
 // 从分享根目录向下扫描视频目录时允许进入的最大目录深度。
-export const REMOTE_VIDEO_SCAN_MAX_DEPTH = 3;
+export const REMOTE_VIDEO_SCAN_MAX_DEPTH = 20;
 
 // 从分享根目录向下扫描视频目录时最多检查的目录数量。
-export const REMOTE_VIDEO_SCAN_MAX_DIRS = 100;
+export const REMOTE_VIDEO_SCAN_MAX_DIRS = 2000;
 
 // 修改百度网盘下载设置时最多重试次数。
 export const DOWNLOAD_SETTING_MAX_ATTEMPTS = 50;

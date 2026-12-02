@@ -1,0 +1,10 @@
+PaddleOCR PP-OCRv5 mobile models, Apache License 2.0 (LICENSE.txt).
+det.onnx: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/tree/e6f4fa85f00e168c862bc462aebca69eef9b3d3d
+SHA-256 a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d
+rec.onnx: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/tree/ed152b8b495f84de93cda5709d768548a9127622
+SHA-256 da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092
+characters.json is PostProcess.character_dict from inference.yml at the rec revision above, in original order.
+
+detail.onnx: https://huggingface.co/PaddlePaddle/PP-OCRv5_server_rec_onnx/resolve/b70df217f4fd99d14f970bad092cebe7d74cc4d1/inference.onnx
+SHA-256 d9dc333c9c7b042c6dffb8e33d72b6f65c9c1d463d0a3c2f78174fea55e94752
+Apache License 2.0; uses the identical recognition character dictionary.

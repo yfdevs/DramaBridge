@@ -8,7 +8,7 @@ import { readAiImageSource } from "@dramabridge/ai";
 import { ensureBaiduNetdiskEpisodeVideos, type BaiduNetdiskDownloadTaskStatus } from "../src/baidu-netdisk.js";
 import { listLocalPosterImages } from "../src/index.js";
 
-test("recognizes a hash-named image beside video and ownership folders, preferring explicit covers and rejecting ambiguous roots", async () => {
+test("rejects blank hash-named images beside video and ownership folders and prefers explicit covers", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "hashed-poster-"));
   const resourceName = "一元餐盒的代价";
   const resource = path.join(root, resourceName);
@@ -20,14 +20,14 @@ test("recognizes a hash-named image beside video and ownership folders, preferri
     await writeFile(path.join(resource, hash), image);
     await writeFile(path.join(resource, "权属", "工程.png"), image);
     await writeFile(path.join(resource, "简介.txt"), "简介");
-    assert.equal((await listLocalPosterImages({ root, resourceName }))[0]?.name, hash);
+    assert.equal((await listLocalPosterImages({ root, resourceName }))[0]?.name, undefined);
     assert.equal((await listLocalPosterImages({ root: path.join(resource, "权属"), resourceName, rootIsResourceDir: true })).length, 0);
     await mkdir(path.join(resource, "封面"));
     await writeFile(path.join(resource, "封面", "001.png"), image);
     assert.equal((await listLocalPosterImages({ root, resourceName }))[0]?.name, "001.png", "dedicated cover directory wins over a generic root image");
     await rm(path.join(resource, "封面"), { recursive: true });
     await writeFile(path.join(resource, "avatar.png"), image);
-    assert.equal((await listLocalPosterImages({ root, resourceName }))[0]?.name, hash, "character avatars are not cover candidates");
+    assert.equal((await listLocalPosterImages({ root, resourceName }))[0]?.name, undefined, "character avatars are not cover candidates");
     await writeFile(path.join(resource, "another.png"), image);
     assert.equal((await listLocalPosterImages({ root, resourceName })).length, 0, "multiple portrait candidates remain ambiguous");
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -71,7 +71,7 @@ test("local abbreviated 漫剧封 filenames are explicit covers, while screensho
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("mixed root images wait for every candidate and select entity_16.png instead of editor screenshots", async () => {
+test("mixed root images wait for every candidate and select 竖版封面.png instead of editor screenshots", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "mixed-root-poster-"));
   try {
     const downloaded = path.join(root, "batch", "海报封面");
@@ -79,22 +79,22 @@ test("mixed root images wait for every candidate and select entity_16.png instea
     const landscape = await sharp({ create: { width: 160, height: 90, channels: 3, background: "blue" } }).png().toBuffer();
     const portrait = await sharp({ create: { width: 90, height: 160, channels: 3, background: "red" } }).png().toBuffer();
     const names = ["3e1702c00857a6f7302180270d997fce.png", "6eb5e61c6393f75922480b7dc2b35b30.png",
-      "7d62a6ad7dab3427f642c77bf13b9ad6.png", "626fa0a02c9b5a1b2abbb89343ce37ab.png", "entity_16.png"];
+      "7d62a6ad7dab3427f642c77bf13b9ad6.png", "626fa0a02c9b5a1b2abbb89343ce37ab.png", "竖版封面.png"];
     for (const name of names.slice(0, -1)) await writeFile(path.join(downloaded, name), landscape);
     let checks = 0;
     const logs: string[] = [];
     const result = await ensureBaiduNetdiskEpisodeVideos({
       shareText: "https://pan.baidu.com/s/test", resourceName: "大旱将至：我把祖宅三百块卖了",
       localEpisodeVideoRoot: path.join(root, "output"), downloadEpisodeVideos: false,
-      requiredPosterImages: 1, stableCompletePolls: 2, pollIntervalMs: 1, timeoutMs: 2000,
+      requiredPosterImages: 1, stableCompletePolls: 2, pollIntervalMs: 1, timeoutMs: 15000,
       onLog: message => logs.push(message),
       downloadShare: async () => ({ share: { link: "", pwd: "", name: "剧目" }, completed: false, skippedExisting: false,
-        posterDownload: { root: downloaded, selection: "unique-root-portrait", files: names.map(name => ({ name, path: `/短剧/原始素材/${name}`, size: name === "entity_16.png" ? portrait.length : landscape.length })) } }),
+        posterDownload: { root: downloaded, selection: "unique-root-portrait", files: names.map(name => ({ name, path: `/短剧/原始素材/${name}`, size: name === "竖版封面.png" ? portrait.length : landscape.length })) } }),
       getDownloadTaskStatus: async request => {
         checks++;
         if (checks === 1) {
-          assert.equal(request.targetName, "entity_16.png");
-          await writeFile(path.join(downloaded, "entity_16.png"), portrait);
+          assert.equal(request.targetName, "竖版封面.png");
+          await writeFile(path.join(downloaded, "竖版封面.png"), portrait);
         }
         return { found: true, completed: false, status: "2", tasks: [] };
       },
@@ -104,30 +104,26 @@ test("mixed root images wait for every candidate and select entity_16.png instea
     assert.equal(posters[0].width, 90);
     assert.equal(posters[0].height, 160);
     const source = await readAiImageSource(posters[0].file);
-    assert.equal(source?.name, "entity_16.png");
-    assert.equal(source?.netdiskPath, "/短剧/原始素材/entity_16.png");
-    assert.ok(logs.some(message => message.includes("选用=entity_16.png")));
+    assert.equal(source?.name, "竖版封面.png");
+    assert.equal(source?.netdiskPath, "/短剧/原始素材/竖版封面.png");
+    assert.ok(logs.some(message => message.includes("选用=竖版封面.png")));
     assert.equal((await readdir(path.join(result.localPath, "海报封面", "原始图片"))).length, 5);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("downloaded mixed candidates with two 1086x1448 covers select and standardize one instead of failing all versions", async () => {
+test("downloaded mixed candidates with two blank 1086x1448 files require title evidence", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "multiple-ratio-covers-"));
   try {
     const names = ["搬砖工修百亿机组-1.png", "工地搬砖，修百亿设备-3.png", "陈峰.png", "工程1.png"];
     for (const [index, name] of names.entries()) await sharp({ create: {
       width: index < 2 ? 1086 : 1672, height: index < 2 ? 1448 : 941, channels: 3, background: index ? "blue" : "red",
     } }).png().toFile(path.join(root, name));
-    const result = await ensureBaiduNetdiskEpisodeVideos({
+    await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
       shareText: "https://pan.baidu.com/s/test", resourceName: "工地短剧", localEpisodeVideoRoot: path.join(root, "out"),
       downloadEpisodeVideos: false, requiredPosterImages: 1, stableCompletePolls: 2, pollIntervalMs: 1, timeoutMs: 3000,
       downloadShare: async () => ({ share: { link: "", pwd: "", name: "工地短剧" }, completed: false, skippedExisting: false,
         posterDownload: { root, selection: "unique-root-portrait", files: names.map(name => ({ name })) } }),
-    });
-    const posters = await listLocalPosterImages({ root: result.localPath, resourceName: "工地短剧", rootIsResourceDir: true });
-    assert.equal(posters.length, 1);
-    assert.equal(posters[0].width, 1086);
-    assert.equal(posters[0].height, 1448);
+    }), /poster-candidates-ambiguous/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -214,7 +210,7 @@ for (const mode of ["missing", "corrupt", "partial", "paused", "failed", "unavai
 }
 
 
-test("content-selected mixed downloads use strong AI metadata and retain the original landscape cover",async()=>{
+test("content-selected mixed downloads reject a blank landscape with AI metadata",async()=>{
  const root=await mkdtemp(path.join(tmpdir(),"ai-mixed-download-"));
  try{
   const downloaded=path.join(root,"batch");await mkdir(downloaded);
@@ -222,13 +218,30 @@ test("content-selected mixed downloads use strong AI metadata and retain the ori
    .withXmp('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="ComfyUI"/></rdf:RDF></x:xmpmeta>')
    .png().toFile(path.join(downloaded,"a9f.png"));
   await sharp({create:{width:60,height:80,channels:3,background:"blue"}}).png().toFile(path.join(downloaded,"1.png"));
-  const result=await ensureBaiduNetdiskEpisodeVideos({
+  await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
    shareText:"https://pan.baidu.com/s/test",resourceName:"元数据封面",localEpisodeVideoRoot:path.join(root,"out"),
    downloadEpisodeVideos:false,requiredPosterImages:1,stableCompletePolls:2,pollIntervalMs:1,timeoutMs:3000,
    downloadShare:async()=>({share:{link:"",pwd:"",name:"元数据封面"},completed:false,skippedExisting:false,
     posterDownload:{root:downloaded,selection:"image-content",files:[{name:"a9f.png"},{name:"1.png"}]}}),
-  });
-  const posters=await listLocalPosterImages({root:result.localPath,rootIsResourceDir:true,resourceName:"元数据封面",includeAllMatches:true});
-  assert.equal(posters.length,1);assert.equal(posters[0].width,80);assert.equal(posters[0].height,60);
+  }), /poster-candidates-ambiguous/);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+test("same basename from two remote directories preserves both source images and directions", async () => {
+  const root = await mkdtemp(path.join(tmpdir(),"poster-collision-"));
+  try {
+    const files = [];
+    for (const [index,width,height] of [[1,80,120],[2,120,80]]) {
+      const localSubdir = "source-" + String(index).padStart(20,"0");
+      await mkdir(path.join(root,localSubdir));
+      const image = await sharp({create:{width,height,channels:3,background:"red"}}).png().toBuffer();
+      await writeFile(path.join(root,localSubdir,"封面.png"),image);
+      files.push({name:"封面.png",size:image.length,path:"/来源"+index+"/封面.png",localSubdir});
+    }
+    const result=await ensureBaiduNetdiskEpisodeVideos({shareText:"https://pan.baidu.com/s/test",resourceName:"原剧",
+      localEpisodeVideoRoot:path.join(root,"output"),downloadEpisodeVideos:false,requiredPosterImages:2,
+      stableCompletePolls:1,pollIntervalMs:1,timeoutMs:3000,
+      downloadShare:async()=>({share:{link:"",pwd:"",name:"原剧"},completed:false,skippedExisting:false,posterDownload:{root,files}})});
+    const images=await listLocalPosterImages({root:result.localPath,rootIsResourceDir:true,resourceName:"原剧",includeAllMatches:true});
+    assert.deepEqual(images.map(x=>[x.width,x.height]),[[80,120],[120,80]]);
+  } finally { await rm(root,{recursive:true,force:true}); }
 });

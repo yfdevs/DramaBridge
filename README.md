@@ -75,6 +75,12 @@ Package cache inputs include each package's sources, build configuration, and tr
 - Build only Taobao and its configured dependencies: `pnpm exec vp run pkg:taobao:build`.
 - Inspect the last run's cache hits and misses: `pnpm exec vp run --last-details`.
 - Rebuild without task caching: `pnpm exec vp run --no-cache app:build`.
+
+Windows x64 releases also reuse compressed runtime files in `.cache/nsis-payload`.
+The packager hashes the current runtime files and checks the cached archive before reuse.
+It replaces the application executable and `resources/app.asar` with the current build,
+then generates the full installer, block map and update manifest. A changed runtime or
+unusable cache triggers a full compression pass. Removing this cache forces a fresh pass.
 - Remove all task cache entries: `pnpm exec vp cache clean`.
 
 ## 通用任务材料字段约定

@@ -20,15 +20,22 @@ export async function prepareTencentHuolongEpisodeVideos(
   // Reject incomplete/undersized source material before creating an album.
   // Re-encoding can meet the bitrate requirement, but cannot recover missing
   // duration or genuine resolution, so those require replacement source files.
+  const invalidEpisodes: string[] = [];
   for (const episode of episodes) {
     const info = await readVideoStreamMetadata(episode.file);
     const short = Math.min(info.width, info.height);
     // Tencent also accepts alternate aspect ratios: the real 1080x1882
     // episodes above 6 Mbps were accepted, so do not force a 16:9 long edge.
-    if (short < 1080 || info.durationSeconds < 30 || info.durationSeconds > 5400) {
-      throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SPEC_INVALID: 第${episode.index}集 ${info.width}x${info.height}，${info.durationSeconds.toFixed(2)}秒；需要1080P以上、30秒至90分钟完整视频`);
+    const issues: string[] = [];
+    if (short < 1080) issues.push(`${info.width}x${info.height}（短边需要至少1080像素）`);
+    if (info.durationSeconds < 30 || info.durationSeconds > 5400) {
+      issues.push(`${info.durationSeconds.toFixed(2)}秒（需要30秒至90分钟）`);
     }
+    if (issues.length) invalidEpisodes.push(`第${episode.index}集 ${issues.join("，")}`);
     log(options, `[tencent-huolong-drama] 第${episode.index}集视频规格：${info.width}x${info.height} ${info.videoBitrateKbps}kbps`);
+  }
+  if (invalidEpisodes.length) {
+    throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SPEC_INVALID: ${invalidEpisodes.join("；")}。请替换以上集数的原片后重试。`);
   }
   return prepareEpisodeVideos({
     episodes,

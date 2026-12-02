@@ -6,13 +6,13 @@ import { WebSocketServer } from "ws";
 import { saveShareToOwnNetdisk } from "../../src/workflows/download-baidu-folder.js";
 
 test("real injected transfer script uses fresh share metadata and rejects -9 before any cloud write", async () => {
-  for (const rootState of ["valid", "missing", "empty", "normalized", "root-cover", "mixed-root-covers", "mixed-proof-covers", "door-covers", "honghuang-covers", "title-covers", "poster-files-only", "poster-files-only-empty"]) {
+  for (const rootState of ["valid", "missing", "empty", "normalized", "root-cover", "mixed-root-covers", "mixed-proof-covers", "door-covers", "honghuang-covers", "title-covers", "poster-files-only", "poster-files-only-empty", "poster-files-only-stale-sibling", "poster-files-only-incomplete"]) {
     const posterOnly = rootState.startsWith("poster-files-only");
     const ownEntries: any[] = [];
     const transferredIds: string[] = [];
     const hasTitle = rootState === "title-covers";
     const hasDoor = rootState === "door-covers", hasHonghuang = rootState === "honghuang-covers";
-    const hasMixedProofCovers = rootState === "mixed-proof-covers" || rootState === "poster-files-only" || hasDoor || hasHonghuang || hasTitle;
+    const hasMixedProofCovers = rootState === "mixed-proof-covers" || rootState === "poster-files-only" || rootState === "poster-files-only-stale-sibling" || hasDoor || hasHonghuang || hasTitle;
     const proofDirectory = hasDoor ? "封面和工程文件截图" : hasHonghuang ? "封面和工程文件" : "工程";
     const coverNames = hasTitle ? ["清水照人心-1.png", "清水照人心.png"] : hasDoor ? ["3：4.png", "4：3.png"] : hasHonghuang ? ["横板封面4：3.png", "竖版封面3：4.png"] : ["封面1.png", "封面2.png"];
     const hasRootImages = rootState === "root-cover" || rootState === "mixed-root-covers" || hasMixedProofCovers;
@@ -110,6 +110,8 @@ test("real injected transfer script uses fresh share metadata and rejects -9 bef
                         };
                       }
                       assert.equal(url.searchParams.get("root"), "0");
+                      if (url.searchParams.get("dir") === real + "/无字幕成片")
+                        return { ok: true, json: async () => ({errno:-9, request_id:"stale"}) };
                       if (hasMixedProofCovers && url.searchParams.get("dir") === real + "/" + proofDirectory)
                         return { ok: true, json: async () => ({ errno: 0, list: proofFiles(real + "/" + proofDirectory) }) };
                       assert.equal(url.searchParams.get("dir"), real);
@@ -128,6 +130,8 @@ test("real injected transfer script uses fresh share metadata and rejects -9 bef
                             },
                             ...rootImages.map((name, index) => ({ fs_id: 12 + index, path: real + "/" + name,
                               server_filename: name, isdir: 0, size: 1400000 })),
+                            ...(["poster-files-only-stale-sibling","poster-files-only-incomplete"].includes(rootState)
+                              ? [{ fs_id: 89, path: real+"/无字幕成片", server_filename:"无字幕成片", isdir:1, size:0 }] : []),
                             ...(hasMixedProofCovers ? [{ fs_id: 90, path: real + "/" + proofDirectory, server_filename: proofDirectory, isdir: 1, size: 0 }] : []),
                           ],
                         }),
@@ -174,7 +178,10 @@ test("real injected transfer script uses fresh share metadata and rejects -9 bef
           posterOnly ? { posterFilesOnly: true } : rootState === "normalized" ? { normalizedVideoEpisodeCount: 1 } : {},
         );
       if (posterOnly) {
-        if (rootState.endsWith("-empty")) {
+        if (rootState.endsWith("-incomplete")) {
+          await assert.rejects(operation, /目录未查全.*-9/);
+          assert.equal(writes, 0);
+        } else if (rootState.endsWith("-empty")) {
           await assert.rejects(operation, /未发现封面候选/);
           assert.equal(writes, 0, "no empty folder or full-resource fallback may be saved");
         } else {
@@ -194,13 +201,13 @@ test("real injected transfer script uses fresh share metadata and rejects -9 bef
           assert.equal(result.remotePosters.files[0].name, "b45d282d3a0b4caa2413ff0af78b97d8.png");
         }
         if (rootState === "mixed-root-covers") {
-          assert.equal(result.remotePosters.selection, "unique-root-portrait");
+          assert.equal(result.remotePosters.selection, "image-content");
           assert.equal(result.remotePosters.files.length, 5);
           assert.ok(result.remotePosters.files.every(file => file.posterFileOnly));
           assert.ok(result.remotePosters.files.some(file => file.name === "entity_16.png"));
         }
         if (hasMixedProofCovers) {
-          assert.equal(result.remotePosters.selection, hasTitle ? "image-content" : undefined, "title candidates require local verification and override unrelated root portraits");
+          assert.equal(result.remotePosters.selection, "image-content", "title candidates require local verification and override unrelated root portraits");
           if(hasTitle)assert.ok(result.remotePosters.resourceNames?.includes(title));
           assert.deepEqual(result.remotePosters.files.map(file => file.name), coverNames);
           assert.equal(result.remotePosters.files[0].path, "/" + title + "/" + proofDirectory + "/" + coverNames[0]);

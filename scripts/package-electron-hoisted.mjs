@@ -7,19 +7,20 @@ import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import { execa } from "execa";
 
-// The package contains a full Playwright Chromium runtime. Lower compression
-// avoids exhausting the Windows runner's commit memory while creating NSIS.
-process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "1";
+// Allow memory-constrained builders to override the release compression level.
+process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL ??= "7";
 
 const rootDir = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const stagingDir = path.join(rootDir, ".cache", "electron-builder-hoisted-app");
 const outputDir = path.join(rootDir, "release", "${version}");
 const packageJsonPath = path.join(rootDir, "package.json");
 const targetPlatform = packagingTarget(process.argv.slice(2));
+const windowsCrtFiles = ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(rootDir, ".cache", "playwright-browsers");
 // Keep this aligned with Electron externals and dependencies loaded through dynamic require.
 const runtimeDependencyNames = [
   "@folio/sdk",
+  "@huggingface/transformers",
   "@modelcontextprotocol/server-filesystem",
   "@napi-rs/canvas",
   "better-sqlite3",
@@ -29,6 +30,7 @@ const runtimeDependencyNames = [
   "ffprobe-static",
   ...(targetPlatform.platform === "darwin" && targetPlatform.arch === "arm64"
     ? ["@ffprobe-installer/darwin-arm64"] : []),
+  "onnxruntime-node",
   "p-queue",
   "pdf-to-img",
   "playwright",
@@ -162,13 +164,53 @@ async function validatePackagedFfmpeg(version) {
     targetPlatform.platform === "win32" ? "ffmpeg.exe" : "ffmpeg"), "packaged FFmpeg");
 }
 
+// Both dependencies ship prebuilt binaries for multiple operating systems.
+// Trim only the isolated hoisted install, preserving every library and sidecar
+// in the target architecture directory as well as package-level metadata.
+async function trimStagedNativeBinaries(relativeBinDir, binaryName) {
+  const binDir = path.join(stagingDir, "node_modules", relativeBinDir);
+  const { platform, arch } = targetPlatform;
+  await access(path.join(binDir, platform, arch, binaryName));
+  for (const os of await readdir(binDir, { withFileTypes: true })) {
+    if (!os.isDirectory()) continue;
+    const platformDir = path.join(binDir, os.name);
+    if (os.name !== platform) {
+      await rm(platformDir, { recursive: true });
+      continue;
+    }
+    for (const cpu of await readdir(platformDir, { withFileTypes: true })) {
+      if (cpu.isDirectory() && cpu.name !== arch) {
+        await rm(path.join(platformDir, cpu.name), { recursive: true });
+      }
+    }
+  }
+}
+
 async function validatePackagedNativeModules(version) {
   const packaged = packagedApplication(rootDir, version, targetPlatform.platform, targetPlatform.arch);
   if (!packaged || targetPlatform.platform !== process.platform) return;
+  if (targetPlatform.platform === "win32" && targetPlatform.arch === "x64") {
+    const bindingDir = path.join(packaged.resources, "app.asar.unpacked", "node_modules", "onnxruntime-node", "bin", "napi-v3", "win32", "x64");
+    for (const name of windowsCrtFiles) {
+      await access(path.join(bindingDir, name));
+    }
+    // A build machine's system CRT can otherwise mask missing app-local dependencies.
+    await runExecutable(packaged.executable, ["-e", [
+      'const path = require("node:path")',
+      'const fs = require("node:fs")',
+      'const dir = process.argv[1]',
+      'require(path.join(dir, "onnxruntime_binding.node"))',
+      'const loaded = new Set(process.report.getReport().sharedObjects.map(p => path.toNamespacedPath(p).toLowerCase()))',
+      'for (const name of process.argv.slice(2)) { if (!loaded.has(path.toNamespacedPath(fs.realpathSync(path.join(dir, name))).toLowerCase())) throw Error("Packaged ONNX did not load its local " + name) }',
+    ].join(";"), bindingDir, ...windowsCrtFiles], { env: { ELECTRON_RUN_AS_NODE: "1" } });
+  }
   const source = [
     '(async () => {',
     'const path = require("node:path")',
     'const load = require("node:module").createRequire(path.join(process.argv[1], "package.json"))',
+    'const probe = load("ffprobe-static").path.replace("app.asar", "app.asar.unpacked")',
+    'const probeVersion = require("node:child_process").execFileSync(probe, ["-version"], { encoding: "utf8", windowsHide: true })',
+    'if (!probeVersion.startsWith("ffprobe version")) throw new Error("Invalid packaged ffprobe")',
     'const Database = load("better-sqlite3")',
     'const database = new Database(":memory:")',
     'database.prepare("SELECT 1").get()',
@@ -176,6 +218,18 @@ async function validatePackagedNativeModules(version) {
     'console.log("SQLite check passed")',
     'await load("sharp")({ create: { width: 2, height: 2, channels: 3, background: "white" } }).png().toBuffer()',
     'console.log("Sharp check passed")',
+    'const { CLIPVisionModelWithProjection, Tensor } = load("@huggingface/transformers")',
+    'const modelDir = path.join(path.dirname(process.argv[1]), "media-vision")',
+    'const vision = await CLIPVisionModelWithProjection.from_pretrained(modelDir, {device:"cpu", dtype:"q8", local_files_only:true})',
+    'const out = await vision({pixel_values:new Tensor("float32",new Float32Array(3*224*224),[1,3,224,224])})',
+    'if (out.image_embeds.data.length !== 512) throw new Error("Invalid packaged CLIP output")',
+    'await vision.dispose()',
+    'const ort = load("onnxruntime-node")',
+    'for (const name of ["det","rec","detail"]) {',
+    '  const session = await ort.InferenceSession.create(path.join(modelDir,"title-ocr",name+".onnx"), {logSeverityLevel:3})',
+    '  await session.release()',
+    '}',
+
     'load("@napi-rs/canvas").createCanvas(2, 2).toBuffer("image/png")',
     'console.log("Canvas check passed")',
     'load("write-file-atomic")._getTmpname("runtime-check")',
@@ -188,7 +242,7 @@ async function validatePackagedNativeModules(version) {
   await runExecutable(packaged.executable, [
     "-e", source, path.join(packaged.resources, "app.asar"),
   ], { env: { ELECTRON_RUN_AS_NODE: "1" }, timeoutMs: 60_000 });
-  console.log("Validated packaged SQLite, Sharp, canvas and atomic writes from ASAR.");
+  console.log("Validated packaged ffprobe, CLIP, OCR, SQLite, Sharp, canvas and atomic writes from ASAR.");
 }
 
 function toJsonString(value) {
@@ -208,6 +262,8 @@ async function writeHoistedPnpmConfig() {
 
   await writeFile(path.join(stagingDir, "pnpm-workspace.yaml"), [
     "packages: []",
+    "overrides:",
+    "  '@huggingface/transformers>sharp': '^0.35.3'",
     "",
     "allowBuilds:",
     "  '@ffprobe-installer/darwin-arm64': true",
@@ -217,6 +273,9 @@ async function writeHoistedPnpmConfig() {
     "  electron: true",
     "  esbuild: true",
     "  ffmpeg-static: true",
+    // CPU binaries are bundled; the app uses CPU inference on all targets.
+    "  onnxruntime-node: false",
+    "  protobufjs: true",
     "",
   ].join("\n"));
 }
@@ -328,7 +387,13 @@ async function writeBuilderConfig(target, electronDist) {
   const localDistributionConfig = electronDist
     ? `\n  electronDist: ${toJsonString(electronDist)},`
     : "";
+  const revision = await chromiumRevision(path.join(rootDir, "node_modules", "playwright-core"));
   const config = source
+    .replace("chromium-*/**/*", `chromium-${revision}/**/*`)
+    .replace('from: "packages/media-assets/models/clip-q8"',
+      `from: ${toJsonString(path.join(rootDir, "packages/media-assets/models/clip-q8"))}`)
+    .replace('from: "packages/jianying/python"',
+      `from: ${toJsonString(path.join(rootDir, "packages/jianying/python"))}`)
     .replace(
       /from:\s*"packages\/youtube-automation\/python"/,
       `from: ${toJsonString(path.join(rootDir, "packages", "youtube-automation", "python"))}`,
@@ -348,27 +413,14 @@ async function writeBuilderConfig(target, electronDist) {
   await writeFile(path.join(stagingDir, "electron-builder.json5"), config);
 }
 
-async function copyBuildInputs() {
-  await rm(stagingDir, { recursive: true, force: true });
-  await mkdir(stagingDir, { recursive: true });
-
-  await Promise.all([
-    cp(path.join(rootDir, "dist"), path.join(stagingDir, "dist"), { recursive: true }),
-    cp(path.join(rootDir, "dist-electron"), path.join(stagingDir, "dist-electron"), { recursive: true }),
-    cp(path.join(rootDir, "build"), path.join(stagingDir, "build"), { recursive: true }),
-  ]);
-}
-
-async function main() {
-  await ensurePlaywrightBrowserInstalled();
+async function prepareRuntimeDependencies(target, electronDist) {
   // ffmpeg-static normally downloads its binary from GitHub during every clean
   // install. Reuse a validated workspace/cache/previous-package binary through its
   // supported FFMPEG_BIN override, then copy that exact file into the new package.
   // This keeps the isolated hoisted install deterministic on restricted networks.
   const sourceFfmpeg = await cacheValidatedFfmpeg(await resolveValidatedFfmpegSource());
-  const target = await electronTarget();
-  const electronDist = await resolveInstalledElectronDist(target);
-  await copyBuildInputs();
+  await rm(stagingDir, { recursive: true, force: true });
+  await mkdir(stagingDir, { recursive: true });
   await Promise.all([
     writePackageJson(),
     writeBuilderConfig(target, electronDist),
@@ -378,6 +430,7 @@ async function main() {
   await run("pnpm", [
     "install",
     "--prod",
+    "--prefer-offline",
     "--no-frozen-lockfile",
     "--config.node-linker=hoisted",
   ], {
@@ -392,9 +445,16 @@ async function main() {
   });
 
   await Promise.all([
-    validatePackagedPlaywrightInputs(),
     stageValidatedFfmpeg(sourceFfmpeg),
+    trimStagedNativeBinaries("ffprobe-static/bin", targetPlatform.platform === "win32" ? "ffprobe.exe" : "ffprobe"),
+    trimStagedNativeBinaries("onnxruntime-node/bin/napi-v3", "onnxruntime_binding.node"),
   ]);
+  if (targetPlatform.platform === "win32" && targetPlatform.arch === "x64") {
+    const bindingDir = path.join(stagingDir, "node_modules", "onnxruntime-node", "bin", "napi-v3", "win32", "x64");
+    for (const name of windowsCrtFiles) {
+      await cp(path.join(rootDir, "build", "vc-runtime", "x64", name), path.join(bindingDir, name));
+    }
+  }
   if (electronDist) {
     const executable = process.platform === "win32"
       ? path.join(electronDist, "electron.exe")
@@ -409,7 +469,26 @@ async function main() {
     ].join(";")], { cwd: stagingDir, env: { ELECTRON_RUN_AS_NODE: "1" } });
     console.log(`Validated staged SQLite with Electron ${target}.`);
   }
-  const builderArguments = process.argv.slice(2);
+}
+
+async function main() {
+  const target = await electronTarget();
+  const electronDist = await resolveInstalledElectronDist(target);
+  const buildApp = process.argv.includes("--build-app");
+  // build:app provisions Chromium. Standalone packaging still checks it.
+  const preparation = await Promise.allSettled([
+    buildApp ? run("pnpm", ["build:app"]) : ensurePlaywrightBrowserInstalled(),
+    prepareRuntimeDependencies(target, electronDist),
+  ]);
+  for (const step of preparation) {
+    if (step.status === "rejected") throw step.reason;
+  }
+  await Promise.all([
+    validatePackagedPlaywrightInputs(),
+    ...["dist", "dist-electron", "build"].map(directory =>
+      cp(path.join(rootDir, directory), path.join(stagingDir, directory), { recursive: true })),
+  ]);
+  const builderArguments = process.argv.slice(2).filter(arg => arg !== "--build-app");
   if (!builderArguments.some(
     (argument) => argument === "--publish" || argument.startsWith("--publish="),
   )) {
@@ -423,7 +502,9 @@ async function main() {
     "--config",
     path.join(stagingDir, "electron-builder.json5"),
     ...builderArguments,
-  ]);
+  ], { env: targetPlatform.platform === "win32" ? {
+    DRAMABRIDGE_NSIS_ARCHIVE_MODULE: path.join(rootDir, "scripts", "nsis-archive-cache.cjs"),
+  } : {} });
   const packageJson = await readJson(packageJsonPath);
   await validatePackagedFfmpeg(packageJson.version);
   await validatePackagedNativeModules(packageJson.version);

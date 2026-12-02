@@ -1,3 +1,4 @@
+import { isEpisodeMode } from "./task-modes";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 import { youtubeStageLabels } from "./task-progress";
 import { youtubeTaskPercent } from "./task-progress-data";
@@ -12,7 +13,7 @@ export function YoutubeWebTaskProgress({ task,running=true }: { task: YoutubeTas
     : task.status === "failed" ? youtubeTaskFailure(task)?.title ?? "处理失败"
     : task.status === "queued" ? "等待执行"
     : youtubeStageLabels[progress?.stage ?? ""] ?? "等待进度";
-  const episode = task.payload.mode === "episodes" && episodeCount
+  const episode = isEpisodeMode(task.payload.mode) && episodeCount
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result?.completedEpisodes ?? 0}/${episodeCount} 集`
     : progress?.episodeIndex && progress.episodeCount ? `第 ${progress.episodeIndex}/${progress.episodeCount} 集` : "";
   return (

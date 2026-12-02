@@ -101,7 +101,7 @@ async function reportWithRetry(
 
 export function iqiyiBaiduMaterialRequirements() {
   return {
-    forceAssetDownload: true,
+    forceAssetDownload: false,
     requiredOwnership: { minimumImages: 0 },
     requiredOwnershipFiles: 0,
     requiredPosterImages: 1,

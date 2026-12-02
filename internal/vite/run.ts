@@ -23,7 +23,10 @@ function packageSourceInputs(directory: string, visited = new Set<string>()): st
 // declaration generation reads their source types even without a package build.
 const packageBuildInputs = (directory: string) => [
   ...packageSourceInputs(directory),
-  "package.json",
+  // A desktop release bumps the root version. Package builds consume their
+  // own manifests and the workspace's resolved dependency graph.
+  "patches/**",
+  "tsconfig*.json",
   { pattern: "pnpm-lock.yaml", base: "workspace" as const },
   { pattern: "pnpm-workspace.yaml", base: "workspace" as const },
 ];
@@ -39,6 +42,7 @@ const appTypecheckInputs = [
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   "tsconfig*.json",
+  "patches/**",
 ];
 
 const appBuildInputs = [
@@ -52,7 +56,6 @@ const appBuildInputs = [
   "vite.config.*",
   "internal/**",
   "postcss.config.*",
-  "patches/**",
   ".env",
   ".env.*",
 ];

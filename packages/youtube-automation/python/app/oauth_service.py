@@ -106,7 +106,7 @@ def test_authorization(path, proxy):
                 return result('invalid', '当前授权缺少 YouTube 上传权限，请更新授权信息并允许上传权限')
         if Path(path).read_text(encoding='utf-8-sig') != content:
             return result('error', '测试期间授权文件已变化，请重新测试')
-        return result('valid', '上传授权有效；网页版权勾选使用单独保存的浏览器凭证')
+        return result('valid', '上传授权有效')
     except requests.RequestException:
         return result('error', '无法连接 Google，请检查服务器网络和已保存的 YouTube 代理设置后重试')
     except (ValueError, TypeError, OSError):

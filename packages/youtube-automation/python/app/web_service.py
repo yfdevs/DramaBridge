@@ -31,6 +31,10 @@ from pipeline_failure import PipelineFailure, describe_failure, parse_failure
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+EPISODE_MODES = {"episodes", "episodes_mute"}
+MUTE_MODES = {"mute", "episodes_mute"}
+PROCESSING_MODES = {"merge"} | EPISODE_MODES | MUTE_MODES
+
 ACTIVE = {"downloading", "processing", "uploading", "waiting"}
 DEFAULTS = {"netdiskUrl": "http://127.0.0.1:18439/api", "proxy": "http://127.0.0.1:7897", "paused": False}
 
@@ -75,8 +79,8 @@ def validate_task(body):
     if privacy not in {"private", "unlisted", "public"}:
         raise ValueError("无效的视频可见性")
     mode = body.get("mode", "merge")
-    if mode not in {"merge", "mute", "episodes"}:
-        raise ValueError("仅支持合并人声版、合并静音版或逐集人声版")
+    if mode not in PROCESSING_MODES:
+        raise ValueError("仅支持合并人声版、合并静音版、逐集人声版或逐集静音版")
     tags = body.get("tags", [])
     if not isinstance(tags, list) or any(not isinstance(x, str) for x in tags) or len(",".join(tags)) > 500:
         raise ValueError("标签总长度不得超过 500 个字符")
@@ -87,12 +91,14 @@ def validate_task(body):
     for key in ("fast", "noUpload", "compress", "rightsManagement"):
         if key in body and not isinstance(body[key], bool):
             raise ValueError("无效的开关参数")
-    if body.get("compress") and mode != "mute":
+    if body.get("compress") and mode not in MUTE_MODES:
         raise ValueError("仅静音模式支持压缩")
     account_id = 'default' if body.get('noUpload') else body.get("accountId", "default")
     upload_method = body.get('uploadMethod', 'api')
     if upload_method not in {'api', 'browser'}:
         raise ValueError('请选择有效的上传方式')
+    if body.get("rightsManagement") and (upload_method != "browser" or body.get("noUpload")):
+        raise ValueError("版权维护仅适用于浏览器自动化上传")
     if not isinstance(account_id, str) or not re.fullmatch(r"default|[a-f0-9]{32}", account_id):
         raise ValueError("请选择有效的上传账号")
     return dict(resourceName=name, shareText=share, episodeCount=count, timeoutSeconds=timeout,
@@ -708,7 +714,7 @@ class Worker:
         try:
             if self.halted(task):
                 return
-            if task["payload"].get("mode", "merge") not in {"merge", "mute", "episodes"}:
+            if task["payload"].get("mode", "merge") not in PROCESSING_MODES:
                 raise ValueError("无效的处理方式，请重新创建任务")
             if self.store.settings()["paused"]:
                 self.store.update(task["id"], status="queued")
@@ -730,8 +736,6 @@ class Worker:
                         failure['title'] = '账号授权检查未完成'
                         failure['action'] = '检查网络、代理和授权文件后重试；本次未开始视频处理。'
                     raise PipelineFailure(failure)
-                if task['payload'].get('rightsManagement', False):
-                    self.check_browser_credentials(task)
             # A failed remote task is retried at most once per explicit local attempt.
             task["_retry_remote"] = bool(task["remote_id"])
             local = Path(task["local_path"]) if task["local_path"] else None
@@ -757,7 +761,8 @@ class Worker:
                         self.pipeline_gate.release()
                     break
             if not self.halted(task):
-                if task['payload'].get('rightsManagement', False) and not task['payload'].get('noUpload'):
+                if (task['payload'].get('uploadMethod') == 'browser' and task['payload'].get('rightsManagement')
+                        and not task['payload'].get('noUpload')):
                     self.finish_browser_rights(task)
             if not self.halted(task):
                 self.store.update(task["id"], status="completed", error=None, progress={"stage": "completed", "percent": 100})
@@ -789,7 +794,7 @@ class Worker:
                     self.current_id = None
 
     def check_browser_credentials(self, task):
-        raise ValueError('版权勾选需要部署端浏览器服务，请启动 DramaBridge 服务并在账号管理导入 Cookie')
+        raise ValueError('版权勾选需要部署端浏览器服务，请启动 DramaBridge 服务并在账号管理完成浏览器登录')
 
     def upload_browser(self, task, request):
         raise ValueError('浏览器上传需要 DramaBridge 桌面服务')
@@ -820,7 +825,7 @@ class Worker:
             except Exception as exc:
                 raise PipelineFailure(dict(code='BROWSER_RIGHTS_FAILED', title='浏览器版权设置未完成',
                     reason='视频已上传，网页版权选项尚未确认保存。',
-                    action='到账号管理上传新 Cookie，或检查视频编辑页选项后重试；已上传视频会复用。',
+                    action='检查账号的浏览器登录状态和视频的权利管理选项后重试，已上传视频会复用。',
                     detail=str(exc), stage='uploading')) from exc
             if self.halted(task):
                 return
@@ -830,7 +835,7 @@ class Worker:
 
     def run_pipeline(self, task, local):
         payload = task["payload"]
-        if payload.get("mode", "merge") not in {"merge", "mute", "episodes"}:
+        if payload.get("mode", "merge") not in PROCESSING_MODES:
             raise ValueError("无效的处理方式，请重新创建任务")
         self.store.update(task["id"], status="processing",
                           progress={'stage': 'preparing', 'message': '准备工作目录并启动视频处理进程'}, error=None)
@@ -839,7 +844,7 @@ class Worker:
         workspace = TaskWorkspaces(self.store, ROOT).prepare(task['id'])
         args = [sys.executable, "-u", str(ROOT / "app" / "upload_to_youtube.py"), str(local),
                 "--work-dir", str(workspace), "--task-id", task['id'],
-                "--title", payload["resourceName"] if payload["mode"] == "episodes" else payload["title"], "--description", payload["description"],
+                "--title", payload["resourceName"] if payload["mode"] in EPISODE_MODES else payload["title"], "--description", payload["description"],
                 "--privacy", payload["privacy"]]
         if not payload['noUpload']:
             account_id = payload.get('accountId', 'default')
@@ -849,11 +854,11 @@ class Worker:
                 args.append('--browser-upload')
         if local.is_dir():
             args.append("--recursive")
-        for enabled, flag in ((payload["mode"] == "episodes", "--episodes"),
+        for enabled, flag in ((payload["mode"] in EPISODE_MODES, "--episodes"),
                               (payload["mode"] == "merge" and local.is_dir(), "--merge"),
-                              (payload["mode"] == "mute", "--mute"),
+                              (payload["mode"] in MUTE_MODES, "--mute"),
                               (payload.get("compress", False), "--compress"),
-                              (payload["mode"] != "mute" and payload["fast"], "--fast"), (payload["noUpload"], "--no-upload")):
+                              (payload["mode"] not in MUTE_MODES and payload["fast"], "--fast"), (payload["noUpload"], "--no-upload")):
             if enabled:
                 args.append(flag)
         proxy = self.store.settings()["proxy"]

@@ -150,7 +150,7 @@ def parse_args(argv=None):
     parser.add_argument("--recursive", action="store_true", help="同时扫描输入目录中的子目录视频")
     parser.add_argument("--work-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--task-id", help=argparse.SUPPRESS)
-    parser.add_argument("--mute", action="store_true", help="合并并移除音轨")
+    parser.add_argument("--mute", action="store_true", help="移除音轨，可配合 --episodes 逐集处理")
     parser.add_argument("--compress", action="store_true", help="静音版使用高画质压缩")
     args = parser.parse_args(argv)
     if args.compress and not args.mute:
@@ -1064,16 +1064,19 @@ def _upload_log_path(args, script_dir):
     return getattr(args, 'upload_log', None) or credential_path(script_dir, 'uploaded.json')
 
 
-def _main_muted(source, videos, args, work_dir, script_dir):
-    signature = _batch_signature(videos)
+def _process_muted(source, videos, args, work_dir, signature):
     output = source.with_name(f"{source.stem if source.is_file() else source.name}_静音版.mp4")
     if source.is_dir():
         output = source / output.name
     if getattr(args, "temporary_outputs", False):
         output_dir = work_dir / "outputs"
+        if args.episodes:
+            output_dir /= compute_input_hash(source)
         output_dir.mkdir(parents=True, exist_ok=True)
         output = output_dir / output.name
-    cache = work_dir / "merge" / compute_input_hash(source)
+    if args.episodes and not getattr(args, "temporary_outputs", False):
+        output = source.with_name(f"{source.name}_静音版.mp4")
+    cache = work_dir / ("episodes_mute" if args.episodes else "merge") / compute_input_hash(source)
     cache.mkdir(parents=True, exist_ok=True)
     manifest = cache / "mute_manifest.json"
     settings = [signature, MERGE_PIPELINE_VERSION, "mute-v1", args.compress]
@@ -1114,6 +1117,12 @@ def _main_muted(source, videos, args, work_dir, script_dir):
             partial.replace(output)
         _atomic_json(manifest, settings)
     print(f"✅ 静音版已生成：{output}")
+    return output
+
+
+def _main_muted(source, videos, args, work_dir, script_dir):
+    signature = _batch_signature(videos)
+    output = _process_muted(source, videos, args, work_dir, signature)
     if not args.no_upload:
         upload_key = f"mute-{signature}"
         if not is_uploaded(_upload_log_path(args, script_dir), upload_key) or args.force_upload:
@@ -1151,7 +1160,7 @@ def _main_batch(directory: Path, args, work_dir: Path, script_dir: Path):
     for index, video in enumerate(videos, start=1):
         print(f"  {index}. {video.name}")
 
-    if args.mute:
+    if args.mute and not args.episodes:
         return _main_muted(directory, videos, args, work_dir, script_dir)
 
     if args.merge:
@@ -1248,7 +1257,8 @@ def _main_episodes(videos, args, work_dir, script_dir, default_name):
         with progress_context(episodeIndex=index, episodeCount=total, episodeTitle=title,
                               episodeSource=video.name, etaScope='item'):
             try:
-                key = compute_input_hash(video)
+                signature = _batch_signature([video]) if args.mute else None
+                key = f"episodes-mute-{signature}" if args.mute else compute_input_hash(video)
                 saved = None if args.no_upload or args.force_upload else load_uploaded_log(_upload_log_path(args, script_dir), strict=True).get(key)
                 if saved:
                     # Upload records are written before thumbnail work; do not re-upload on resume.
@@ -1257,7 +1267,10 @@ def _main_episodes(videos, args, work_dir, script_dir, default_name):
                          message='已上传，跳过本集')
                     continue
                 emit('preparing', episodeStatus='processing', message=title)
-                output = process_video(video, args, work_dir)
+                if args.mute:
+                    output = _process_muted(video, [video], args, work_dir, signature)
+                else:
+                    output = process_video(video, args, work_dir)
                 outputs.append(output)
                 if not args.no_upload:
                     if youtube is None:

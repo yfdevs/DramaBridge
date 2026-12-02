@@ -1,10 +1,11 @@
+import { isEpisodeMode } from "./task-modes";
 import { EmptyStateCard } from "@/components/ui/empty-state-card";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from "@/components/ui/table";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 import { youtubeStageLabels } from "./task-progress";
 
 export function YoutubeEpisodeProgress({ task }: { task: YoutubeTask }) {
-  if (task.payload.mode !== "episodes") return null;
+  if (!isEpisodeMode(task.payload.mode)) return null;
   const episodes = task.result?.episodes ?? [];
   return (
     <section aria-label="逐集进度" className="shrink-0 space-y-3">

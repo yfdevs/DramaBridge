@@ -15,7 +15,7 @@ export const rejectedVideoPageSchema = z.object({
   }),
 });
 export type PinduoduoRejectedFeed = z.infer<typeof rejectedVideoPageSchema>["result"]["feeds"][number];
-export type PinduoduoRepairVideo = PinduoduoRejectedFeed & { creatorUid: string; subjectName: string; collectedAt: string; dramaTitle?: string; episodeNumber?: number; episodeCount?: number };
+export type PinduoduoRepairVideo = PinduoduoRejectedFeed & { creatorUid: string; subjectName: string; collectedAt: string; dramaTitle?: string; episodeNumber?: number; episodeCount?: number; dramaAuditStatus?: "审核通过" | "审核未通过"; videoStatus?: string };
 export type PinduoduoRepairTopic = { id: string; title: string; episodes: number };
 export type PinduoduoRepairCatalog = { creatorUid: string; fetchedAt: string; complete: boolean; topics: PinduoduoRepairTopic[] };
 export const pinduoduoRepairStatuses = ["待分析", "分析中", "待修改", "修改中", "待补传", "已补传", "待复审", "已完成", "忽略", "处理失败"] as const;
@@ -23,11 +23,14 @@ export type PinduoduoRepairStatus = typeof pinduoduoRepairStatuses[number];
 export function pinduoduoRepairKey(feedId: string) {
   return pinduoduoRepairId.parse(feedId);
 }
+/** Names from the shared “问题修改参照表”; keep platform rejection text separately. */
+export const pinduoduoRepairProblemTypes = ["不良导向", "第三方信息", "违反法律法规", "低质制作", "画面拼接", "疑似违规"] as const;
 export function rejectionTags(reason: string) {
-  const tags = ["画面拼接不流畅", "剪辑混乱", "低质制作", "不良导向", "疑似违规"].filter(label => reason.includes(label));
-  if (tags.length) return tags;
-  const label = reason.replace(/^内容(?:涉及|疑似存在|疑似)?/, "").replace(/(?:等问题)?[，,]?(?:不适合展示)?[，,]?请尝试修改后上传[。.]?$/, "").trim();
-  return [label || "未说明原因"];
+  const tags = pinduoduoRepairProblemTypes.filter(label => label === "画面拼接"
+    ? /画面拼接|剪辑混乱/.test(reason)
+    : reason.includes(label));
+  // Unknown reasons stay verbatim in 拒绝原因. Never invent a new problem type.
+  return tags;
 }
 /** Only explicit episode markers are parsed; trailing numbers alone are ambiguous. */
 export function repairEpisodeTitle(title: string) {

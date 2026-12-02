@@ -5,7 +5,7 @@ import { iqiyiBaiduMaterialRequirements } from "../../src/app/runtime.js";
 
 test("does not require Baidu ownership materials before iQiyi review submission", () => {
   assert.deepEqual(iqiyiBaiduMaterialRequirements(), {
-    forceAssetDownload: true,
+    forceAssetDownload: false,
     requiredOwnership: { minimumImages: 0 },
     requiredOwnershipFiles: 0,
     requiredPosterImages: 1,

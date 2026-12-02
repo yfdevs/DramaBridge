@@ -120,7 +120,7 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
+  --background: #ffffff;
   --foreground: oklch(0 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0 0 0);
@@ -144,7 +144,7 @@
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
+  --sidebar: #fcfcfc;
   --menu-selected: color-mix(in srgb, var(--sidebar) 93.5%, black);
   --sidebar-foreground: oklch(0 0 0);
   --sidebar-primary: oklch(0.205 0 0);
@@ -156,7 +156,7 @@
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
+  --background: #161616;
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
@@ -179,7 +179,7 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
+  --sidebar: #202020;
   --menu-selected: color-mix(in srgb, var(--sidebar) 90%, white);
   --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.488 0.243 264.376);
@@ -299,7 +299,7 @@
 
 .youtube-theme {
   /* Radix Gray: surfaces 1–3, borders 6–7, secondary text 11, primary text 12. */
-  --background: #fcfcfc;
+  --background: #ffffff;
   --foreground: #202020;
   --card: #fcfcfc;
   --card-foreground: #202020;
@@ -335,7 +335,7 @@
 }
 
 .dark .youtube-theme {
-  --background: #111111;
+  --background: #161616;
   --foreground: #eeeeee;
   --card: #191919;
   --card-foreground: #eeeeee;
@@ -482,7 +482,7 @@ html .tst-desc { max-height: min(30vh, 200px); overflow-y: auto; }
 
 /* Radix Gray steps 1, 3, 6–8, 11–12; Red 11 for errors. Scoped to compression. */
 .video-compression-theme {
-  --background: #fcfcfc;
+  --background: #ffffff;
   --foreground: #202020;
   --primary: #202020;
   --primary-foreground: #fcfcfc;
@@ -494,7 +494,7 @@ html .tst-desc { max-height: min(30vh, 200px); overflow-y: auto; }
   --destructive: #ce2c31;
 }
 .dark .video-compression-theme {
-  --background: #111111;
+  --background: #161616;
   --foreground: #eeeeee;
   --primary: #eeeeee;
   --primary-foreground: #111111;

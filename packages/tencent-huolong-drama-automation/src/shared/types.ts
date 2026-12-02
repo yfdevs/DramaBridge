@@ -98,6 +98,7 @@ export type TencentHuolongRuntimeOptions = {
     requiredPosterImages?: number;
     downloadAssetMaterials?: boolean;
     forceAssetDownload?: boolean;
+    discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
     posterFallback?: { title?: string; summary: string };
   }) => Promise<unknown>;

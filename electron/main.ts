@@ -15,7 +15,7 @@ import {
   createMainWindow,
   initializeMainWindowIntegration,
 } from "./core/main-window";
-import { registerGlobalAppConfigHandlers, stopLocalOwnershipOcr } from "./global-app-config";
+import { isBaiduNetdiskAutoConnectOnStartupEnabled, registerGlobalAppConfigHandlers } from "./global-app-config";
 import { initializeTrpcIpc } from "./ipc";
 import { configureLocalApi, getLocalApiStatus, initializeLocalApi, stopLocalApi } from "./local-api";
 import { getMainLogDir, logMain, registerMainProcessLogging } from "./main-logger";
@@ -49,7 +49,6 @@ function startApplication() {
   initializeMainWindowIntegration();
   registerGracefulShutdown(async () => {
     stopJianyingProcessing();
-    stopLocalOwnershipOcr();
     await stopLocalApi();
     await stopAllPlatformServices();
     await stopFolio();
@@ -106,6 +105,10 @@ function startApplication() {
 function ensureBaiduNetdiskCdpReadyInBackground() {
   void (async () => {
     try {
+      if (!isBaiduNetdiskAutoConnectOnStartupEnabled()) {
+        logMain("info", "Baidu Netdisk startup connection disabled by global configuration");
+        return;
+      }
       logMain("info", "Checking Baidu Netdisk connection");
       const result = await ensureBaiduNetdiskCdpReadyOnStartup();
       logMain("info", "Baidu Netdisk connection check completed", {
