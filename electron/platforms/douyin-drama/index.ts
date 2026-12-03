@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
@@ -363,7 +363,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     },
     async stop() {
       running = false;
-      await Promise.allSettled(runtimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(runtimes.map(({ runtime }) => runtime));
     },
   };
 }
@@ -436,7 +436,7 @@ export function registerDouyinDramaPlatformHandlers() {
       properties: ["openDirectory", "createDirectory"],
     }),
   );
-  ipcMain.handle("douyin-drama:service:status", () => status());
+  ipcMain.handle("douyin-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
   ipcMain.handle("douyin-drama:accounts:list", async () => {
     const { fetchDouyinDramaAccounts } = await import("@dramabridge/douyin-drama-automation");
     return (await fetchDouyinDramaAccounts(readConfig().apiBaseUrl)).map(account => ({ accountId: account.accountId, accountName: account.accountName }));

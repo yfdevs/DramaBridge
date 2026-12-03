@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import { rm, stat } from "node:fs/promises";
 import {
   composeOwnershipMaterialsIntoTwo,
-  listLocalOwnershipMaterials,
+  listClassifiedEngineeringImages,
   safeEpisodeFileBaseName,
 } from "@dramabridge/media-assets";
 import { prepareUploadFiles } from "../automation/upload/upload-helpers.js";
@@ -84,10 +84,10 @@ export async function prepareWechatProductionProofMaterials(
   contractSubject?: string,
 ) {
   const localEpisodeVideoRoot = getWechatMiniProgramRuntimeSettings().localEpisodeVideoRoot.trim();
-  const ownership = await listLocalOwnershipMaterials({
+  const ownership = (await listClassifiedEngineeringImages({
     root: localEpisodeVideoRoot,
     resourceName: config.originalTitle,
-  });
+  })).filter(item => item.kind !== "unknown").map(item => item.material);
   const missing: string[] = [];
   if (ownership.length < 1) missing.push("未找到工程或权属目录下的图片");
   if (missing.length > 0) {

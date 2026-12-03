@@ -132,6 +132,10 @@ export function createElectronOptions(rootDir: string, development = false) {
               replacement: path.join(rootDir, "packages/iqiyi-drama-automation/src/index.ts"),
             },
             {
+              find: /^@dramabridge\/ai-utils$/,
+              replacement: path.join(rootDir, "packages/ai-utils/src/index.ts"),
+            },
+            {
               find: /^@dramabridge\/file-utils$/,
               replacement: path.join(rootDir, "packages/file-utils/src/index.ts"),
             },

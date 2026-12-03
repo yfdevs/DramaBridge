@@ -68,19 +68,24 @@ export async function prepareTaobaoEpisodeVideos(
   await createRuntimeArtifactLease(uploadDir);
   const prepared = { uploadDir, files: [] as string[] };
   const episodes = sourceEpisodes.map((episode) => ({ ...episode, sourceFile: episode.file }));
-  log(options, `[taobao-drama] 视频文件校验完成：${episodes.length} 集，先上传原文件，仅在淘宝明确提示分辨率不符合要求时转换对应剧集`);
+  log(options, `[taobao-drama] 视频文件校验完成：${episodes.length} 集，先上传原文件，仅在淘宝明确提示分辨率或码率不符合要求时转换对应剧集`);
   return { episodes, prepared };
 }
 
-export async function convertTaobaoEpisodeForResolutionFailure(
+export async function repairTaobaoEpisodeVideo(
   inputFile: string,
   prepared: { uploadDir: string; files: string[] },
   options: TaobaoDramaRuntimeOptions,
-  allowCompliant = false,
+  { allowCompliant = false, minimumVideoBitrateKbps }: { allowCompliant?: boolean; minimumVideoBitrateKbps?: number } = {},
 ) {
-  const outputFile = path.join(prepared.uploadDir, `${path.basename(inputFile, path.extname(inputFile))}.mp4`);
+  const outputDir = minimumVideoBitrateKbps
+    ? await mkdtemp(path.join(prepared.uploadDir, "bitrate-"))
+    : prepared.uploadDir;
+  const outputFile = path.join(outputDir, `${path.basename(inputFile, path.extname(inputFile))}.mp4`);
   const result = await ensureVideoMinimumDimensions({
     inputFile, outputFile,
+    minimumVideoBitrateKbps,
+    forceTranscode: Boolean(minimumVideoBitrateKbps),
     minimumWidth: TAOBAO_DRAMA_MIN_VIDEO_DIMENSION,
     minimumHeight: TAOBAO_DRAMA_MIN_VIDEO_DIMENSION,
     onLog: (message) => log(options, `[taobao-drama] ${message}`),

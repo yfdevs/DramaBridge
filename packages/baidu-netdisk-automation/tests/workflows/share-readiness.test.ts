@@ -266,3 +266,13 @@ test("the real extraction script persists the verification key and navigates to 
   assert.equal(saved.get("example_bdclnd"), "fixture-verification-key");
   assert.match(document.cookie, /BDCLND=fixture-verification-key/);
 });
+
+test("reports the actual public HTTP status when an empty share never loads", async () => {
+  const { fixture, runtime, wait } = setup();
+  const blank = state({ text: "", readyState: "loading", hasShareMetadata: false });
+  runtime.read = async () => blank;
+  runtime.probeHttpStatus = async () => 404;
+  await assert.rejects(wait(), error => error instanceof Error && /提取尝试=0/.test(error.message)
+    && /未登录）HTTP 404/.test(error.message) && !error.message.includes("pwd="));
+  assert.equal(fixture.extracts, 0);
+});

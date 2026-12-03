@@ -195,6 +195,11 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
   );
   const playlet = { ...accountPlaylet, ...payloadPlaylet };
   const copyright = recordValue(payload.copyright);
+  const aiProofFiles = stringArray(payload.aiProductionProofFiles);
+  const hasNewContractMaterials = aiProofFiles.length > 0
+    || (Array.isArray(payload.tencentContractFiles) && payload.tencentContractFiles.length > 0);
+  const licenseFiles = stringArray(copyright.licenseProofFiles);
+  const legacyCopyrightFiles = playlet.copyrightProofFiles ?? copyright.productionProofFiles ?? copyright.proofFiles;
   const production = recordValue(payload.production);
   const productionCost = recordValue(payload.productionCost);
 
@@ -239,12 +244,11 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
           playlet.costAnalysisFiles ?? productionCost.proofFiles ?? production.costAnalysisFiles,
         ),
       ),
-      copyrightProofFiles: uniqueStrings([
-        ...stringArray(
-          playlet.copyrightProofFiles ?? copyright.productionProofFiles ?? copyright.proofFiles,
-        ),
-        ...stringArray(copyright.licenseProofFiles),
-      ]),
+      copyrightProofFiles: hasNewContractMaterials
+        ? uniqueStrings(stringArray(copyright.licenseProofFiles ?? playlet.copyrightProofFiles ?? copyright.proofFiles))
+        : uniqueStrings([...stringArray(legacyCopyrightFiles), ...licenseFiles]),
+      nonInfringementCommitmentFiles: hasNewContractMaterials ? copyright.productionProofFiles : undefined,
+      aiProductionProofFiles: aiProofFiles.length ? aiProofFiles : undefined,
       productionProcessFiles: uniqueStrings(
         stringArray(playlet.productionProcessFiles ?? production.processFiles),
       ),

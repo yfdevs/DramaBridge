@@ -81,7 +81,7 @@ test("selects exactly four Jianying screenshots and excludes other ownership ima
     },
   ];
 
-  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials), [
+  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials, 4, async item => materials.indexOf(item) < 4 ? "jianying" : "unknown"), [
     "D:\\素材\\权属文件\\测试剧 - 剪映1.png",
     "D:\\素材\\权属文件\\测试剧 - 剪映2.png",
     "D:\\素材\\权属文件\\测试剧 - 剪映3.png",
@@ -97,7 +97,7 @@ test("recognizes Jianying screenshots from the netdisk directory name", async ()
     size: 100 + index,
   }));
 
-  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials), [
+  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials, 4, async () => "jianying"), [
     "D:\\素材\\权属文件\\剪映\\工程截图1.png",
     "D:\\素材\\权属文件\\剪映\\工程截图2.png",
     "D:\\素材\\权属文件\\剪映\\工程截图3.png",
@@ -113,7 +113,7 @@ test("recognizes Jianying screenshots when the label is on an ancestor directory
     size: 100 + index,
   }));
 
-  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials), materials.map(({ file }) => file));
+  assert.deepEqual(await selectDouyinJianyingProjectScreenshots(materials, 4, async () => "jianying"), materials.map(({ file }) => file));
 });
 
 test("uses content classification after netdisk standardization removes source labels", async () => {
@@ -162,7 +162,7 @@ test("selects four explicitly labeled Jianying proofs before classifying generic
     name: `剪映工程截图${i + 1}.png`, index: i + 1, size: 100,
   }));
   const selected = await selectDouyinJianyingProjectScreenshots([...generic, ...jianying], 4,
-    async () => { throw new Error("unrelated image classification must not run"); });
+    async item => jianying.some(proof => proof.file === item.file) ? "jianying" : "unknown");
   assert.deepEqual(selected, jianying.map(item => item.file));
 });
 
@@ -172,7 +172,7 @@ test("rejects fewer than four Jianying screenshots", async () => {
       { file: "D:\\素材\\剪映1.png", index: 1, name: "剪映1.png", size: 100 },
       { file: "D:\\素材\\剪映2.png", index: 2, name: "剪映2.png", size: 100 },
       { file: "D:\\素材\\剧创1.png", index: 1, name: "剧创1.png", size: 100 },
-    ]),
+    ], 4, async item => item.size === 100 && item.name.includes("剪映") ? "jianying" : "juchuang"),
     /DOUYIN_DRAMA_JIANYING_SCREENSHOTS_REQUIRED.*实际=2/,
   );
 });

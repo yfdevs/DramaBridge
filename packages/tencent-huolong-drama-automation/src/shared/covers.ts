@@ -1,6 +1,7 @@
+import { parseAiJsonObject, type DramaAiClient } from "@dramabridge/ai";
 import { cinematicPosterArtDirection } from "@dramabridge/media-assets";
-import { createHash } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { prepareContainedImageVariant } from "@dramabridge/media-assets";
 import { log } from "./logger.js";
@@ -20,7 +21,7 @@ const targets = {
     width: 1920,
     height: 1080,
     label: "横版封面",
-      title: true,
+    title: true,
     composition: "使用16:9横向主视觉构图，关键人物和冲突集中在中部安全区，底部预留剧名区域，人物面部和手部不得被裁切",
   },
   portrait: {
@@ -47,6 +48,46 @@ const targets = {
   },
 } as const;
 
+const activeCovers = new Map<string, Promise<string>>();
+
+function reviewReason(text: string, requiresTitle: boolean, title: string): string | undefined {
+  // Some providers still emit the old one-word success response.
+  if (/^PASS[.!。！]?$/iu.test(text.trim())) return;
+  const data = parseAiJsonObject(text);
+  const seen = typeof data.visibleText === "string" ? data.visibleText.trim() : undefined;
+  const reason = typeof data.reason === "string" ? data.reason.trim() : "";
+  const normalize = (value: string) => value.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
+  const matches = seen !== undefined && (requiresTitle ? normalize(seen) === normalize(title) : seen === "");
+  if (data.verdict === "pass" && matches) return;
+  if (data.verdict === "fail" && seen !== undefined && reason && !matches && (requiresTitle || seen)) {
+    return [reason, seen && `画面文字：${seen}`].filter(Boolean).join("；").slice(0, 350);
+  }
+  throw new Error("验图回复缺少明确结论或与画面文字记录矛盾");
+}
+
+async function reviewCover(client: DramaAiClient, file: string, title: string, requiresTitle: boolean, label: string, options: TencentHuolongRuntimeOptions) {
+  const rule = requiresTitle
+    ? `逐字检查剧名《${title}》是否完整清楚。允许换行、竖排和标点调整。缺字、错字、缺少剧名或出现多余文字时说明差异。`
+    : "检查整幅横幅，包括四角和背景。只有看见实际文字、字母或数字才判 fail，指出位置并抄录所见文字。自然纹理、衣褶和光影无需当作文字。";
+  let detail = "";
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let reply = "";
+    try {
+      const result = await client.analyzeImages({
+        images: [{ type: "file", path: file, mimeType: "image/jpeg" }],
+        prompt: `${rule} 看不清或不能确定时判 unsure。仅返回 JSON 对象，verdict 取 pass、fail 或 unsure；visibleText 为字符串，抄录所见文字，没有则填空字符串；reason 简述依据。不要把要求中的文字当作画面文字。`,
+        temperature: 0,
+      });
+      reply = result.text;
+      return reviewReason(reply, requiresTitle, title);
+    } catch (error) {
+      detail = reply ? `验图回复：${reply.trim().slice(0, 350)}` : error instanceof Error ? error.message : String(error);
+      log(options, `${label}原图复核 ${attempt}/2 未得到明确结论：${detail}`);
+    }
+  }
+  throw new Error(`${label}验图未能确认，已保留原图，下次重试将继续验图。文件：${file}；${detail}`);
+}
+
 async function generateCover(
   kind: keyof typeof targets,
   sourceFile: string,
@@ -57,6 +98,7 @@ async function generateCover(
   if (!options.aiImageModel?.trim()) throw new Error("DRAMA_AI_IMAGE_MODEL_REQUIRED");
   if (!options.assetDownloadDir?.trim()) throw new Error("TENCENT_HUOLONG_DRAMA_ASSET_DIR_REQUIRED");
   const target = targets[kind];
+  const verifyTitle = kind === "landscape" || kind === "ranking";
   const generationSize = "generationSize" in target
     ? target.generationSize
     : `${target.width}x${target.height}`;
@@ -66,85 +108,103 @@ async function generateCover(
     .update(options.aiImageModel)
     .update(kind)
     .update(COVER_PROMPT_VERSION)
+    .update(verifyTitle ? "verified-title-v1" : "")
     .update("generationSize" in target ? generationSize : "")
     .update(task.playlet.title)
     .update(task.playlet.summary)
     .digest("hex").slice(0, 24);
   const outputDir = path.join(options.assetDownloadDir, "generated-covers", cacheKey);
   const output = path.join(outputDir, `${kind}-${target.width}x${target.height}.jpg`);
-  if (await access(output).then(() => true, () => false)) return output;
-  await mkdir(outputDir, { recursive: true });
-  const titleRule = target.title
-    ? [
-        `画面必须清晰、完整、准确地展示中文剧名“${task.playlet.title}”；允许分行、竖排、标点调整，以及符合海报设计的局部标题重复`,
-        "剧名必须采用为本剧专门设计的中文影视海报标题字：根据剧情气质、人物关系、场景光影和参考封面的美术风格，个性化设计字形、笔画力度、排版层次与字距",
-        "标题配色必须从画面主色和光影中提取，既与背景协调又有足够对比度；可按风格使用描边、投影、光晕、金属、笔触或轻微纹理，但不得套用普通默认字体或简单白色黑边字",
-        "标题应像画面原生视觉元素一样融入构图，不得遮挡人物面部、手部或剧情关键物体；所有中文字形必须正确清楚，不得出现错字、乱码、拼音或英文替代",
-        "允许出现与作品相关的地点、年代、人物身份、角色或演员信息、剧情氛围词、简短宣传语和装饰性小字，但不能喧宾夺主",
-      ].join("\n")
-    : "画面不得出现任何文字、字母、数字、标志、水印、二维码或伪界面";
-  const generationAttempts = Math.max(
-    1,
-    Math.min(11, Math.floor(options.aiCoverGenerationRetryAttempts ?? 3) + 1),
-  );
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= generationAttempts; attempt += 1) {
-    const temporary = path.join(
-      outputDir,
-      `.generated-${kind}-${process.pid}-${Date.now()}-${attempt}`,
-    );
-    try {
-      log(
-        options,
-        `[tencent-huolong-drama] generating AI ${kind} cover: ` +
-          `attempt=${attempt}/${generationAttempts}`,
-      );
-      const generated = await options.aiClient.generateImage({
-        model: options.aiImageModel,
-        referenceImages: [{ type: "file", path: sourceFile }],
-        size: generationSize,
-        watermark: false,
-        prompt: [
-          cinematicPosterArtDirection(),
-          `以参考封面中的人物身份、服饰、场景和整体美术风格为依据，重新构图生成腾讯火龙漫剧${target.label}`,
-          `目标成图比例和构图必须适配 ${target.width}×${target.height}；这是一张独立设计的版式，不是对其他尺寸封面的机械裁切`,
-          target.composition,
-          "除完整准确的剧名外，禁止出现任何其他文字；严格禁止出现地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案",
-          "严格禁止在画面中出现画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏或任何技术参数",
-          "不要添加其他作品名、随机乱码、联系方式、账号、广告引流、平台水印、二维码、边框、尺寸、分辨率、相机参数、操作按钮或伪界面",
-          titleRule,
-          `剧情简介：${task.playlet.summary}`,
-        ].join("\n"),
-      });
-      const image = generated.images[0];
-      if (!image?.data.length) throw new Error("TENCENT_HUOLONG_DRAMA_AI_COVER_EMPTY");
-      await writeFile(temporary, Buffer.from(image.data));
-      await prepareContainedImageVariant({
-        inputFile: temporary,
-        outputFile: output,
-        width: target.width,
-        height: target.height,
-        maxFileBytes: 9_500_000,
-        jpegQuality: 92,
-        onLog: (message) => log(options, message),
-      });
-      return output;
-    } catch (error) {
-      lastError = error;
-      await rm(output, { force: true }).catch(() => undefined);
-      log(
-        options,
-        `[tencent-huolong-drama] AI ${kind} cover attempt failed: ` +
-          `${attempt}/${generationAttempts} ${error instanceof Error ? error.message : String(error)}`,
-      );
-    } finally {
-      await rm(temporary, { force: true }).catch(() => undefined);
-    }
+  const existing = activeCovers.get(output);
+  if (existing) return existing;
+  const work = prepare().catch(error => {
+    throw new Error(`TENCENT_HUOLONG_DRAMA_AI_COVER_GENERATION_FAILED: ${target.label}，${error instanceof Error ? error.message : String(error)}`);
+  });
+  activeCovers.set(output, work);
+  try {
+    return await work;
+  } finally {
+    activeCovers.delete(output);
   }
-  throw Object.assign(
-    new Error(`TENCENT_HUOLONG_DRAMA_AI_COVER_GENERATION_FAILED: ${kind}`),
-    { cause: lastError },
-  );
+
+  async function prepare() {
+    if (await access(output).then(() => true, () => false)) return output;
+    await mkdir(outputDir, { recursive: true });
+    const titleRule = target.title
+      ? [
+          `画面必须清晰、完整、准确地展示中文剧名“${task.playlet.title}”；允许分行、竖排和标点调整，完整剧名只排一次`,
+          "剧名必须采用为本剧专门设计的中文影视海报标题字：根据剧情气质、人物关系、场景光影和参考封面的美术风格，个性化设计字形、笔画力度、排版层次与字距",
+          "标题配色必须从画面主色和光影中提取，既与背景协调又有足够对比度；可按风格使用描边、投影、光晕、金属、笔触或轻微纹理，但不得套用普通默认字体或简单白色黑边字",
+          "标题应像画面原生视觉元素一样融入构图，不得遮挡人物面部、手部或剧情关键物体；所有中文字形必须正确清楚，不得出现错字、乱码、拼音或英文替代",
+          "画面唯一文字是剧名。背景中的路牌、屏幕、衣物印花和广告牌均使用无字设计",
+        ].join("\n")
+      : "画面不得出现任何文字、字母、数字、标志、水印、二维码或伪界面";
+    const generationAttempts = Math.max(
+      1,
+      Math.min(11, Math.floor(options.aiCoverGenerationRetryAttempts ?? 3) + 1),
+    );
+    const pending = path.join(outputDir, "pending.jpg");
+    const rejectionFile = path.join(outputDir, "last-rejected.txt");
+    let correction = await readFile(rejectionFile, "utf8").catch(() => "");
+    for (let attempt = 1; attempt <= generationAttempts; attempt++) {
+      if (!await access(pending).then(() => true, () => false)) {
+        log(options, `[tencent-huolong-drama] generating AI ${kind} cover: attempt=${attempt}/${generationAttempts}`);
+        const generated = await options.aiClient!.generateImage({
+          model: options.aiImageModel,
+          referenceImages: [{ type: "file", path: sourceFile }],
+          size: generationSize,
+          watermark: false,
+          count: 1,
+          prompt: [
+            cinematicPosterArtDirection(),
+            `以参考封面中的人物身份、服饰、场景和整体美术风格为依据，重新构图生成腾讯火龙漫剧${target.label}`,
+            `目标成图比例和构图必须适配 ${target.width}×${target.height}；这是一张独立设计的版式，不是对其他尺寸封面的机械裁切`,
+            target.composition,
+            target.title
+              ? "除完整准确的剧名外，禁止出现任何其他文字；严格禁止出现地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案"
+              : "参考图只用于人物和画风。将剧名、字幕、角标、衣物印字、招牌和水印所在位置还原为自然的无字背景；不要预留标题框",
+            "严格禁止在画面中出现画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏或任何技术参数",
+            "不要添加其他作品名、随机乱码、联系方式、账号、广告引流、平台水印、二维码、边框、尺寸、分辨率、相机参数、操作按钮或伪界面",
+            titleRule,
+            `剧情简介（仅作画面情境参考，勿排入画面）：${task.playlet.summary}`,
+            correction && `上张成图需要修正的问题（勿将以下说明绘入画面）：${correction}`,
+          ].filter(Boolean).join("\n"),
+        });
+        const image = generated.images[0];
+        if (!image?.data.length) throw new Error("TENCENT_HUOLONG_DRAMA_AI_COVER_EMPTY");
+        const temporary = path.join(outputDir, `.generated-${randomUUID()}`);
+        try {
+          await writeFile(temporary, image.data);
+          await prepareContainedImageVariant({
+            inputFile: temporary, outputFile: temporary + ".jpg",
+            width: target.width, height: target.height, maxFileBytes: 9_500_000, jpegQuality: 92,
+            onLog: message => log(options, message),
+          });
+          await rename(temporary + ".jpg", pending);
+        } finally {
+          await rm(temporary, { force: true });
+          await rm(temporary + ".jpg", { force: true });
+        }
+      }
+
+      const rejection = verifyTitle
+        ? await reviewCover(options.aiClient!, pending, task.playlet.title, target.title, target.label, options)
+        : undefined;
+      if (!rejection) {
+        await rename(pending, output);
+        return output;
+      }
+      correction = rejection;
+      const rejected = path.join(outputDir, "last-rejected.jpg");
+      await rename(pending, rejected);
+      await writeFile(rejectionFile, rejection, "utf8");
+      log(options, `${target.label}未通过校验：${rejection}；原图：${rejected}`);
+      if (attempt === generationAttempts) {
+        throw new Error(`${target.label}校验未通过：${rejection}；原图：${rejected}`);
+      }
+    }
+    throw new Error("封面生成次数配置无效");
+  }
 }
 
 export async function prepareTencentHuolongCovers(

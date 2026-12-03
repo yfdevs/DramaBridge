@@ -1,4 +1,4 @@
-import { listLocalAiProductionProofFiles } from "@dramabridge/media-assets";
+import { listClassifiedEngineeringImages, listLocalAiProductionProofFiles } from "@dramabridge/media-assets";
 import { prepareUploadFiles } from "../automation/upload/upload-helpers.js";
 import { resolveFromRoot } from "./config.js";
 import { getWechatMiniProgramRuntimeSettings } from "./runtime-settings.js";
@@ -31,10 +31,13 @@ export async function prepareWechatAiProductionProofMaterials(
   }
 
   const localEpisodeVideoRoot = getWechatMiniProgramRuntimeSettings().localEpisodeVideoRoot.trim();
-  const localFiles = await listLocalAiProductionProofFiles({
-    root: localEpisodeVideoRoot,
-    resourceName: config.originalTitle,
-  });
+  const query = { root: localEpisodeVideoRoot, resourceName: config.originalTitle };
+  const classified = await listClassifiedEngineeringImages({ ...query, includePortraitImages: true });
+  const localFiles = classified.filter(item => item.kind === "juchuang").map(item => item.material);
+  if (!localFiles.length) {
+    const documents = await listLocalAiProductionProofFiles(query);
+    localFiles.push(...documents.filter(item => /\.pdf$/iu.test(item.file)));
+  }
   if (localFiles.length < wechatAiProductionProofRequirements.minimumFiles) {
     if (options.allowMissing) {
       config.playlet.aiProductionProofFiles = [];
@@ -42,7 +45,7 @@ export async function prepareWechatAiProductionProofMaterials(
     }
     throw new Error(
       `[ai-production-proof-invalid] 开启AI内容声明后必须上传AI制作证明；` +
-        `领取任务字段无可用文件，且本地剧目录未匹配到文件名或目录名包含“AI制作证明”的图片/PDF；` +
+        `领取任务字段无可用文件，且本地未识别到剧创工程图或 AI 制作证明 PDF；` +
         `扫描目录=${localEpisodeVideoRoot}`,
     );
   }

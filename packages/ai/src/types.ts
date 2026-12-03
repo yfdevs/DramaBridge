@@ -48,6 +48,7 @@ export interface ImageAnalysisOptions extends AiGenerationOptions {
 }
 
 export interface ImageGenerationOptions {
+  signal?: AbortSignal;
   /** Maximum output images for providers supporting sequential group generation. */
   count?: number;
   prompt: string;

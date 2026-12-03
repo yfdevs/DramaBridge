@@ -1,7 +1,40 @@
 import type { Page } from "playwright";
+import { verifyYoutubeStudioChannel } from "./studio-verification.js";
 
 export type YoutubeBrowserUpload = { file: string; title: string; description: string; tags: string[]; privacy: "private" | "unlisted" | "public"; uploadKey: string };
 export type YoutubeUploadCheckpoint = { videoId: string; confirmed: boolean };
+
+const visibilityLabels = {
+  private: /^(私享|私密|私人|Private)$/i,
+  unlisted: /^(不公开|不公開|非公开|Unlisted)$/i,
+  public: /^(公开|公開|Public)$/i,
+};
+
+function savedVideoRow(page: Page, videoId: string, request: YoutubeBrowserUpload) {
+  const edit = `/video/${videoId}/edit`;
+  return page.locator("ytcp-video-row").filter({
+    has: page.locator(`a[href="${edit}"], a[href="https://studio.youtube.com${edit}"]`),
+  }).filter({ has: page.getByText(request.title, { exact: true }).filter({visible:true}) })
+    .filter({ has: page.getByText(visibilityLabels[request.privacy]).filter({visible:true}) })
+    .filter({ hasNot: page.getByText(/^(草稿|修改草稿|编辑草稿|Draft|Edit draft)$/i).filter({visible:true}) });
+}
+
+export async function reconcileYoutubeUpload(page: Page, channelId: string, videoId: string,
+  request: YoutubeBrowserUpload, assertActive: () => Promise<void>) {
+  if (!/^UC[A-Za-z0-9_-]{22}$/.test(channelId) || !/^[A-Za-z0-9_-]{11}$/.test(videoId))
+    throw new Error("无效的频道或视频编号");
+  await assertActive();
+  await page.goto(`https://studio.youtube.com/channel/${channelId}/videos/upload`, { waitUntil: "domcontentloaded" });
+  await verifyYoutubeStudioChannel(page, channelId);
+  try {
+    await savedVideoRow(page, videoId, request).waitFor({ state: "visible", timeout: 15_000 });
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+    throw new Error(`网页上传结果待核对，视频编号 ${videoId}。频道内容中尚未查到编号、标题和公开范围均一致的已保存视频，已停止重复上传。`);
+  }
+  await assertActive();
+  return { videoId };
+}
 
 export function youtubeUploadPercent(text: string): number | undefined {
   const match = /(?:上传|upload)[^\n%]{0,100}?(\d{1,3})(?:\.\d+)?\s*%/i.exec(text);
@@ -36,12 +69,13 @@ export async function uploadYoutubeInBrowser(page: Page, request: YoutubeBrowser
   assertActive(): Promise<void>;
   revalidateChannel?(): Promise<void>;
   progress(percent: number | undefined, message: string): Promise<void>;
+  channelId?: string;
   checkpoint(value: YoutubeUploadCheckpoint): void;
 }) {
   await host.assertActive();
   await host.progress(0, "正在打开频道上传页面");
   await page.getByRole("button", {name:/^(创建|Create)$/}).click();
-  await page.getByText(/^(上传视频|Upload videos)$/).filter({visible:true}).click();
+  await page.getByRole("menuitem", {name:/^(上传视频|Upload videos)$/i}).click();
   const dialog = page.locator("ytcp-uploads-dialog");
   const title = dialog.locator('#title-textarea [contenteditable="true"]');
   await selectYoutubeVideo(page, request.file, host);
@@ -97,31 +131,52 @@ export async function uploadYoutubeInBrowser(page: Page, request: YoutubeBrowser
   if (Date.now() >= deadline) throw new Error("浏览器上传超时，请核对 Studio 中的视频状态后再处理");
   await host.assertActive();
   await host.progress(100, "文件上传完成，正在提交并核对保存结果");
-  const submittedAt = Date.now();
   await dialog.locator("#done-button").click();
+  const submittedAt = Date.now();
+  // Some Studio versions render the result inside a shadow root without exposing
+  // the videoId/isStillUploading properties on the dialog element.
+  const processingClose = page.locator('ytcp-uploads-still-processing-dialog, tp-yt-paper-dialog, dialog, [role="dialog"]')
+    .filter({has:page.getByText(/^(正在处理视频|Video processing|Processing video)$/i)})
+    .filter({hasText:/标清\s*[（(]SD[）)]|standard definition|SD quality/i})
+    .filter({has:page.getByText(request.title,{exact:true})})
+    .getByRole("button",{name:/^(关闭|Close)$/i});
   // Success requires Studio's saved-result UI and the minimum settle buffer.
-  await page.waitForFunction((id) => {
+  const completionDialog = page.waitForFunction((id) => {
     const processing = document.querySelector("ytcp-uploads-still-processing-dialog") as
       (HTMLElement & {videoId?:string;isStillUploading?:boolean}) | null;
-    // Studio shows this completion dialog while server-side transcoding is
-    // pending. It belongs to the submitted video and must not still be uploading.
     if (processing && processing.offsetHeight > 0 && processing.videoId === id &&
       processing.isStillUploading === false && /正在处理|仍在处理|processing/i.test(processing.innerText)) return true;
     const share = document.querySelector("ytcp-video-share-dialog");
-    if (share && (share as HTMLElement).offsetHeight > 0 && share.textContent?.includes(id)) return true;
-    const row = document.querySelector(`ytcp-video-row a[href*="/video/${id}/"]`);
-    const upload = document.querySelector("ytcp-uploads-dialog");
-    return !!row && (!upload || !(upload as HTMLElement).offsetHeight);
-  }, videoId, {timeout:180_000});
-  await page.waitForTimeout(Math.max(0, 10_000 - (Date.now() - submittedAt)));
+    return !!share && (share as HTMLElement).offsetHeight > 0 && share.textContent?.includes(id);
+  }, videoId, {timeout:30_000});
+  try {
+    await Promise.any([completionDialog, processingClose.waitFor({state:"visible",timeout:30_000}), Promise.all([
+      dialog.waitFor({state:"hidden",timeout:30_000}),
+      savedVideoRow(page, videoId, request).waitFor({state:"visible",timeout:30_000}),
+    ])]);
+  } catch (error) {
+    if (!host.channelId) throw new Error(`网页上传结果待核对，视频编号 ${videoId}`, {cause:error});
+    await host.assertActive();
+    await host.progress(100, "正在频道内容中核对已上传的视频");
+    const content = await page.context().newPage();
+    try {
+      await reconcileYoutubeUpload(content, host.channelId, videoId, request, host.assertActive);
+    } finally {
+      await content.close();
+    }
+  }
   await host.assertActive();
+  host.checkpoint({videoId,confirmed:true});
   const processing = page.locator("ytcp-uploads-still-processing-dialog");
-  if (await processing.isVisible() && await processing.evaluate((node, id) =>
+  if (await processingClose.isVisible()) {
+    await processingClose.click();
+  } else if (await processing.isVisible() && await processing.evaluate((node, id) =>
     (node as HTMLElement & {videoId?:string}).videoId === id, videoId)) {
     await processing.getByRole("button", {name:/^(关闭|Close)$/}).click();
   }
-  host.checkpoint({videoId,confirmed:true});
   await host.progress(100, "视频上传并保存完成，后续画质处理由 YouTube 继续进行");
+  await page.waitForTimeout(Math.max(0, 10_000 - (Date.now() - submittedAt)));
+  await host.assertActive();
   return {videoId};
 }
 

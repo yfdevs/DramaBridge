@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { seedUnconfirmedClaims, staleTaskMonitor } from "../shared/stale-task-monitor";
 import { app, Notification } from "electron";
@@ -271,7 +271,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
       if (runtimeAccounts.every((account) => !account.launched)) running = false;
       return { platform: "taobao-drama", running, collectionCreateUrl, batchPublishUrl, loginUrl, accounts: runtimeAccounts };
     },
-    async stop() { running = false; await Promise.allSettled(accountRuntimes.map(({ runtime }) => runtime.stop())); },
+    async stop() { running = false; await stopAccountRuntimes(accountRuntimes.map(({ runtime }) => runtime)); },
   };
 }
 
@@ -304,7 +304,7 @@ export function registerTaobaoDramaPlatformHandlers() {
     if (key === "credentialStatePath" || key === "logFilePath") return openPathOrParent(paths[key]);
     return openExistingPath(paths[key]);
   });
-  ipcMain.handle("taobao-drama:service:status", () => status());
+  ipcMain.handle("taobao-drama:service:status", async () => ({ ...await status(), serviceAction: controller.pendingAction }));
   ipcMain.handle("taobao-drama:accounts:list", async () => {
     const accounts = await (await runtimePackage()).fetchTaobaoDramaAccounts(readConfig().apiBaseUrl, undefined, { includeDisabled: true });
     const selectedIds = new Set(controller.current?.getStatus().accounts.map((account) => account.accountId) ?? configStore().get("selectedAccountIds"));

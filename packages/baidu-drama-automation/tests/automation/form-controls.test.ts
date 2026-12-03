@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 
 import {
   assertNoBaiduFormError,
+  confirmBaiduDramaInformation,
   confirmBaiduDramaTypeChangeIfPresent,
   selectDropdownOption,
   selectFormItem,
@@ -38,6 +39,31 @@ test("retries Baidu form-error inspection when navigation destroys the document 
 
   assert.equal(loadWaits, 1);
   assert.equal(scans, 3);
+});
+
+test("reports a transient validation error once while Baidu's information dialog stays open", async () => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div class="cheetah-modal-content"><h2>短剧信息确认</h2><button>确定</button></div>
+      <script>
+        document.querySelector("button").onclick = () => {
+          const error = document.createElement("div");
+          error.className = "cheetah-message-error";
+          error.setAttribute("role", "alert");
+          error.textContent = "视频信息获取失败";
+          document.body.append(error);
+          setTimeout(() => error.remove(), 1500);
+        };
+      </script>
+    `);
+    await assert.rejects(confirmBaiduDramaInformation(page), {
+      message: "BAIDU_DRAMA_FORM_ERROR: 确认短剧信息: 视频信息获取失败",
+    });
+  } finally {
+    await browser.close();
+  }
 });
 
 test("confirms a delayed Baidu drama-type change dialog before continuing", async () => {

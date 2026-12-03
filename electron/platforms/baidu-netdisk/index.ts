@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { waitForDownload } from "./download-wait";
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
@@ -7,14 +8,16 @@ import {
   attachLocalMaterialRelease,
   releaseLocalMaterial,
   ensureAiPoster,
+  listLocalEpisodeFiles,
   selectBaiduEpisodePathsWithAi,
   VideoTranscodeQueue,
 } from "@dramabridge/media-assets";
-import { ensureBaiduNetdiskEpisodeVideos } from "@dramabridge/media-assets/baidu-netdisk";
+import { ensureBaiduNetdiskEpisodeVideos, type EnsureBaiduNetdiskEpisodeVideosOptions } from "@dramabridge/media-assets/baidu-netdisk";
 import { formatDateKey } from "@dramabridge/automation-logging";
 import { safeFileName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
-import { rm, utimes } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, utimes } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   BaiduNetdiskDownloadRecordsRepository,
@@ -176,7 +179,7 @@ export type BaiduNetdiskEnsureDownloadedRequest = {
   requiredPosterImages?: number;
   posterFallback?: {
     title?: string;
-    summary: string;
+    summary?: string;
   };
   requiredAiProductionProofFiles?: number;
   requiredMetadataTextFiles?: number;
@@ -244,6 +247,8 @@ type StableEpisodeFilesListener = NonNullable<
 >;
 
 type ActiveDownloadOperation = {
+  controller: AbortController;
+  waiters: number;
   requestKey: string;
   promise: Promise<BaiduNetdiskDownloadRecord>;
   stableEpisodeFilesListeners: Set<StableEpisodeFilesListener>;
@@ -1022,6 +1027,7 @@ export async function ensureBaiduNetdiskShareDownloaded(
   request: BaiduNetdiskEnsureDownloadedRequest,
 ): Promise<BaiduNetdiskDownloadRecord> {
   const normalizedRequest = normalizeEnsureDownloadRequest(request);
+  normalizedRequest.signal?.throwIfAborted();
   const requestLogger = baiduNetdiskLogger("netdisk", {
     requesterPlatform: normalizedRequest.requesterPlatform,
     resourceName: normalizedRequest.resourceName,
@@ -1043,8 +1049,8 @@ export async function ensureBaiduNetdiskShareDownloaded(
 
   // Requests sharing a record can have different target roots and upload requirements.
   const requestKey = JSON.stringify({ ...normalizedRequest, signal: undefined, onStableEpisodeFiles: undefined });
-  if (activeOperation && activeOperation.requestKey !== requestKey) {
-    await activeOperation.promise.catch(() => undefined);
+  if (activeOperation && (activeOperation.requestKey !== requestKey || activeOperation.controller.signal.aborted)) {
+    await waitForDownload(activeOperation.promise.catch(() => undefined), normalizedRequest.signal);
     normalizedRequest.signal?.throwIfAborted();
     return ensureBaiduNetdiskShareDownloaded(request);
   }
@@ -1058,21 +1064,31 @@ export async function ensureBaiduNetdiskShareDownloaded(
     }
     return resource;
   };
-  if (activeOperation) {
-    if (normalizedRequest.onStableEpisodeFiles) {
-      activeOperation.stableEpisodeFilesListeners.add(normalizedRequest.onStableEpisodeFiles);
-      requestLogger.info("Material processor attached to ongoing download task");
+  const subscribe = async (operation: ActiveDownloadOperation) => {
+    const listener = normalizedRequest.onStableEpisodeFiles;
+    const notify: StableEpisodeFilesListener = files => listener?.(files);
+    if (listener) operation.stableEpisodeFilesListeners.add(notify);
+    operation.waiters++;
+    try {
+      return protectResult(await waitForDownload(operation.promise, normalizedRequest.signal));
+    } catch (error) {
+      releaseSessionMaterial(localPath);
+      throw error;
+    } finally {
+      operation.stableEpisodeFilesListeners.delete(notify);
+      operation.waiters--;
+      if (!operation.waiters && normalizedRequest.signal?.aborted) {
+        operation.controller.abort(normalizedRequest.signal.reason);
+      }
     }
-    return activeOperation.promise.then(protectResult)
-      .catch(error => { releaseSessionMaterial(localPath); throw error; });
-  }
+  };
+  if (activeOperation) return subscribe(activeOperation);
 
   const stableEpisodeFilesListeners = new Set<StableEpisodeFilesListener>();
-  if (normalizedRequest.onStableEpisodeFiles) {
-    stableEpisodeFilesListeners.add(normalizedRequest.onStableEpisodeFiles);
-  }
+  const controller = new AbortController();
   const requestWithListenerBroadcast: BaiduNetdiskEnsureDownloadedRequest = {
     ...normalizedRequest,
+    signal: controller.signal,
     onStableEpisodeFiles: (files) => {
       if (stableEpisodeFilesListeners.size > 0) {
         requestLogger.info("Material processor notified", {
@@ -1095,16 +1111,14 @@ export async function ensureBaiduNetdiskShareDownloaded(
     } finally {
       pendingDownloadPaths.delete(materialKey);
     }
+    controller.signal.throwIfAborted();
     return ensureBaiduNetdiskShareDownloadedOnce(id, shareKey, requestWithListenerBroadcast);
-  })().catch(error => {
-    releaseSessionMaterial(localPath);
-    throw error;
-  }).finally(() => {
+  })().finally(() => {
     activeDownloadOperations.delete(id);
   });
-  activeDownloadOperations.set(id, { promise, stableEpisodeFilesListeners, localPath, requestKey });
-
-  return promise.then(protectResult);
+  const operation = { controller, waiters: 0, promise, stableEpisodeFilesListeners, localPath, requestKey };
+  activeDownloadOperations.set(id, operation);
+  return subscribe(operation);
 }
 
 function ensureDownloadRecordId(request: BaiduNetdiskEnsureDownloadedRequest) {
@@ -1224,7 +1238,8 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       }).info("已清理该剧本地素材和临时下载文件，开始重新下载");
     }
     let lastDiskCheckAt = 0;
-    const runDownload = () => ensureBaiduNetdiskEpisodeVideos({
+    let preparingFallbackPoster = false;
+    const runDownload = (overrides: Partial<EnsureBaiduNetdiskEpisodeVideosOptions> = {}) => ensureBaiduNetdiskEpisodeVideos({
       shareText: request.shareText,
       resourceName: request.resourceName,
       localEpisodeVideoRoot: request.localEpisodeVideoRoot,
@@ -1335,31 +1350,24 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
           totalBytes: progress.totalBytes ?? record.totalBytes,
           speedText: progress.speedText ?? record.speedText,
           skippedExisting: progress.skippedExisting ?? record.skippedExisting,
-          state: progress.phase === "existing-complete" || progress.phase === "standardized"
+          state: !preparingFallbackPoster && (progress.phase === "existing-complete" || progress.phase === "standardized")
             ? "completed"
             : "downloading",
           error: undefined,
         });
       },
+      ...overrides,
     });
     let result;
     try {
       result = await runDownload();
     } catch (error) {
       const fallbackEnabled = isAiPosterFallbackEnabled();
-      const missingPoster = request.requiredPosterImages
-        && request.requiredPosterImages > 0
-        && isRemoteMaterialValidationError(error, "poster");
+      const missingPoster = isRemoteMaterialValidationError(error, "poster");
       if (!fallbackEnabled || !missingPoster) throw error;
 
-      const summary = request.posterFallback?.summary.trim();
-      if (!summary) {
-        throw Object.assign(
-          new Error(`百度网盘未提供海报，AI 兜底生成需要任务返回剧目简介。原始错误：${readableError(error)}`),
-          { cause: error },
-        );
-      }
-
+      const summary = request.posterFallback?.summary?.trim() ?? "";
+      preparingFallbackPoster = true;
       const aiPosterLogger = baiduNetdiskLogger("ai-poster", {
         requesterPlatform: request.requesterPlatform,
         resourceName: request.resourceName,
@@ -1367,31 +1375,80 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       aiPosterLogger.warn("Baidu Netdisk did not provide a poster; starting AI generation", {
         summaryLength: summary.length,
       });
+      let referenceDir: string | undefined;
+      let landscapeReferenceFile: string | undefined;
       try {
-        const poster = await ensureAiPoster({
-          client: createConfiguredAiClient(),
-          model: getConfiguredAiImageModel(),
-          retryAttempts: getConfiguredAiCoverGenerationRetryAttempts(),
-          localMaterialRoot: request.localEpisodeVideoRoot,
-          resourceName: request.resourceName,
-          title: request.posterFallback?.title || request.resourceName,
-          summary,
-          onLog: aiPosterLogger.callback("ai-poster"),
-        });
-        aiPosterLogger.info("AI poster ready; revalidating Baidu Netdisk resources", {
-          file: poster.file,
-          height: poster.height,
-          reused: poster.reused,
-          size: poster.size,
-          width: poster.width,
-        });
-      } catch (generationError) {
-        throw Object.assign(
-          new Error(`百度网盘未提供海报，AI 兜底生成失败：${readableError(generationError)}`),
-          { cause: generationError },
-        );
+        if (error && typeof error === "object" && "landscapeReferenceFile" in error
+          && typeof error.landscapeReferenceFile === "string") {
+          referenceDir = await mkdtemp(path.join(tmpdir(), "drama-landscape-reference-"));
+          const snapshot = path.join(referenceDir, path.basename(error.landscapeReferenceFile));
+          try {
+            await copyFile(error.landscapeReferenceFile, snapshot);
+            landscapeReferenceFile = snapshot;
+            aiPosterLogger.info("使用横图作为 AI 竖封面参考", { file: path.basename(snapshot) });
+          } catch (copyError) {
+            if ((copyError as NodeJS.ErrnoException).code !== "ENOENT") throw copyError;
+            aiPosterLogger.warn("横图已移除，改用第一集画面生成封面");
+          }
+        }
+        result = await runDownload({ requiredPosterImages: 0, skipPosterValidation: true });
+        try {
+          const findFirstEpisode = async (root: string) => (await listLocalEpisodeFiles({
+            root, resourceName: request.resourceName,
+          })).find(file => file.index === 1 && file.size > 0);
+          let firstEpisode = await findFirstEpisode(request.localEpisodeVideoRoot);
+          if (!firstEpisode) {
+            const referenceRoot = path.join(uniqueDownloadDir, "AI封面参考素材");
+            try {
+              await runDownload({
+                localEpisodeVideoRoot: referenceRoot,
+                downloadDir: path.join(referenceRoot, "下载"),
+                sourceLocalPath: undefined,
+                downloadEpisodeVideos: true, downloadAssetMaterials: false,
+                episodeDownloadNumbers: undefined, episodeDownloadLimit: 1,
+                inferEpisodeCount: !request.episodeCount, discoverProofs: undefined,
+                requiredPosterImages: 0, skipPosterValidation: true, requiredOwnership: {},
+                requiredOwnershipFiles: 0, requiredAiProductionProofFiles: 0, requiredMetadataTextFiles: 0,
+                onStableEpisodeFiles: undefined, onProgress: undefined,
+              });
+              firstEpisode = await findFirstEpisode(referenceRoot);
+            } catch (downloadError) {
+              request.signal?.throwIfAborted();
+              if (!landscapeReferenceFile) throw downloadError;
+              aiPosterLogger.warn("第一集下载失败，使用横图生成竖封面", { error: readableError(downloadError) });
+            }
+          }
+          if (!firstEpisode && !landscapeReferenceFile) throw new Error("AI 封面生成未找到第一集视频");
+          const poster = await ensureAiPoster({
+            client: createConfiguredAiClient(),
+            model: getConfiguredAiImageModel(),
+            retryAttempts: getConfiguredAiCoverGenerationRetryAttempts(),
+            localMaterialRoot: request.localEpisodeVideoRoot,
+            resourceName: request.resourceName,
+            title: request.posterFallback?.title || request.resourceName,
+            summary,
+            firstEpisodeFile: firstEpisode?.file,
+            landscapeReferenceFile,
+            signal: request.signal,
+            onLog: aiPosterLogger.callback("ai-poster"),
+          });
+          aiPosterLogger.info("AI poster ready", {
+            file: poster.file,
+            height: poster.height,
+            reused: poster.reused,
+            size: poster.size,
+            width: poster.width,
+          });
+        } catch (generationError) {
+          request.signal?.throwIfAborted();
+          throw Object.assign(
+            new Error(`百度网盘未提供海报，AI 兜底生成失败：${readableError(generationError)}`),
+            { cause: generationError },
+          );
+        }
+      } finally {
+        if (referenceDir) await rm(referenceDir, { recursive: true, force: true });
       }
-      result = await runDownload();
     }
 
     const completedLocalPath = result.localPath || localPath;

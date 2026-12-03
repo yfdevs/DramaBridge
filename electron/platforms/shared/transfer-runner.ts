@@ -40,7 +40,7 @@ export class TransferRunner {
       }
     });
   }
-  private async flush() {
+  async flush() {
     const saved = this.options.journal.load();
     if (!saved) return;
     if (saved.baseUrl !== this.options.backend.config.baseUrl) throw new Error("还有结果尚未保存，请恢复原来的服务地址后重试");

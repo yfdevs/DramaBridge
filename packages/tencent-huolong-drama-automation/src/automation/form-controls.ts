@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
-import type { Locator, Page } from "playwright";
-import { tencentHuolongThemeOptionId } from "../shared/constants.js";
+import { observeEpisodeSubmit, type EpisodeSubmitTrace } from "./episode-submit-trace.js";
+import { resolveFile } from "../shared/resolve-file.js";
+export { resolveFile } from "../shared/resolve-file.js";
+import type { Frame, Locator, Page, Request, Response } from "playwright";
+import { TENCENT_HUOLONG_DRAMA_ADD_URL, tencentHuolongThemeOptionId } from "../shared/constants.js";
 import {
   tencentHuolongAiCreationDeclarationFile,
   tencentHuolongNonInfringementCommitmentFile,
@@ -15,7 +15,7 @@ import type {
   TencentHuolongTheme,
 } from "../shared/types.js";
 import type { TencentHuolongCoverFiles } from "../shared/covers.js";
-import type { TencentHuolongCreativeMetadata } from "../shared/subtitle.js";
+import { repairTencentHuolongSubtitle, type TencentHuolongCreativeMetadata } from "../shared/subtitle.js";
 
 export async function fillTencentHuolongPeriod(page: Page, metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume">) {
   const field = page.locator('[data-field-name="plot_year_drama"]');
@@ -146,7 +146,7 @@ async function waitForThemeDropdownOpen(page: Page, optionList: Locator, timeout
   return themeDropdownOpen(optionList);
 }
 
-async function chooseTheme(
+export async function chooseTheme(
   page: Page,
   theme: TencentHuolongTheme,
   options: TencentHuolongRuntimeOptions,
@@ -162,12 +162,17 @@ async function chooseTheme(
     return;
   }
 
-  await trigger.click({ timeout: 10_000 });
-  if (!await waitForThemeDropdownOpen(page, optionList)) {
-    await trigger.click({ force: true, timeout: 10_000 });
-  }
-  if (!await waitForThemeDropdownOpen(page, optionList)) {
-    throw new Error("TENCENT_HUOLONG_DRAMA_THEME_DROPDOWN_NOT_OPENED");
+  await trigger.evaluate(element => element.scrollIntoView({ block: "center" }));
+  if (!await themeDropdownOpen(optionList)) {
+    await trigger.click({ timeout: 10_000 });
+    if (!await waitForThemeDropdownOpen(page, optionList)) {
+      // The fixed footer can intercept forced pointer clicks. Invoke this field's own
+      // trigger only while it is closed, then verify that its list actually opened.
+      await trigger.evaluate(element => (element as HTMLElement).click());
+      if (!await waitForThemeDropdownOpen(page, optionList)) {
+        throw new Error(`TENCENT_HUOLONG_DRAMA_THEME_DROPDOWN_NOT_OPENED: 题材类型「${theme}」下拉列表未展开`);
+      }
+    }
   }
 
   const index = Object.keys(tencentHuolongThemeOptionId).indexOf(theme);
@@ -462,11 +467,11 @@ async function uploadCover(
       return;
     }
 
-    const relatedInput = trigger.locator(
+    const relatedInputs = trigger.locator(
       'xpath=ancestor-or-self::*[.//input[@type="file"]][1]//input[@type="file"]',
-    ).first();
-    if (await relatedInput.count() > 0) {
-      await relatedInput.setInputFiles(options.file);
+    );
+    if (await relatedInputs.count() === 1) {
+      await relatedInputs.setInputFiles(options.file);
       await confirmCropIfPresent(page);
       log(runtimeOptions, `[tencent-huolong-drama] ${options.description}上传并确认完成`);
       return;
@@ -485,7 +490,7 @@ async function uploadCover(
     'input[type="file"][accept*=".jpeg"]',
     'input[type="file"][accept*=".png"]',
   ].join(","));
-  if (options.inputIndex < 2 && await imageInputs.count() > options.inputIndex) {
+  if (options.inputIndex === 1 && await imageInputs.count() > options.inputIndex) {
     await imageInputs.nth(options.inputIndex).setInputFiles(options.file);
     await confirmCropIfPresent(page);
     log(runtimeOptions, `[tencent-huolong-drama] ${options.description}上传并确认完成`);
@@ -493,57 +498,6 @@ async function uploadCover(
   }
 
   throw new Error(`TENCENT_HUOLONG_DRAMA_UPLOAD_CONTROL_NOT_FOUND: ${options.description}`);
-}
-
-export async function resolveFile(reference: string, options: TencentHuolongRuntimeOptions) {
-  if (!/^(?:https?:\/\/|data:)/i.test(reference)) return reference;
-  if (!options.assetDownloadDir) throw new Error("TENCENT_HUOLONG_DRAMA_ASSET_DIR_REQUIRED");
-
-  if (/^data:/i.test(reference)) {
-    const response = await fetch(reference);
-    const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-    const extension = ({
-      "application/pdf": ".pdf",
-      "image/png": ".png",
-      "image/jpeg": ".jpg",
-    } as Record<string, string>)[contentType ?? ""] || ".bin";
-    const file = path.join(
-      options.assetDownloadDir,
-      "fixed-assets",
-      `${createHash("sha1").update(reference).digest("hex").slice(0, 16)}${extension}`,
-    );
-    await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, Buffer.from(await response.arrayBuffer()));
-    return file;
-  }
-
-  const url = new URL(reference);
-  if (url.hostname.endsWith(".invalid")) {
-    throw new Error(`TENCENT_HUOLONG_DRAMA_MOCK_TASK_FILE_NOT_CONFIGURED: ${url.pathname}`);
-  }
-  const response = await fetch(reference, {
-    redirect: "follow",
-    signal: AbortSignal.timeout(120_000),
-  }).catch((error) => {
-    throw new Error(
-      `TENCENT_HUOLONG_DRAMA_ASSET_DOWNLOAD_FAILED: ${reference}; ${errorMessage(error)}`,
-    );
-  });
-  if (!response.ok) throw new Error(`TENCENT_HUOLONG_DRAMA_ASSET_DOWNLOAD_FAILED: HTTP ${response.status}`);
-  const contentType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-  const extension = path.extname(new URL(reference).pathname) || ({
-    "application/pdf": ".pdf",
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-  } as Record<string, string>)[contentType ?? ""] || ".bin";
-  const file = path.join(
-    options.assetDownloadDir,
-    "task-files",
-    `${createHash("sha1").update(reference).digest("hex").slice(0, 16)}${extension}`,
-  );
-  await mkdir(path.dirname(file), { recursive: true });
-  await writeFile(file, Buffer.from(await response.arrayBuffer()));
-  return file;
 }
 
 async function uploadFilesByFieldName(
@@ -557,8 +511,21 @@ async function uploadFilesByFieldName(
   const field = page.locator(`[data-field-name="${fieldName}"]`).first();
   const input = field.locator('input[type="file"]').first();
   await input.waitFor({ state: "attached", timeout: 15_000 });
-  const selectedFiles = await input.getAttribute("multiple") === null ? localFiles.slice(0, 1) : localFiles;
-  await input.setInputFiles(selectedFiles);
+  const batches = await input.getAttribute("multiple") === null
+    ? localFiles.map(file => [file])
+    : [localFiles];
+  for (const files of batches) {
+    await input.setInputFiles(files);
+    await waitForDocumentUpload(page, field, description, options);
+  }
+}
+
+async function waitForDocumentUpload(
+  page: Page,
+  field: Locator,
+  description: string,
+  options: TencentHuolongRuntimeOptions,
+) {
 
   const pendingSpinners = field.locator('span[class*="_spin_"]').filter({ visible: true });
   const deadline = Date.now() + 5 * 60_000;
@@ -599,6 +566,7 @@ async function uploadFilesByFieldName(
 export async function fillTencentHuolongAiCreationDeclaration(
   page: Page,
   options: TencentHuolongRuntimeOptions,
+  files: string[] = [tencentHuolongAiCreationDeclarationFile],
 ) {
   const confirmation = page.locator(
     '[data-field-name="cp_statement"] input[type="checkbox"],[data-field-name="cp_statement"] input[type="radio"]',
@@ -613,24 +581,25 @@ export async function fillTencentHuolongAiCreationDeclaration(
     page,
     "ai_creation_declaration",
     "AI创作声明",
-    [tencentHuolongAiCreationDeclarationFile],
+    files,
     options,
   );
-  log(options, "[tencent-huolong-drama] 已勾选全AI创作声明并上传固定声明文件");
+  log(options, "[tencent-huolong-drama] 已勾选全AI创作声明并上传声明文件");
 }
 
 export async function fillTencentHuolongNonInfringementCommitment(
   page: Page,
   options: TencentHuolongRuntimeOptions,
+  files: string[] = [tencentHuolongNonInfringementCommitmentFile],
 ) {
   await uploadFilesByFieldName(
     page,
     "personal_commitment_letter_file",
     "不侵权承诺函",
-    [tencentHuolongNonInfringementCommitmentFile],
+    files,
     options,
   );
-  log(options, "[tencent-huolong-drama] 已上传固定不侵权承诺函");
+  log(options, "[tencent-huolong-drama] 已上传不侵权承诺函");
 }
 
 export async function fillTencentHuolongFirstPage(
@@ -696,7 +665,7 @@ export async function fillTencentHuolongFirstPage(
     labels: ["上传横版卡片图", "上传横版卡片", "横版卡片图", "横版卡片"],
   }, options);
 
-  await fillTencentHuolongAiCreationDeclaration(page, options);
+  await fillTencentHuolongAiCreationDeclaration(page, options, task.playlet.aiProductionProofFiles);
 
   await checkNamedRadio(page, "is_ai_real_person_short_drama", task.playlet.isAiRealPersonShortDrama === "是" ? 0 : 1);
   if (wizard) await checkNamedRadio(page, "is_content_continuous", 0);
@@ -743,7 +712,7 @@ export async function fillTencentHuolongFirstPage(
     task.playlet.copyrightProofFiles,
     options,
   );
-  await fillTencentHuolongNonInfringementCommitment(page, options);
+  await fillTencentHuolongNonInfringementCommitment(page, options, task.playlet.nonInfringementCommitmentFiles);
   await uploadFilesByFieldName(
     page,
     "source_file_screenshot_files",
@@ -764,28 +733,42 @@ export async function advanceTencentHuolongWizard(
   options: TencentHuolongRuntimeOptions,
   timeout = 20_000,
 ) {
-  await page.getByRole("button", { name: "下一步", exact: true }).filter({ visible: true }).click({ timeout });
+  const next = page.getByRole("button", { name: "下一步", exact: true }).filter({ visible: true });
+  const target = page.locator(`[data-field-name="${expectedField}"]`).filter({ visible: true }).first();
+  const subtitleError = page.locator('[class*="error"],[role="alert"]').filter({
+    visible: true, hasText: /副标题.{0,12}特殊字符/u,
+  }).first();
+  await next.click({ timeout });
   try {
-    await page.locator(`[data-field-name="${expectedField}"]`).filter({ visible: true }).first()
-      .waitFor({ state: "visible", timeout });
+    if (expectedField === "micro_series_mode") {
+      await target.or(subtitleError).first().waitFor({ state: "visible", timeout });
+      if (!await target.isVisible() && await subtitleError.isVisible()) {
+        const input = page.locator('[data-field-name="second_title"] :is(input,textarea)').filter({ visible: true }).first();
+        const value = await input.inputValue({ timeout });
+        const repaired = await repairTencentHuolongSubtitle(value, options, await subtitleError.innerText({ timeout }));
+        if (!await target.isVisible()) {
+          await input.fill(repaired, { timeout });
+          if (await input.inputValue() !== repaired) throw new Error("副标题修复值未写入");
+          log(options, "[tencent-huolong-drama] 已修复副标题，重新校验专辑资料");
+          await next.click({ timeout });
+        }
+      }
+    }
+    await target.waitFor({ state: "visible", timeout });
   } catch (cause) {
     const message = await visibleFormErrorMessage(page);
-    throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}${message ? `; ${message}` : ""}`, { cause });
+    if (cause instanceof Error && cause.message.startsWith("TEXT_REPAIR_FAILED")) throw cause;
+    if (message) throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}; ${message}`);
+    throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}`, { cause });
   }
   log(options, `[tencent-huolong-drama] 已进入下一步：${expectedField}`);
 }
 
-async function confirmAuthorizationContractIfPresent(
+async function confirmAuthorizationContract(
   page: Page,
+  dialog: Locator,
   options: TencentHuolongRuntimeOptions,
 ) {
-  const dialog = page.locator('[role="dialog"][aria-modal="true"]')
-    .filter({ hasText: "确认合同", visible: true })
-    .last();
-  const appeared = await dialog.waitFor({ state: "visible", timeout: 8_000 })
-    .then(() => true, () => false);
-  if (!appeared) return false;
-
   log(options, "[tencent-huolong-drama] 检测到确认合同弹窗");
   const agreement = dialog.locator('input[type="checkbox"]').first();
   await checkCustomControl(page, agreement, "确认同意授权合作合同");
@@ -805,11 +788,16 @@ async function confirmAuthorizationContractIfPresent(
   await confirm.click({ timeout: 15_000 });
   await dialog.waitFor({ state: "hidden", timeout: 60_000 });
   log(options, "[tencent-huolong-drama] 授权合作合同已确认");
-  return true;
 }
 
-const videoUploadInputSelector =
-  'input[type="file"][accept*="video"],input[type="file"][accept*="mp4"]';
+const albumOrigin = new URL(TENCENT_HUOLONG_DRAMA_ADD_URL).origin;
+
+function batchUploadCid(url: URL) {
+  if (url.origin !== albumOrigin || url.pathname !== "/kairos/publish/cid/vid"
+    || url.searchParams.get("batch") !== "1" || (url.searchParams.get("video_type") ?? "1") !== "1") return undefined;
+  const cid = url.searchParams.get("cid");
+  return cid && /^[a-zA-Z0-9_-]+$/.test(cid) ? cid : undefined;
+}
 
 async function visibleFormErrorMessage(page: Page) {
   const errors = await page.locator('[class*="error"],[role="alert"]')
@@ -821,68 +809,140 @@ async function visibleFormErrorMessage(page: Page) {
     .join("；");
 }
 
-async function waitForVideoUploadControl(page: Page, timeoutMs: number) {
-  const input = page.locator(videoUploadInputSelector).first();
+async function waitForVideoUploadControl(page: Page, timeoutMs: number, expectedCid?: string) {
+  const onUploader = () => {
+    const cid = batchUploadCid(new URL(page.url()));
+    return Boolean(cid && (!expectedCid || cid === expectedCid));
+  };
+  const input = page.locator("#VideoUploader-UploadButton").first();
   const localUpload = page.getByText("本地上传", { exact: true }).filter({ visible: true }).first();
   const deadline = Date.now() + timeoutMs;
   let localUploadClicked = false;
   while (Date.now() < deadline) {
-    if (await input.count() > 0) return true;
-    if (!localUploadClicked && await localUpload.isVisible().catch(() => false)) {
+    if (onUploader() && await input.count() > 0) return true;
+    if (onUploader() && !localUploadClicked && await localUpload.isVisible().catch(() => false)) {
       await localUpload.click({ timeout: 10_000 });
       localUploadClicked = true;
     }
     await page.waitForTimeout(200);
   }
-  return await input.count() > 0;
+  return onUploader() && await input.count() > 0;
+}
+
+type AlbumCreationResult = { cid?: string; error?: string };
+
+function albumSubmitOperation(request: Request) {
+  const url = new URL(request.url());
+  if (request.method() !== "POST"
+    || !["https://pbaccess.video.qq.com", "https://access.v.qq.com", albumOrigin].includes(url.origin)) return;
+  switch (url.pathname) {
+    case "/trpc.creator_center.cover_cooperation.CoverManagement/PreviewCidContract": return "合同预览";
+    case "/trpc.creator_center.cover_cooperation.CoverManagement/CreateCover": return "创建专辑";
+  }
+}
+
+async function readAlbumCreation(response: Response, operation: string): Promise<AlbumCreationResult> {
+  const body = await response.json().catch(() => null);
+  if (!response.ok() || body?.code != null && Number(body.code) !== 0 || body?.ret != null && Number(body.ret) !== 0) {
+    const reason = body?.msg || body?.message || body?.errmsg || body?.errMsg || "";
+    return { error: `${operation}接口 HTTP ${response.status()}，code=${body?.code ?? "-"}，ret=${body?.ret ?? "-"} ${String(reason).slice(0, 300)}` };
+  }
+  const cid = operation === "创建专辑" && body?.data?.cid;
+  return typeof cid === "string" && /^[a-zA-Z0-9_-]+$/.test(cid) ? { cid } : {};
 }
 
 export async function ensureTencentHuolongVideoUploadStep(
   page: Page,
   options: TencentHuolongRuntimeOptions,
   initialWaitMs = 20_000,
+  confirmedCid?: string,
 ) {
-  if (await waitForVideoUploadControl(page, initialWaitMs)) return;
+  if (await waitForVideoUploadControl(page, initialWaitMs, confirmedCid)) return;
 
   const errorBeforeRefresh = await visibleFormErrorMessage(page);
   if (errorBeforeRefresh) {
     throw new Error(`TENCENT_HUOLONG_DRAMA_FORM_INVALID: ${errorBeforeRefresh}`);
   }
 
-  const bodyTextBeforeRefresh = await page.locator("body").innerText().catch(() => "");
-  log(options, "[tencent-huolong-drama] 合同确认后上传步骤长时间空白，刷新页面恢复上传控件", {
-    activeUrl: page.url(),
-    visibleTextLength: bodyTextBeforeRefresh.replace(/\s+/g, "").length,
-  });
-  await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => undefined);
-
-  if (await waitForVideoUploadControl(page, 60_000)) {
-    log(options, "[tencent-huolong-drama] 页面刷新后上传控件已恢复");
-    return;
+  let upload = new URL(page.url());
+  const currentCid = batchUploadCid(upload);
+  const cid = confirmedCid ?? currentCid;
+  if (!cid) {
+    throw new Error("TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED: 未收到新专辑编号，已保留当前页面");
+  }
+  if (currentCid !== cid) {
+    upload = new URL("/kairos/publish/cid/vid", albumOrigin);
+    upload.search = new URLSearchParams({ batch: "1", cid, video_type: "1", from: "detail" }).toString();
   }
 
-  const errorAfterRefresh = await visibleFormErrorMessage(page);
-  if (errorAfterRefresh) {
-    throw new Error(`TENCENT_HUOLONG_DRAMA_FORM_INVALID_AFTER_REFRESH: ${errorAfterRefresh}`);
-  }
-  const bodyTextAfterRefresh = await page.locator("body").innerText().catch(() => "");
-  throw new Error(
-    "TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY_AFTER_REFRESH: " +
-      `url=${page.url()}; pageText=${bodyTextAfterRefresh.replace(/\s+/g, " ").trim().slice(0, 300) || "<blank>"}`,
-  );
+  log(options, `[tencent-huolong-drama] 打开已确认的专辑上传页：${cid}`);
+  await page.goto(upload.href, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  if (await waitForVideoUploadControl(page, 60_000, cid)) return;
+  const message = await visibleFormErrorMessage(page);
+  throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY: cid=${cid}，上传控件未出现。${message}`);
 }
 
 export async function submitAndOpenVideoStep(page: Page, options: TencentHuolongRuntimeOptions) {
   const wizardSubmit = page.locator('button[dt-mpid="form_submit_click"]').filter({ visible: true });
   const button = await wizardSubmit.count() > 0 ? wizardSubmit
     : page.getByRole("button", { name: /^提交并添加(?:视频|合同)$/u }).filter({ visible: true });
-  await button.click({ timeout: 20_000 });
-  await confirmAuthorizationContractIfPresent(page, options);
-  await page.waitForTimeout(500);
-  const message = await visibleFormErrorMessage(page);
-  if (message) throw new Error(`TENCENT_HUOLONG_DRAMA_FORM_INVALID: ${message}`);
-  await ensureTencentHuolongVideoUploadStep(page, options);
+  const dialog = page.getByRole("dialog").filter({ hasText: "确认合同", visible: true }).last();
+  let requested = false;
+  let previewRequested = false;
+  let redirectCid: string | undefined;
+  let receipt: AlbumCreationResult | undefined;
+  const onNavigation = (frame: Frame) => {
+    if (frame === page.mainFrame()) redirectCid ??= batchUploadCid(new URL(frame.url()));
+  };
+  const onRequest = (request: Request) => {
+    const operation = albumSubmitOperation(request);
+    if (operation === "创建专辑") requested = true;
+    if (operation === "合同预览") previewRequested = true;
+  };
+  const onResponse = async (response: Response) => {
+    const operation = albumSubmitOperation(response.request());
+    if (!operation) return;
+    const result = await readAlbumCreation(response, operation);
+    if (operation === "创建专辑" || result.error) receipt = result;
+  };
+  const onFailure = (request: Request) => {
+    const operation = albumSubmitOperation(request);
+    if (operation) receipt = { error: `${operation}请求失败：${request.failure()?.errorText ?? "网络中断"}` };
+  };
+  page.on("framenavigated", onNavigation);
+  page.on("request", onRequest);
+  page.on("response", onResponse);
+  page.on("requestfailed", onFailure);
+  let confirmed = false;
+  try {
+    await button.click({ timeout: 20_000 });
+    let deadline = Date.now() + 90_000;
+    while (true) {
+      if (receipt?.error) throw new Error(`TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_FAILED: ${receipt.error}`);
+      redirectCid ??= batchUploadCid(new URL(page.url()));
+      if (receipt?.cid || redirectCid) break;
+      const message = await visibleFormErrorMessage(page);
+      if (message) throw new Error(`TENCENT_HUOLONG_DRAMA_FORM_INVALID: ${message}`);
+      if (!confirmed && await dialog.isVisible()) {
+        await confirmAuthorizationContract(page, dialog, options);
+        confirmed = true;
+        deadline = Date.now() + 90_000;
+      }
+      if (Date.now() >= deadline) {
+        const api = receipt ? "接口已返回但缺少编号" : requested ? "请求已发出，未收到回执" : previewRequested ? "已请求合同预览，未观察到创建请求" : "未观察到合同预览或创建请求";
+        throw new Error(`TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED: 合同弹窗${confirmed ? "已确认" : "未观察到"}；${api}，已保留当前页面`);
+      }
+      await page.waitForTimeout(250);
+    }
+    const confirmedCid = receipt?.cid ?? redirectCid;
+    const alreadyRedirected = batchUploadCid(new URL(page.url())) === confirmedCid;
+    await ensureTencentHuolongVideoUploadStep(page, options, alreadyRedirected ? 20_000 : 0, confirmedCid);
+  } finally {
+    page.off("framenavigated", onNavigation);
+    page.off("request", onRequest);
+    page.off("response", onResponse);
+    page.off("requestfailed", onFailure);
+  }
   log(options, "[tencent-huolong-drama] 已进入添加视频页面");
 }
 
@@ -892,7 +952,55 @@ export async function submitTencentHuolongVideos(
   expected: { cid: string; saved: number; total: number },
   successTimeoutMs = 60_000,
 ) {
-  const origin = new URL(page.url()).origin;
+  const observer = observeEpisodeSubmit(page, expected);
+  let verified = false;
+  try {
+    const saved = await submitAndVerifyEpisodes(page, options, observer.trace, successTimeoutMs);
+    verified = true;
+    return saved;
+  } finally {
+    await observer.stop(verified);
+  }
+}
+
+// Read the persisted album in the same login session without disturbing the
+// upload form (including its failure diagnostics) unless the save is verified.
+async function reconcileEpisodeSubmit(page: Page, uploadUrl: URL, expected: EpisodeSubmitTrace, timeout: number) {
+  if (uploadUrl.pathname !== "/kairos/publish/cid/vid" || uploadUrl.searchParams.get("cid") !== expected.cid) return;
+  const detail = new URL(`/kairos/list/${encodeURIComponent(expected.cid)}`, uploadUrl.origin);
+  detail.searchParams.set("cover_type", "3");
+  let probe: Page | undefined;
+  try {
+    probe = await page.context().newPage();
+    await probe.goto(detail.href, { waitUntil: "domcontentloaded", timeout });
+    const deadline = Date.now() + timeout;
+    do {
+      const state = await probe.evaluate(() => {
+        const text = document.body.innerText;
+        const match = text.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/u);
+        return { url: location.href, saved: Number(match?.[1]), total: Number(match?.[2]), inReview: text.includes("专辑内容审核中") };
+      });
+      const url = new URL(state.url);
+      if (url.origin !== detail.origin || url.pathname.replace(/\/$/, "") !== detail.pathname) return;
+      if (Number.isFinite(state.saved)) expected.detailCounts = `${state.saved}/${state.total}`;
+      const complete = state.saved === expected.total && state.inReview;
+      const batchSaved = expected.saved < expected.total && state.saved === expected.saved;
+      if (state.total === expected.total && (batchSaved || complete)) {
+        await page.goto(detail.href, { waitUntil: "domcontentloaded", timeout });
+        return state.saved;
+      }
+      await probe.waitForTimeout(200);
+    } while (Date.now() < deadline);
+  } catch (error) {
+    expected.detailCheckError = String(error);
+  } finally {
+    await probe?.close().catch(() => undefined);
+  }
+}
+
+async function submitAndVerifyEpisodes(page: Page, options: TencentHuolongRuntimeOptions, expected: EpisodeSubmitTrace, successTimeoutMs: number) {
+  const uploadUrl = new URL(page.url());
+  const origin = uploadUrl.origin;
   const postSubmitSettleMs = 10_000;
   const preciseSubmit = page.locator('button[dt-mpid="video_submit_click"]').filter({ visible: true });
   const submit = await preciseSubmit.count() > 0
@@ -907,32 +1015,70 @@ export async function submitTencentHuolongVideos(
     throw new Error("TENCENT_HUOLONG_DRAMA_VIDEO_SUBMIT_DISABLED");
   }
   log(options, "[tencent-huolong-drama] 剧集视频上传完成，准备点击提交");
+  expected.submitAttemptedAt = new Date().toISOString();
   await submit.click({ timeout: 30_000 });
+  expected.submitClickedAt = new Date().toISOString();
   let finalSubmitClickedAt = Date.now();
   log(options, "[tencent-huolong-drama] 已点击剧集视频提交按钮");
 
   const continueSubmit = page.getByRole("button", { name: "继续提交", exact: true }).filter({ visible: true });
-  await continueSubmit.last().waitFor({ state: "visible", timeout: 3_000 })
-    .then(async () => {
-      await continueSubmit.last().click();
-      finalSubmitClickedAt = Date.now();
-    })
-    .catch(() => undefined);
-
-  await page.waitForFunction(({ expected, origin }) => {
-    if (location.origin !== origin || !/^\/kairos\/list\/[^/]+\/?$/.test(location.pathname)) return false;
-    if (location.pathname.replace(/\/$/, "") !== `/kairos/list/${expected.cid}`) return false;
-    const counts = document.body.innerText.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/);
-    if (!counts) return false;
-    const saved = Number(counts[1]);
-    const total = Number(counts[2]);
-    return saved === expected.saved && total === expected.total;
-  }, { expected, origin }, { timeout: successTimeoutMs }).catch(async () => {
-    const validation = await page.locator('[class*="error"],[role="alert"]').filter({ visible: true }).allInnerTexts();
-    const counts = (await page.locator("body").innerText()).match(/专辑正片数[：:]\s*\d+\s*\/\s*\d+/)?.[0];
-    const message = [...validation, counts].filter(Boolean).join("；");
-    throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SUBMIT_FAILED: ${page.url()} ${message}`);
-  });
+  let confirmed = false;
+  let saved: number | undefined;
+  let apiError = "";
+  let lastMessage = "";
+  let lastCount = "";
+  let deadline = Date.now() + successTimeoutMs;
+  do {
+    const state = await page.evaluate(() => {
+      const counts = document.body.innerText.match(/专辑正片数[：:]\s*(\d+)\s*\/\s*(\d+)/u);
+      const messages = Array.from(document.querySelectorAll<HTMLElement>(
+        '[role="alert"],[role="dialog"],[class*="error" i],[class*="toast" i],[class*="message" i]',
+      )).filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== "hidden")
+        .map(node => node.innerText.trim())
+        .filter(text => text && text.length < 500 && /提交失败|发布失败|上传失败|网络波动|存在错误|请检查填写内容|请删除后重新上传|不符合|必填/u.test(text));
+      return { url: location.href, counts: counts?.slice(1), message: [...new Set(messages)].join("；") };
+    }).catch(error => {
+      if (/Execution context was destroyed|Cannot find context/u.test(String(error))) return null;
+      throw error;
+    });
+    if (state) {
+      const current = new URL(state.url);
+      if (current.origin === origin && current.pathname.replace(/\/$/, "") === `/kairos/list/${expected.cid}` && state.counts) {
+        lastCount = state.counts.join("/");
+        if (Number(state.counts[0]) === expected.saved && Number(state.counts[1]) === expected.total) {
+          saved = expected.saved;
+          break;
+        }
+      }
+      if (state.message) expected.pageError = lastMessage = state.message;
+      const attempt = expected.attempts[expected.attempts.length - 1];
+      if (attempt && (Number(attempt.code ?? 0) !== 0 || Number(attempt.ret ?? 0) !== 0 || (attempt.httpStatus ?? 0) >= 400)) {
+        apiError = `HTTP ${attempt.httpStatus}，code=${attempt.code ?? "无"}，ret=${attempt.ret ?? "无"}；${attempt.message || lastMessage || "腾讯提交接口返回失败"}`;
+        break;
+      }
+      if (!confirmed && await continueSubmit.last().isVisible()) {
+        expected.confirmationSeenAt = new Date().toISOString();
+        expected.confirmationAttemptedAt = new Date().toISOString();
+        await continueSubmit.last().click({ timeout: 5_000 });
+        expected.confirmationClickedAt = new Date().toISOString();
+        confirmed = true;
+        finalSubmitClickedAt = Date.now();
+        deadline = finalSubmitClickedAt + successTimeoutMs;
+        log(options, "[tencent-huolong-drama] 已确认发布提醒，正在核对本批保存集数");
+      }
+    }
+    await page.waitForTimeout(150);
+  } while (Date.now() < deadline);
+  if (saved === undefined) {
+    saved = await reconcileEpisodeSubmit(page, uploadUrl, expected, Math.min(successTimeoutMs, 15_000));
+  }
+  if (saved === undefined) {
+    const detail = apiError || lastMessage || await visibleFormErrorMessage(page);
+    lastCount = expected.detailCounts ?? lastCount;
+    throw new Error(`TENCENT_HUOLONG_DRAMA_VIDEO_SUBMIT_FAILED: cid=${expected.cid}，预期已保存${expected.saved}/${expected.total}集；`
+      + `${confirmed ? "已点击继续提交" : "未出现可操作的继续提交按钮"}；`
+      + `${detail || "等待保存结果超时"}${lastCount ? `；详情页显示${lastCount}集` : ""}；${page.url()}`);
+  }
   const remainingSettleMs = postSubmitSettleMs - (Date.now() - finalSubmitClickedAt);
   if (remainingSettleMs > 0) {
     log(
@@ -941,5 +1087,6 @@ export async function submitTencentHuolongVideos(
     );
     await page.waitForTimeout(remainingSettleMs);
   }
-  log(options, `[tencent-huolong-drama] 已核实专辑详情：${expected.cid} 已保存${expected.saved}/${expected.total}集`);
+  log(options, `[tencent-huolong-drama] 已核实专辑详情：${expected.cid} 已保存${saved}/${expected.total}集`);
+  return saved;
 }

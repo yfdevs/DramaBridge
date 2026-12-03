@@ -37,7 +37,6 @@ import {
 import { prepareWechatPosterMaterials } from "../shared/poster-materials.js";
 import {
   prepareWechatAiProductionProofMaterials,
-  wechatAiProductionProofRequirements,
 } from "../shared/ai-production-proof-materials.js";
 
 const logger = createLogger("worker");
@@ -566,13 +565,12 @@ export class TaskWorkerPool {
           resourceName: claimedAccountTask.originalTitle,
           localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
           episodeCount: playletConfig.playlet.episodeCount,
+          discoverProofs: "production",
           requiredOwnership: wechatOwnershipRequirements,
           requiredPosterImages: 1,
-          requiredAiProductionProofFiles:
-            (playletConfig.playlet.aiContent ?? true)
-            && !(playletConfig.playlet.aiProductionProofFiles?.length)
-              ? wechatAiProductionProofRequirements.minimumFiles
-              : 0,
+          posterFallback: { title: claimedAccountTask.originalTitle, summary: playletConfig.playlet.summary },
+          // AI proof may be an unlabelled image; validate after content recognition.
+          requiredAiProductionProofFiles: 0,
           mergeOwnershipMaterials: !isMingxingshuo && !["false", "0", "no", "off"].includes(
             String(settings.mergeOwnershipMaterials ?? "true").trim().toLowerCase(),
           ),

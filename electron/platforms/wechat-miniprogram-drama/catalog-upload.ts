@@ -1,18 +1,13 @@
 import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
-import { createHash } from "node:crypto"
 import { openAsBlob } from "node:fs"
-import { readdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { ensureBaiduNetdiskShareDownloaded } from "../baidu-netdisk"
 import { createElectronPlatformLogger } from "../../platform-logger"
 import {
-  createConfiguredAiClient,
-  getConfiguredAiCoverGenerationRetryAttempts,
-  getConfiguredAiImageModel,
   isAiPosterFallbackEnabled,
 } from "../../global-app-config"
 import {
@@ -151,53 +146,6 @@ function catalogDramaDescription(drama: CatalogDrama): string | undefined {
   ]
     .find((value): value is string => typeof value === "string" && Boolean(value.trim()))
     ?.trim()
-}
-
-async function cachedEpisodeReferenceFrames(options: {
-  episodeFile: string
-  localMaterialRoot: string
-  resourceName: string
-  signal: AbortSignal
-  onLog: (message: string) => void
-}) {
-  const episodeStat = await stat(options.episodeFile)
-  const episodeKey = createHash("sha256")
-    .update(path.resolve(options.episodeFile).toLowerCase())
-    .update(String(episodeStat.size))
-    .update(String(episodeStat.mtimeMs))
-    .digest("hex")
-    .slice(0, 16)
-  const outputDir = path.join(
-    options.localMaterialRoot,
-    options.resourceName,
-    "海报封面",
-    "AI参考帧",
-    episodeKey,
-  )
-  const cachedCandidates = (await readdir(outputDir, { withFileTypes: true }).catch(() => []))
-    .filter((entry) => entry.isFile() && /^frame-\d+-.+\.jpg$/i.test(entry.name))
-    .map((entry) => path.join(outputDir, entry.name))
-    .sort()
-  const cached: string[] = []
-  for (const file of cachedCandidates) {
-    const fileStat = await stat(file).catch(() => undefined)
-    if (fileStat?.isFile() && fileStat.size > 0) cached.push(file)
-    if (cached.length === 2) break
-  }
-  if (cached.length === 2) {
-    options.onLog("复用第一集已抽取的两张 AI 参考帧")
-    return cached
-  }
-
-  const { extractRandomVideoFrames } = await import("@dramabridge/media-assets")
-  const extracted = await extractRandomVideoFrames({
-    inputFile: options.episodeFile,
-    outputDir,
-    count: 2,
-    signal: options.signal,
-    onLog: options.onLog,
-  })
-  return extracted.files
 }
 
 export class WechatMiniProgramCatalogUploadCoordinator {
@@ -515,16 +463,18 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       const downloadEpisodeVideos = missingEpisodeIndexes.length > 0
       const downloadCover = !coverAlreadyExists
       const needsDownload = downloadEpisodeVideos || downloadCover
-      const episodeDownloadCount = downloadEpisodeVideos
-        ? targetEpisodeCount
-        : downloadCover ? 1 : 0
+      const episodeDownloadCount = downloadEpisodeVideos ? targetEpisodeCount : 0
       let localPath = task.localPath
       if (needsDownload) {
-        if (!downloadEpisodeVideos && downloadCover) {
-          logger.info("First episodes already exist; downloading cover material and episode 1 for AI fallback", {
-            dramaId: task.dramaId,
-            existingEpisodeCount: statuses.length,
-          })
+        let summary = task.dramaDescription?.trim()
+        if (downloadCover && !summary && isAiPosterFallbackEnabled()) {
+          try {
+            summary = catalogDramaDescription(await this.fetchDramaDetail(task.dramaId, controller.signal))
+            if (summary) this.repository.update(task.id, { dramaDescription: summary })
+          } catch (error) {
+            controller.signal.throwIfAborted()
+            logger.warn("Unable to load drama description for AI poster", { errorMessage: readableError(error) })
+          }
         }
         const download = await ensureBaiduNetdiskShareDownloaded({
           requesterPlatform: "wechat-miniprogram-drama-catalog-upload",
@@ -532,12 +482,13 @@ export class WechatMiniProgramCatalogUploadCoordinator {
           resourceName: task.dramaName,
           localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
           // Explicit episode selection validates only this upload's range.
-          ...catalogEpisodeDownloadSelection(task.episodeCount, episodeDownloadCount),
+          ...(episodeDownloadCount ? catalogEpisodeDownloadSelection(task.episodeCount, episodeDownloadCount) : { episodeCount: task.episodeCount }),
           downloadEpisodeVideos: episodeDownloadCount > 0,
           downloadAssetMaterials: downloadCover,
           requiredOwnership: { minimumImages: 0 },
           requiredOwnershipFiles: 0,
-          requiredPosterImages: 0,
+          requiredPosterImages: downloadCover ? 1 : 0,
+          posterFallback: { title: task.dramaName, summary },
           requiredAiProductionProofFiles: 0,
           signal: controller.signal,
         })
@@ -546,7 +497,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       }
       controller.signal.throwIfAborted()
 
-      const { ensureAiPoster, findLocalEpisodeVideos, listLocalPosterImages } = await import("@dramabridge/media-assets")
+      const { findLocalEpisodeVideos, listLocalPosterImages } = await import("@dramabridge/media-assets")
       const localEpisodeVideos = episodeDownloadCount > 0
         ? (await findLocalEpisodeVideos({
             localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
@@ -566,61 +517,14 @@ export class WechatMiniProgramCatalogUploadCoordinator {
         }
       }
 
-      let coverFile = coverAlreadyExists
+      const coverFile = coverAlreadyExists
         ? undefined
         : (await listLocalPosterImages({
             root: settings.localEpisodeVideoRoot,
             resourceName: task.dramaName,
           }))[0]?.file
       if (!coverAlreadyExists && !coverFile) {
-        if (!isAiPosterFallbackEnabled()) {
-          throw new Error("封面下载校验失败：百度网盘未提供海报，且全局 AI 封面兜底已关闭")
-        }
-        let summary = task.dramaDescription?.trim()
-        if (!summary) {
-          try {
-            const detail = await this.fetchDramaDetail(task.dramaId, controller.signal)
-            summary = catalogDramaDescription(detail)
-            if (summary) this.repository.update(task.id, { dramaDescription: summary })
-          } catch (error) {
-            logger.warn("Unable to load drama description for AI poster; continuing with episode frames", {
-              errorMessage: readableError(error),
-            })
-          }
-        }
-        const firstEpisode = localEpisodeVideos.find((episode) => episode.index === 1)
-        if (!firstEpisode) {
-          throw new Error("百度网盘未提供海报，AI 兜底生成未找到已下载的第一集视频")
-        }
-        summary ||= "接口未提供剧情简介，请结合剧名和第一集参考画面理解主要人物、时代背景、场景氛围与核心剧情冲突"
-        logger.warn("Baidu Netdisk did not provide a poster; generating one from episode frames", {
-          firstEpisode: firstEpisode.file,
-          summaryLength: summary.length,
-        })
-        const referenceImages = await cachedEpisodeReferenceFrames({
-          episodeFile: firstEpisode.file,
-          localMaterialRoot: settings.localEpisodeVideoRoot,
-          resourceName: task.dramaName,
-          signal: controller.signal,
-          onLog: logger.callback("ai-poster"),
-        })
-        const generatedPoster = await ensureAiPoster({
-          client: createConfiguredAiClient(),
-          model: getConfiguredAiImageModel(),
-          retryAttempts: getConfiguredAiCoverGenerationRetryAttempts(),
-          localMaterialRoot: settings.localEpisodeVideoRoot,
-          resourceName: task.dramaName,
-          title: task.dramaName,
-          summary,
-          referenceImages,
-          onLog: logger.callback("ai-poster"),
-        })
-        coverFile = generatedPoster.file
-        logger.info("AI fallback poster generated from episode frames", {
-          coverFile,
-          referenceImages,
-          reused: generatedPoster.reused,
-        })
+        throw new Error("入库素材缺少可用封面")
       }
 
       this.repository.update(task.id, {

@@ -5,7 +5,7 @@ import path from "node:path";
 import sharp from "sharp";
 import {
   classifyOwnershipProjectProof,
-  classifyOwnershipProjectProofName,
+  listClassifiedEngineeringImages,
   createRuntimeArtifactLease,
   listLocalOwnershipMaterials,
   listLocalPosterImages,
@@ -209,21 +209,9 @@ export async function selectDouyinJianyingProjectScreenshots(
     kind: "jianying" | "juchuang" | "unknown";
     material: Awaited<ReturnType<typeof listLocalOwnershipMaterials>>[number];
   }> = [];
-  // Explicit source labels are stronger evidence than content guesses. Select
-  // those first, so unrelated generic proofs never delay or block a complete set.
-  const namedJianying = ownershipMaterials.filter((material) =>
-    classifyOwnershipProjectProofName(`${material.file}/${material.name}`) === "jianying");
-  const candidates = [...namedJianying, ...ownershipMaterials.filter((material) =>
-    !namedJianying.includes(material))];
-  for (const material of candidates) {
-    // The platform label can be on an ancestor folder rather than the direct
-    // parent, e.g. 权属文件/剪映工程图/截图/1.png.
-    const namedKind = classifyOwnershipProjectProofName(`${material.file}/${material.name}`);
-    classified.push({
-      kind: namedKind ?? (classifyUnknown ? await classifyUnknown(material) : "unknown"),
-      material,
-    });
-    if (classified.filter((item) => item.kind === "jianying").length >= count) break;
+  for (const material of ownershipMaterials) {
+    const kind = await (classifyUnknown ? classifyUnknown(material) : classifyOwnershipProjectProof(material.file));
+    classified.push({ kind, material });
   }
   const selectedMaterials = classified
     .filter((item) => item.kind === "jianying")
@@ -292,25 +280,14 @@ export function selectDouyinCoverSources<T extends DouyinCoverCandidate>(posters
 }
 
 export async function localDouyinProjectScreenshots(task: ClaimedDouyinDramaTask, options: DouyinDramaRuntimeOptions) {
-  const ownershipMaterials = await listLocalOwnershipMaterials({
-    root: douyinDramaLocalRoot(options),
-    resourceName: douyinDramaResourceName(task),
-    includePortraitImages: true,
-    deduplicateByContent: false,
+  const classified = await listClassifiedEngineeringImages({
+    root: douyinDramaLocalRoot(options), resourceName: douyinDramaResourceName(task), includePortraitImages: true,
+    aiClient: options.aiClientFactory?.() as Parameters<typeof classifyOwnershipProjectProof>[2],
+    classifyLocally: options.classifyOwnershipLocally,
   });
-  const aiClient = options.aiClientFactory?.();
-  return selectDouyinJianyingProjectScreenshots(
-    ownershipMaterials,
-    4,
-    aiClient
-      ? (material) => classifyOwnershipProjectProof(
-          material.file,
-          material.name,
-          aiClient as Parameters<typeof classifyOwnershipProjectProof>[2],
-          options.classifyOwnershipLocally,
-        )
-      : undefined,
-  );
+  const kinds = new Map(classified.map(item => [item.material.file, item.kind]));
+  return selectDouyinJianyingProjectScreenshots(classified.map(item => item.material), 4,
+    async material => kinds.get(material.file)!);
 }
 
 export async function prepareDouyinDramaResources(

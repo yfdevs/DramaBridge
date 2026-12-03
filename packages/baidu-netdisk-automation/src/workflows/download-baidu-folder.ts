@@ -1,3 +1,4 @@
+import { isMaterialImageName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
 import { normalizeBaiduMd5 } from "../domain/file-checksum.js";
 import { matchBaiduEpisodeIndex } from "./episode-index.js";
@@ -349,6 +350,37 @@ export function collapseIdenticalRemoteEpisodeAliases<
   };
 }
 
+/** Also serialized into the page to rank complete versions before downloading. */
+export function findDuplicateBaiduEpisodeContent(
+  files: readonly { index: number; size?: number; contentHash?: string }[],
+  normalizeChecksum: typeof normalizeBaiduMd5,
+): number[][] {
+  const groups = new Map<string, Set<number>>();
+  for (const file of files) {
+    if (!Number.isSafeInteger(file.index) || file.index <= 0 || !file.size || !Number.isSafeInteger(file.size) || file.size < 1) continue;
+    const checksum = normalizeChecksum(file.contentHash);
+    if (!checksum || /^0+$/.test(checksum)) continue;
+    const key = file.size + ":" + checksum;
+    const indexes = groups.get(key) ?? new Set<number>();
+    indexes.add(file.index);
+    groups.set(key, indexes);
+  }
+  return [...groups.values()].filter(indexes => indexes.size > 1)
+    .map(indexes => [...indexes].sort((left, right) => left - right));
+}
+
+export function assertDistinctBaiduEpisodeContent(files: BaiduNetdiskRemoteVideoListing["files"]) {
+  const duplicates = findDuplicateBaiduEpisodeContent(files, normalizeBaiduMd5);
+  if (!duplicates.length) return;
+  const groups = duplicates.map(indexes => "第" + indexes.join("、") + "集").join("；");
+  throw new RemoteMaterialValidationError({
+    material: "episode",
+    expected: files.length,
+    actual: files.length - duplicates.reduce((sum, indexes) => sum + indexes.length - 1, 0),
+    message: `[remote-episode-content-duplicate] 网盘正片素材重复：${groups}的视频大小和文件摘要相同。请核对并替换对应集号的视频后重试。`,
+  });
+}
+
 export function validateRemoteEpisodePathSelection(
   candidates: RemoteEpisodeSelectionCandidate[],
   selections: RemoteEpisodeSelection[],
@@ -376,6 +408,7 @@ export function validateRemoteEpisodePathSelection(
     : indexes[indexes.length - 1] ?? 0;
   if (episodeCount <= 0 || files.length !== episodeCount) return undefined;
   if (!indexes.every((index, position) => index === position + 1)) return undefined;
+  if (findDuplicateBaiduEpisodeContent(files, normalizeBaiduMd5).length) return undefined;
   return files;
 }
 
@@ -404,7 +437,7 @@ export function baiduVideoSubtitleDirectoryPreference(value: string) {
 }
 
 export function isBaiduNetdiskIncompleteProgressDirectoryName(name: string) {
-  return /(?:^|[^\d])\d{1,2}(?:\.\d+)?\s*[%％]/.test(String(name || "").trim());
+  return /(?:^|[-_\s（(]|进度)\d{1,2}(?:\.\d+)?\s*[%％]/.test(String(name || "").trim());
 }
 
 export function isGenericBaiduNetdiskMaterialDirectoryName(name: string) {
@@ -460,6 +493,44 @@ export function isAutomationTemporaryTransferPath(value: string, nowMs = Date.no
   return Number.isFinite(createdAtMs)
     && createdAtMs >= earliestAllowedMs
     && createdAtMs <= nowMs + 24 * 60 * 60 * 1000;
+}
+
+/** The candidates are already ordered by material type, subtitle preference and quality. */
+export function chooseCompleteEpisodeDirectories<T extends {
+  path: string; episodeFiles: Array<{ index: number }>; materialDirectory: boolean; subtitlePreference: number;
+}>(ranked: T[], expected: number, acceptFiles?: (files: T["episodeFiles"]) => boolean): T[] {
+  if (!Number.isSafeInteger(expected) || expected <= 0) return [];
+  const eligible = ranked.filter(dir => !dir.materialDirectory && dir.episodeFiles.length);
+  const combinations = eligible.map(dir => [dir]);
+  for (const parent of eligible) {
+    const present = new Set(parent.episodeFiles.map(file => file.index));
+    const children = eligible.filter(dir => {
+      if (!dir.path.startsWith(parent.path + "/") || dir.episodeFiles.length !== 1) return false;
+      const child = dir.path.slice(parent.path.length + 1).match(/^第\s*(\d+)\s*集$/u);
+      const index = dir.episodeFiles[0].index;
+      return child && Number(child[1]) === index && !present.has(index);
+    });
+    if (children.length) combinations.push([parent, ...children]);
+  }
+  for (const preference of [1, 0, -1]) {
+    const parts = eligible.filter(dir => dir.subtitlePreference === preference);
+    // Combine disjoint batches only when a directory explicitly describes its episode range.
+    const declared = parts.filter(dir => {
+      const range = dir.path.split("/").pop()?.match(/(\d+)\s*[-~至到－]\s*(\d+)\s*集?$/u);
+      if (!range) return false;
+      const indexes = dir.episodeFiles.map(file => file.index);
+      return Math.min(...indexes) === Number(range[1]) && Math.max(...indexes) === Number(range[2]);
+    });
+    if (parts.length > 1 && declared.length >= parts.length - 1) combinations.push(parts);
+  }
+  for (const dirs of combinations) {
+    const files = dirs.flatMap(dir => dir.episodeFiles);
+    const indexes = files.map(file => file.index);
+    if (indexes.length === expected && new Set(indexes).size === expected
+      && indexes.every(index => Number.isInteger(index) && index >= 1 && index <= expected)
+      && (!acceptFiles || acceptFiles(files))) return dirs;
+  }
+  return [];
 }
 
 export function compareRemoteVideoDirectoryCandidates(
@@ -896,6 +967,7 @@ export type ShareReadyRuntime = {
   reopen: () => Promise<CdpTarget>;
   reload: (target: CdpTarget) => Promise<unknown>;
   targets: () => Promise<CdpTarget[]>;
+  probeHttpStatus?: () => Promise<number | undefined>;
   now: () => number;
   sleep: (milliseconds: number) => Promise<unknown>;
 };
@@ -916,6 +988,13 @@ export async function waitForShareReadyTarget(
     reopen: () => openDedicatedBaiduShareWindow(port, share.link),
     reload: target => withPage(target, page => page.send('Page.reload', { ignoreCache: true }, 5000)),
     targets: () => getTargets(port), now: Date.now, sleep,
+    probeHttpStatus: async () => {
+      const url = new URL(share.link);
+      if (url.origin !== "https://pan.baidu.com") return undefined;
+      const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+      await response.body?.cancel();
+      return response.status;
+    },
   };
   const started = runtime.now();
   let lastProgress = started;
@@ -1038,7 +1117,7 @@ export async function waitForShareReadyTarget(
       }
     } else if (isChromeErrorUrl(state.url)) {
       await reopen('分享页网络加载失败');
-    } else if (!state.text.trim() && !state.hasShareMetadata && runtime.now() - lastProgress >= 8000 && !reloaded.has(target.id)) {
+    } else if (!state.text.trim() && !state.hasShareMetadata && runtime.now() - lastProgress >= (state.readyState === 'loading' ? 20_000 : 8000) && !reloaded.has(target.id)) {
       reloaded.add(target.id);
       log('分享页面持续空白，通过 CDP 刷新一次', { targetId: target.id });
       await runtime.reload(target).catch(error => log(`刷新分享页失败：${errorMessage(error)}`));
@@ -1050,10 +1129,12 @@ export async function waitForShareReadyTarget(
   }
   if (lastReadError) log('分享页最后一次状态读取错误', { error: lastReadError });
   const targets = await runtime.targets().catch(() => []);
+  const publicStatus = await runtime.probeHttpStatus?.().catch(() => undefined);
+  const httpDetail = publicStatus ? `；原分享链接只读复查（未登录）HTTP ${publicStatus}` : "";
   const summary = lastState
-    ? `url=${lastState.url}；readyState=${lastState.readyState}；needsCode=${lastState.needsCode}；hasShareMetadata=${lastState.hasShareMetadata}；页面文本=${compactText(lastState.text)}`
+    ? `页面路径=${lastState.url.split(/[?#]/)[0]}；readyState=${lastState.readyState}；needsCode=${lastState.needsCode}；hasShareMetadata=${lastState.hasShareMetadata}；页面文本=${compactText(lastState.text)}`
     : `当前页面=${targets.map(target => target.type + ':' + compactText(target.title || target.url, 80)).join(' | ') || '无'}`;
-  throw new Error(`没有进入分享文件列表。提取尝试=${extractionAttempts}；重新打开=${reopenAttempts}；${summary}${lastReadError ? '；状态读取失败=' + lastReadError : ''}`);
+  throw new Error(`没有进入分享文件列表。提取尝试=${extractionAttempts}；重新打开=${reopenAttempts}；${summary}${httpDetail}${lastReadError ? '；状态读取失败=' + lastReadError : ''}`);
 }
 
 async function waitForShareList(port: number, share: ShareInfo, preferredTargets: CdpTarget[] = []) {
@@ -1079,6 +1160,7 @@ type SavedShareResult = {
   shareStructure: "wrapped" | "flat";
   transferredItemCount: number;
   remoteVideos: BaiduNetdiskRemoteVideoListing;
+  productionImages: BaiduNetdiskRemoteOwnershipListing["files"];
   remoteOwnership: BaiduNetdiskRemoteOwnershipListing;
   remotePosters: BaiduNetdiskRemotePosterListing;
   remoteAiProductionProofs: BaiduNetdiskRemoteAiProductionProofListing;
@@ -1087,12 +1169,14 @@ type SavedShareResult = {
 };
 
 type SaveShareOptions = {
+  discoverProductionProofs?: boolean;
   posterFilesOnly?: boolean;
   videoBundleMode?: boolean;
   videoBundleCovers?: { directory: string; files: { server_filename: string; path: string; size: number; md5?: string; fs_id?: string | number }[] };
   videoVersionTitle?: string;
   videoRecreation?: boolean;
   normalizedVideoEpisodeCount?: number;
+  expectedEpisodeCount?: number;
   videoParentDirectoryName?: string;
   videoSharePassword?: string;
   onVideoProgress?: (progress: { completed: number; total: number; stage: string }) => void;
@@ -2149,6 +2233,8 @@ export async function saveShareToOwnNetdisk(
   const classifyOwnershipProofName = ${classifyBaiduNetdiskOwnershipProofName.toString()};
   const isOwnershipProofDirectoryName = ${isBaiduNetdiskOwnershipProofDirectoryName.toString()};
   const isNamedScreenshotCandidate = ${isBaiduNamedScreenshotCandidate.toString()};
+  const isMaterialImageName = ${isMaterialImageName.toString()};
+  const discoverProductionProofs = ${JSON.stringify(options.discoverProductionProofs === true)};
   const isScreenshotCandidateDirectory = ${isBaiduNetdiskScreenshotCandidateDirectory.toString()};
   const selectPosterCandidates = ${selectBaiduPosterCandidates.toString()};
   const episodeBaseNames = [...new Set([expectedName, sourceName, ...sourceNames, finalFileName].filter(Boolean))];
@@ -2240,6 +2326,7 @@ export async function saveShareToOwnNetdisk(
   }];
   const allEntriesByPath = new Map();
   const ownershipFiles = new Map();
+  const productionImages = [];
   const ownershipAllFiles = new Map();
   const ownershipRoots = new Map();
   const namedPosterFiles = new Map();
@@ -2267,6 +2354,22 @@ export async function saveShareToOwnNetdisk(
     listResult.debug.fsId = String(current.fsId || "");
     scannedDirs.push(listResult.debug);
     const entries = listResult.entries;
+    if (discoverProductionProofs) {
+      for (const entry of entries) {
+        const name = itemName(entry);
+        if (itemIsDir(entry)) {
+          if (current.imagesOnly || isBaiduNetdiskIncompleteProgressDirectoryName(name)) {
+            if (current.depth >= REMOTE_VIDEO_SCAN_MAX_DEPTH) throw new Error("图片目录超过扫描深度：" + current.path);
+            queue.push({ path: normalizeDir(itemPath(entry) || joinPath(current.path, name)), name,
+              fsId: itemFsId(entry), depth: current.depth + 1, imagesOnly: true });
+          }
+        } else if (isMaterialImageName(name) || Number(entry.category) === 3) {
+          productionImages.push({ name, path: itemPath(entry) || joinPath(current.path, name),
+            fsId: itemFsId(entry), size: Number(entry.size) });
+        }
+      }
+      if (current.imagesOnly) continue;
+    }
     const structuralOwnershipScope = isScreenshotCandidateDirectory(
       entries.map((entry) => ({
         name: itemName(entry),
@@ -2404,7 +2507,7 @@ export async function saveShareToOwnNetdisk(
         path: entryPath,
         fsId: itemFsId(entry),
         size: Number(entry?.size) > 0 ? Number(entry.size) : undefined,
-        contentHash: String(entry?.md5 || entry?.content_md5 || "").trim() || undefined,
+        contentHash: String(entry?.md5 || entry?.server_md5 || entry?.content_md5 || "").trim() || undefined,
       };
       directEntriesByPath.set(entryPath, videoFile);
       allEntriesByPath.set(entryPath, videoFile);
@@ -2442,7 +2545,7 @@ export async function saveShareToOwnNetdisk(
       uniqueIndexes.length === highestIndex &&
       uniqueIndexes.every((index, position) => index === position + 1);
     const normalizedName = String(candidate.name || "").replace(/\\s+/g, "");
-    const materialDirectory = /素材|工程|花絮|片段|预告|拍摄|源文件/i.test(normalizedName);
+    const materialDirectory = /素材|工程|花絮|片段|预告|拍摄|源文件|录屏|分镜|高光/i.test(normalizedName);
     const preferredEpisodeDirectory =
       !materialDirectory && /成片|成品|正片|剧集|视频/i.test(normalizedName);
     return {
@@ -2457,7 +2560,18 @@ export async function saveShareToOwnNetdisk(
       recognizedVideoCount: recognizedIndexes.length,
     };
   });
-  const selectedVideoDir = scoredCandidateDirs.sort(compareVideoDirectoryCandidates)[0] || {
+  const rankedDirs = scoredCandidateDirs.sort(compareVideoDirectoryCandidates);
+  const chooseComplete = ${chooseCompleteEpisodeDirectories.toString()};
+  const findRepeatedContent = ${findDuplicateBaiduEpisodeContent.toString()};
+  const normalizeChecksum = ${normalizeBaiduMd5.toString()};
+  const expectedCount = ${JSON.stringify(options.expectedEpisodeCount ?? 0)}
+    || (rankedDirs[0]?.validEpisodeSequence ? rankedDirs[0].uniqueEpisodeCount : 0);
+  let completeDirs = chooseComplete(rankedDirs, expectedCount);
+  if (completeDirs.length && findRepeatedContent(completeDirs.flatMap(dir => dir.episodeFiles), normalizeChecksum).length) {
+    const alternative = chooseComplete(rankedDirs, expectedCount, files => !findRepeatedContent(files, normalizeChecksum).length);
+    if (alternative.length) completeDirs = alternative;
+  }
+  const selectedVideoDir = completeDirs[0] || rankedDirs[0] || {
       path: normalizeDir(savedPath),
       name: finalFileName,
       fsId: itemFsId(ownRoot),
@@ -2467,8 +2581,9 @@ export async function saveShareToOwnNetdisk(
       episodeFiles: [],
       ignoredIdenticalAliases: [],
     };
-  const selectedVideoFiles = selectedVideoDir.videoFiles;
-  const files = selectedVideoDir.episodeFiles
+  const selectedDirs = completeDirs.length ? completeDirs : [selectedVideoDir];
+  const selectedVideoFiles = selectedDirs.flatMap(dir => dir.videoFiles);
+  const files = selectedDirs.flatMap(dir => dir.episodeFiles)
     .map((file) => ({
       index: file.index,
       name: file.name,
@@ -2527,7 +2642,7 @@ export async function saveShareToOwnNetdisk(
       files,
       allVideoFiles,
       unmatchedVideoFiles,
-      ignoredIdenticalAliases: selectedVideoDir.ignoredIdenticalAliases.map((item) => ({
+      ignoredIdenticalAliases: selectedDirs.flatMap(dir => dir.ignoredIdenticalAliases).map((item) => ({
         index: item.duplicate.index,
         name: item.duplicate.name,
         path: item.duplicate.path,
@@ -2538,6 +2653,7 @@ export async function saveShareToOwnNetdisk(
       scannedDirs,
       duplicateIndexes,
     },
+    productionImages,
     remoteOwnership: {
       files: [...ownershipFiles.values()]
         .sort((left, right) => (left.index ?? Number.MAX_SAFE_INTEGER) - (right.index ?? Number.MAX_SAFE_INTEGER) || left.path.localeCompare(right.path)),
@@ -3419,7 +3535,7 @@ async function submitSavedDownload(
   const saved = await saveShareToOwnNetdisk(
     shareTarget,
     share,
-    saveOptions,
+    { ...saveOptions, expectedEpisodeCount, discoverProductionProofs: Boolean(discoverProofs) },
     onTemporaryTransferCreated,
   );
   if (saved.temporaryTransfer) {
@@ -3462,12 +3578,14 @@ async function submitSavedDownload(
       index: file.index,
       name: file.name,
       path: file.path,
+      contentHash: file.contentHash,
       size: file.size,
     })),
     ...(remoteVideos.unmatchedVideoFiles ?? []).map((file) => ({
       index: undefined,
       name: file.name,
       path: file.path,
+      contentHash: file.contentHash,
       size: file.size,
     })),
   ].filter((file, index, files) => files.findIndex((item) => item.path === file.path) === index);
@@ -3721,6 +3839,7 @@ async function submitSavedDownload(
     };
     log(`已启用按集下载：仅下载前${remoteVideos.files.length}集，其他剧集不会提交到本地下载队列`);
   }
+  if (downloadEpisodeVideos) assertDistinctBaiduEpisodeContent(remoteVideos.files);
   const { reusedIndexes: reusedEpisodeIndexes, missingEpisodes } =
     partitionLocalEpisodes(downloadEpisodeVideos ? remoteVideos.files : [], localEpisodeIndexes);
   if (reusedEpisodeIndexes.length) {
@@ -3819,6 +3938,7 @@ async function submitSavedDownload(
   const pendingEpisodes = downloadEpisodeVideos && episodeDirectory
     ? await selectIncompleteEpisodeDownloads(missingEpisodes, episodeDirectory, signal) : missingEpisodes;
   const limitedEpisodeDownload = downloadEpisodeVideos && (episodeDownloadLimit !== undefined || episodeDownloadNumbers !== undefined
+    || pendingEpisodes.some(file => path.posix.dirname(file.path) !== saved.savedPath)
     || reusedEpisodeIndexes.length > 0 || pendingEpisodes.length < missingEpisodes.length);
   let videoSubmitted = true;
   if (limitedEpisodeDownload) {
@@ -3937,6 +4057,34 @@ async function submitSavedDownload(
     }
     ownershipTaskNames.push(ownershipTaskName);
     markAssetRootSubmitted(ownershipRoot.path);
+  }
+
+  // Keep unclassified images separate from ownership evidence and poster selection.
+  const productionImageDownloads = [];
+  if (downloadAssetMaterials && discoverProofs) {
+    for (const image of saved.productionImages) {
+      signal?.throwIfAborted();
+      if (image.size === 0) continue;
+      if (!downloadDir || !image.fsId || !image.size || image.size < 1) {
+        throw new Error(`工程图候选文件缺少下载信息：${image.path}`);
+      }
+      const relative = path.posix.relative(saved.resourceRootPath, image.path);
+      const key = createHash("sha256").update(JSON.stringify([image.path, image.fsId, image.size])).digest("hex");
+      const root = path.join(downloadDir, "工程图片候选", key);
+      await mkdir(root, { recursive: true });
+      const file = path.join(root, path.basename(image.name));
+      const existing = await stat(file).catch(() => undefined);
+      if (existing?.isFile() && existing.size === image.size) {
+        productionImageDownloads.push({ file, relative, size: image.size });
+        continue;
+      }
+      const submission = await submitNativeDownloadTask(port, {
+        targetName: image.name, savedPath: image.path, fsId: image.fsId,
+        isDirectory: false, size: image.size, downloadRoot: root,
+      });
+      if (!submission.submitted) throw new Error(`候选图片下载提交失败：${relative}；${submission.error}`);
+      productionImageDownloads.push({ file, relative, size: image.size });
+    }
   }
 
   // Screenshots may sit at the playlet root beside videos and subdirectories.
@@ -4098,6 +4246,7 @@ async function submitSavedDownload(
   return {
     downloadRoot,
     targetName: downloadTargetName,
+    productionImageDownloads,
     posterDownload: (hasPosterCollisions || (!downloadEpisodeVideos && !requireAllDiscoveredAssets) || remotePosters.selection) && downloadAssetMaterials && remotePosters.files.length > 0 && assetDownloadRoot
       ? { root: path.join(assetDownloadRoot, "海报封面"), files: remotePosters.files.map(file => ({ name: file.name, size: file.size, path: file.path, localSubdir: posterSubdir(file) })), selection: remotePosters.selection, resourceNames: remotePosters.resourceNames }
       : undefined,
@@ -4175,6 +4324,7 @@ async function downloadBaiduNetdiskSharePromise(
     episodeTaskNames,
     remoteResourceRoot,
     temporaryTransfer,
+    productionImageDownloads,
     posterDownload,
   } = await submitSavedDownload(
     port,
@@ -4215,6 +4365,7 @@ async function downloadBaiduNetdiskSharePromise(
     },
     downloadRoot: resolvedDownloadRoot,
     localPath: predictedLocalPath,
+    productionImageDownloads,
     posterDownload,
     remoteVideos,
     remoteOwnership,

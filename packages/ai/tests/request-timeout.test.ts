@@ -116,3 +116,22 @@ test("image generation and its SDK fallback both receive the five-minute timeout
   await rejected;
   assert.equal(aborted, true);
 });
+
+test("stopping a service cancels an in-flight cover generation before its provider timeout", async t => {
+  const stop = new AbortController();
+  let entered!: () => void;
+  const requested = new Promise<void>(resolve => { entered = resolve; });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init: RequestInit) => {
+    requests++;
+    entered();
+    return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+    });
+  });
+  const rejected = assert.rejects(client().generateImage({ prompt: "封面", signal: stop.signal }));
+  await requested;
+  stop.abort(new Error("服务已停止"));
+  await rejected;
+  assert.equal(requests, 1);
+});

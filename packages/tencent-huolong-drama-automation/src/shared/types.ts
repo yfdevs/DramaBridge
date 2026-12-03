@@ -22,6 +22,8 @@ export const tencentHuolongTaskPayloadSchema = z.object({
   themeType: z.enum(tencentHuolongThemeValues),
   keywords: z.array(z.enum(tencentHuolongKeywordValues)).default([]),
   costAnalysisFiles: z.array(fileReference).default([]),
+  nonInfringementCommitmentFiles: z.array(fileReference).min(1).optional(),
+  aiProductionProofFiles: z.array(fileReference).min(1).optional(),
   copyrightProofFiles: z.array(fileReference).default([]),
   productionProcessFiles: z.array(fileReference).default([]),
 }).passthrough();

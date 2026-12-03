@@ -71,9 +71,11 @@ export function FeishuTaskCard({ state }: { state: FeishuRunnerState }) {
 export function FeishuTaskMonitorPage({
   service,
   label,
+  openTable,
 }: {
   service: FeishuTaskService;
   label: string;
+  openTable?: () => Promise<void>;
 }) {
   const [state, setState] = useState<FeishuRunnerState>();
   const [error, setError] = useState("");
@@ -132,6 +134,10 @@ export function FeishuTaskMonitorPage({
   return (
     <main className="flex h-full min-h-0 flex-col overflow-auto">
       <WorkspaceActions label={`${label}操作`}>
+        {openTable && <Button size="sm" variant="outline" onClick={() => {
+          setError("");
+          void openTable().catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
+        }}>打开 Folio 表格</Button>}
         <Badge variant={state?.phase === "error" ? "destructive" : "secondary"}>{status}</Badge>
         <Button size="sm" disabled={!state || busy || state.stopping} onClick={() => void action()}>
           {state?.stopping || (busy && state?.running)

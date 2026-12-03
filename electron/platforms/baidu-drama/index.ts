@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
@@ -544,7 +544,7 @@ async function startAccountRuntime(selectedAccountIds: string[], canClaimTask: (
     },
     async stop() {
       running = false;
-      await Promise.allSettled(accountRuntimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(accountRuntimes.map(({ runtime }) => runtime));
       baiduDramaPlatformLogger("browser").info("All account browsers stopped");
     },
   };
@@ -621,7 +621,7 @@ export function registerBaiduDramaPlatformHandlers() {
       properties: ["openDirectory", "createDirectory"],
     }),
   );
-  ipcMain.handle("baidu-drama:service:status", () => status());
+  ipcMain.handle("baidu-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
   ipcMain.handle("baidu-drama:accounts:list", async () => {
     const { fetchBaiduDramaAccounts } = await import("@dramabridge/baidu-drama-automation");
     return (await fetchBaiduDramaAccounts(readConfig().apiBaseUrl)).map(account => ({ accountId: account.accountId, accountName: account.accountName }));

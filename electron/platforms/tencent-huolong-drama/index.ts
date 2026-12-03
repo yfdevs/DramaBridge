@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
@@ -301,7 +301,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     },
     async stop() {
       running = false;
-      await Promise.allSettled(runtimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(runtimes.map(({ runtime }) => runtime));
     },
   };
 }
@@ -381,7 +381,7 @@ export function registerTencentHuolongDramaPlatformHandlers() {
     if (key === "credentialStatePath" || key === "logFilePath") return openPathOrParent(paths[key]);
     return openExistingPath(paths[key]);
   });
-  ipcMain.handle("tencent-huolong-drama:service:status", () => status());
+  ipcMain.handle("tencent-huolong-drama:service:status", async () => ({ ...await status(), serviceAction: controller.pendingAction }));
   ipcMain.handle("tencent-huolong-drama:accounts:list", async () => {
     const { fetchTencentHuolongDramaAccounts } = await importRuntimePackage();
     return (await fetchTencentHuolongDramaAccounts(readConfig().apiBaseUrl)).map(account => ({ accountId: account.accountId, accountName: account.accountName }));

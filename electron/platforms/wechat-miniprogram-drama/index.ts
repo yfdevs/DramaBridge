@@ -513,7 +513,7 @@ export function registerWechatMiniProgramPlatformHandlers() {
     return normalizePlatformRunDataDir(selectedPath, 'wechat-miniprogram-drama')
   })
 
-  ipcMain.handle('wechat-miniprogram-drama:service:status', () => status())
+  ipcMain.handle('wechat-miniprogram-drama:service:status', async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }))
 
   ipcMain.handle('wechat-miniprogram-drama:service:start', async () => {
     if (directUploadCoordinator.isActive()) {

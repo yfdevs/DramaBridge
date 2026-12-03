@@ -274,16 +274,16 @@ export function registerTiktokDramaCenterPlatformHandlers() {
     },
   );
 
-  ipcMain.handle("tiktok-drama:service:status", () => status());
+  ipcMain.handle("tiktok-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
 
   ipcMain.handle("tiktok-drama:service:start", async () => {
     assertGlobalDirectoriesConfigured();
-    const runtime = runtimeController.current;
-    if (runtime && !runtime.getStatus().running) {
-      await runtimeController.stop();
+    const factory = startRuntime;
+    if (runtimeController.current && !runtimeController.current.getStatus().running) {
+      await runtimeController.replace(factory);
+    } else {
+      await runtimeController.start(factory);
     }
-
-    await runtimeController.start(startRuntime);
     return status();
   });
 
@@ -294,7 +294,7 @@ export function registerTiktokDramaCenterPlatformHandlers() {
 }
 
 export function stopTiktokDramaCenterPlatformRuntime() {
-  void stopTiktokNetdiskTransfer().catch((error) => console.error("停止飞书任务失败", error));
+  void stopTiktokNetdiskTransfer().catch((error) => console.error("停止 TikTok 转存失败", error));
   runtimeController.stopInBackground();
 }
 

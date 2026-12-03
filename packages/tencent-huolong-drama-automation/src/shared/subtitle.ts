@@ -1,3 +1,4 @@
+import { repairRejectedText, type TextRepairModel } from "@dramabridge/ai-utils";
 import { tencentHuolongKeywordValues } from "./constants.js";
 import { log } from "./logger.js";
 import type {
@@ -14,12 +15,26 @@ function normalizeName(value: string) {
     .map((line) => line.trim())
     .find(Boolean)
     ?.replace(/^(?:主人公|主角|姓名)\s*[：:]\s*/u, "")
-    .replace(/[“”‘’"'《》。，！？!?,，；;：:\s]/gu, "")
+    .normalize("NFKC")
+    .replace(/[^\u4e00-\u9fffA-Za-z0-9]/gu, "")
     .slice(0, 9) ?? "";
 }
 
 function buildSubtitle(protagonist: string) {
   return `${Array.from(protagonist).slice(0, 9).join("")}逆袭人生`;
+}
+
+export function repairTencentHuolongSubtitle(value: string, options: TencentHuolongRuntimeOptions, reason: string) {
+  const models: TextRepairModel[] = [];
+  const client = options.aiClient;
+  if (client) models.push(async prompt => (await client.generateText({ prompt, temperature: 0, maxTokens: 128 })).text);
+  return repairRejectedText({
+    value, field: "副标题", reason, preferModel: true,
+    rules: "格式为主角名加上逆袭人生。主角名为1至9个常用汉字、英文字母或数字。优先保留姓名，必要时使用简短中文译名，不要虚构剧情。",
+    clean: text => text.normalize("NFKC").replace(/[^\u4e00-\u9fffA-Za-z0-9]/gu, ""),
+    isValid: text => /^[\u4e00-\u9fffA-Za-z0-9]{1,9}逆袭人生$/u.test(text),
+    models,
+  });
 }
 
 export async function resolveTencentHuolongSubtitle(

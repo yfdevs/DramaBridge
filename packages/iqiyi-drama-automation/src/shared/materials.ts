@@ -6,8 +6,8 @@ import path from "node:path";
 import { analyzeImagesAsJson } from "@dramabridge/ai";
 import {
   evaluateCommercialPosterTextValidation,
-  findOwnershipProjectProofFiles,
-  listLocalOwnershipMaterials,
+  listClassifiedEngineeringImages,
+  selectOwnershipProjectProofFiles,
   listLocalPosterImages,
   validateLocalEpisodeVideos,
 } from "@dramabridge/media-assets";
@@ -243,49 +243,14 @@ async function prepareCopyrightProofFiles(
   options: IqiyiDramaRuntimeOptions,
 ) {
   log(options, "[iqiyi-drama] preparing copyright proof screenshots");
-  let preferredFiles: string[] = [];
-  if (options.aiClient) {
-    try {
-      const selection = await findOwnershipProjectProofFiles({
-        root,
-        resourceName,
-        aiClient: options.aiClient,
-        classifyLocally: options.classifyOwnershipLocally,
-        onClassificationProgress: (progress) => log(
-          options,
-          progress.fallback
-            ? "[iqiyi-drama] reclassified copyright proof screenshot from image content"
-            : "[iqiyi-drama] classified copyright proof screenshot",
-          {
-            completed: progress.completed,
-            file: path.basename(progress.file),
-            kind: progress.kind,
-            total: progress.total,
-          },
-        ),
-      });
-      preferredFiles = selection.files;
-      log(options, "[iqiyi-drama] copyright proof screenshots selected", {
-        jianying: selection.jianying.map((material) => material.name),
-        juchuang: selection.juchuang.map((material) => material.name),
-        unknown: selection.unknown.map((material) => material.name),
-      });
-    } catch (error) {
-      log(options, "[iqiyi-drama] strict copyright proof selection unavailable; using fallback", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  } else {
-    log(options, "[iqiyi-drama] AI is unavailable; using unclassified copyright proof images");
+  const classified = await listClassifiedEngineeringImages({
+    root, resourceName, aiClient: options.aiClient, classifyLocally: options.classifyOwnershipLocally,
+  });
+  let availableFiles = classified.filter(item => item.kind !== "unknown").map(item => item.material.file);
+  if (classified.filter(item => item.kind === "jianying").length >= 2 &&
+      classified.filter(item => item.kind === "juchuang").length >= 2) {
+    availableFiles = selectOwnershipProjectProofFiles(classified, 2).files;
   }
-
-  const availableFiles = preferredFiles.length > 0
-    ? preferredFiles
-    : (await listLocalOwnershipMaterials({
-      root,
-      resourceName,
-      deduplicateByContent: true,
-    })).map((material) => material.file);
   const sources = fillIqiyiCopyrightProofSources(availableFiles, fallbackCover);
   const prepared: string[] = [];
   for (const [index, source] of sources.entries()) {

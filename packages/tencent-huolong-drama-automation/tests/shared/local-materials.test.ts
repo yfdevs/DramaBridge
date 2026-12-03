@@ -1,53 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { DramaAiClient } from "@dramabridge/ai";
 
 import { ensureTencentHuolongTaskResource } from "../../src/app/runtime.js";
-import { prepareTencentHuolongRequiredMaterials, resolveTencentHuolongProductionProcessFiles, validateTencentHuolongTaskMaterialReferences } from
+import { classifyTencentHuolongProductionImages, resolveTencentHuolongProductionProcessFiles, validateTencentHuolongTaskMaterialReferences } from
   "../../src/shared/local-materials.js";
 import { createTencentHuolongTaskFixture } from "../fixtures/task-fixture.js";
 
-test("recognizes mixed project files and explicit process evidence without counting covers or portraits", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "huolong-materials-"));
-  assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep));
-  try {
-    const task = createTencentHuolongTaskFixture();
-    task.playlet.productionProcessFiles = [];
-    task.playlet.episodeCount = 3;
-    const resource = path.join(root, task.originalTitle);
-    for (const name of ["封面和工程文件", "提示词", "人物"]) await mkdir(path.join(resource, name), { recursive: true });
-    for (let index = 1; index <= 4; index++) {
-      await writeFile(path.join(resource, "封面和工程文件", `工程文件${index}.png`), `engineering-${index}`);
-      await writeFile(path.join(resource, "提示词", `${index}.png`), `prompt-${index}`);
-      await writeFile(path.join(resource, "人物", `角色${index}.png`), "portrait");
-    }
-    for (const ratio of ["2：3", "3：4", "16：9"]) await writeFile(path.join(resource, "封面和工程文件", `${ratio}.png`), "cover");
-    for (let index = 1; index <= 3; index++) await writeFile(path.join(resource, `${index}.mp4`), "fixture");
-    assert.equal((await resolveTencentHuolongProductionProcessFiles(task, { localMaterialRoot: root })).length, 8);
-    await prepareTencentHuolongRequiredMaterials(task, { localMaterialRoot: root });
-    assert.equal(task.playlet.productionProcessFiles.length, 8);
-    assert.ok(task.playlet.productionProcessFiles.every(file => !/[：:]/.test(path.basename(file))));
-  } finally { await rm(root, { recursive: true, force: true }); }
+test("examines every image by content across folders, misleading names, and supplied URLs", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "huolong-categories-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const task = createTencentHuolongTaskFixture();
+  const dir = path.join(root, task.originalTitle, "人物", "成片");
+  await mkdir(dir, { recursive: true });
+  const sample = await readFile(new URL("../../../media-assets/models/clip-q8/self-test.png", import.meta.url));
+  task.playlet.productionProcessFiles = [`data:image/png;base64,${sample.toString("base64")}`];
+  // The local self-test poster has no editor. Exercise the image-only AI fallback
+  // with different byte identities, plus a byte-identical copy of the supplied image.
+  for (let i = 0; i < 9; i++) {
+    await writeFile(path.join(dir, `海报-${i}.png`), Buffer.concat([sample, Buffer.from([i])]));
+  }
+  await writeFile(path.join(dir, "剪映工程文件.png"), sample);
+  let calls = 0;
+  const aiClient = { analyzeImages: async () => {
+    calls++;
+    return { finishReason: "stop", model: "fixture", text: JSON.stringify({
+      isEngineeringScreenshot: true, jianyingLabelVisible: calls % 2 === 0,
+    }) };
+  }} as DramaAiClient;
+  const groups = await classifyTencentHuolongProductionImages(task, {
+    localMaterialRoot: root, assetDownloadDir: path.join(root, "runtime"), aiClient,
+  });
+  assert.equal(calls, 10);
+  assert.equal(groups.jianying.length, 5);
+  assert.equal(groups.juchuang.length, 5);
 });
 
-test("fills partial supplied evidence from standardized AI proof files and deduplicates", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "huolong-proofs-"));
-  assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep));
-  try {
-    const task = createTencentHuolongTaskFixture();
-    const directory = path.join(root, task.originalTitle, "AI制作证明");
-    await mkdir(directory, { recursive: true });
-    for (let index = 1; index <= 7; index++) await writeFile(path.join(directory, `${index}.jpg`), `proof-${index}`);
-    const found = await resolveTencentHuolongProductionProcessFiles(task, { localMaterialRoot: root });
-    assert.equal(found.length, 8);
-    task.playlet.productionProcessFiles = found;
-    assert.deepEqual(await resolveTencentHuolongProductionProcessFiles(task, { localMaterialRoot: root }), found);
-  } finally { await rm(root, { recursive: true, force: true }); }
+test("excludes ordinary images even when named or supplied as engineering proof", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "huolong-non-proof-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const task = createTencentHuolongTaskFixture();
+  const dir = path.join(root, task.originalTitle, "AI制作证明");
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, "剪映工程文件.png");
+  await writeFile(file, await readFile(new URL("../../../media-assets/models/clip-q8/self-test.png", import.meta.url)));
+  await writeFile(path.join(dir, "剧创截图.png"), "invalid");
+  task.playlet.productionProcessFiles = [file];
+  assert.deepEqual(await resolveTencentHuolongProductionProcessFiles(task, { localMaterialRoot: root }), []);
 });
 
-test("requests proof candidates only until the eight required process images are available", async () => {
+test("requests all images even if eight process references already exist", async () => {
   const task = createTencentHuolongTaskFixture();
   let requested: Record<string, unknown> | undefined;
   await ensureTencentHuolongTaskResource(task, {
@@ -61,24 +66,7 @@ test("requests proof candidates only until the eight required process images are
     localMaterialRoot: "D:/materials",
     ensureBaiduNetdiskResource: async request => { requested = request; },
   });
-  assert.equal(requested?.discoverProofs, undefined);
-});
-
-test("duplicate copies and standardized generic ownership names cannot satisfy the eight-image requirement", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "huolong-duplicate-proofs-"));
-  assert.ok(path.resolve(root).startsWith(path.resolve(tmpdir()) + path.sep));
-  try {
-    const task = createTencentHuolongTaskFixture();
-    task.playlet.productionProcessFiles = [];
-    const directory = path.join(root, task.originalTitle, "权属文件");
-    await mkdir(directory, { recursive: true });
-    for (let index = 1; index <= 8; index++) {
-      await writeFile(path.join(directory, `工程文件${index}.png`), "identical-image");
-      await writeFile(path.join(directory, `${task.originalTitle} - 权属工程文件${index}.png`), `unverified-${index}`);
-    }
-    const found = await resolveTencentHuolongProductionProcessFiles(task, { localMaterialRoot: root });
-    assert.equal(found.length, 1, "only one unique explicitly named screenshot; generic renamed images still need content verification");
-  } finally { await rm(root, { recursive: true, force: true }); }
+  assert.equal(requested?.discoverProofs, "production");
 });
 
 test("accepts the task-provided cost analysis reference before netdisk download", () => {

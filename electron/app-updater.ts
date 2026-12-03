@@ -1,5 +1,5 @@
 import { app, net, powerMonitor } from "electron";
-import { CancellationError, CancellationToken } from "builder-util-runtime";
+import { CancellationToken } from "builder-util-runtime";
 import Store from "electron-store";
 import { createRequire } from "node:module";
 import type { ProgressInfo, UpdateInfo } from "electron-updater";
@@ -98,6 +98,7 @@ export type AppUpdateState =
   | "checking"
   | "available"
   | "not-available"
+  | "cancelling"
   | "downloading"
   | "downloaded"
   | "installing"
@@ -122,6 +123,7 @@ export type AppUpdateSource = {
 };
 
 export type AppUpdateStatus = {
+  revision: number;
   state: AppUpdateState;
   supported: boolean;
   enabled: boolean;
@@ -180,9 +182,7 @@ let autoUpdaterInstance:
   | null
   | undefined;
 let store: Store<AppUpdateStore> | null = null;
-let downloadCancellationToken: CancellationToken | null = null;
-let downloadCancellationReason: "user" | "stall" | null = null;
-let downloadLastProgressAt = 0;
+let downloadController: AbortController | null = null;
 let downloadPromise: Promise<AppUpdateStatus> | null = null;
 let updateCheckPromise: Promise<AppUpdateStatus> | null = null;
 let automaticUpdateTimer: NodeJS.Timeout | null = null;
@@ -309,14 +309,14 @@ function parseUpdateMetadata(metadata: string) {
   };
 }
 
-async function probeUpdateSource(source: AppUpdateSource): Promise<UpdateSourceProbeResult> {
+async function probeUpdateSource(source: AppUpdateSource, signal?: AbortSignal): Promise<UpdateSourceProbeResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), UPDATE_SOURCE_PROBE_TIMEOUT_MS);
   const startedAt = Date.now();
   try {
     const response = await net.fetch(`${source.url}/latest.yml`, {
       headers: { "cache-control": "no-cache" },
-      signal: controller.signal,
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
@@ -332,18 +332,20 @@ async function probeUpdateSource(source: AppUpdateSource): Promise<UpdateSourceP
   }
 }
 
-async function probeUpdateSources(sources: readonly AppUpdateSource[]) {
+async function probeUpdateSources(sources: readonly AppUpdateSource[], signal?: AbortSignal) {
   const results: UpdateSourceProbeResult[] = [];
   let cursor = 0;
   const worker = async () => {
     while (cursor < sources.length) {
+      signal?.throwIfAborted();
       const source = sources[cursor++];
       if (!source) continue;
       try {
-        const result = await probeUpdateSource(source);
+        const result = await probeUpdateSource(source, signal);
         recordSourceSuccess(source.id, { latencyMs: result.latencyMs });
         results.push(result);
       } catch (error) {
+        signal?.throwIfAborted();
         recordSourceFailure(source.id);
         logMain("warn", "Failed to probe application update source", {
           sourceId: source.id,
@@ -402,7 +404,7 @@ function isSourceCoolingDown(source: AppUpdateSource) {
   return cooldownUntil ? Date.parse(cooldownUntil) > Date.now() : false;
 }
 
-async function selectAutomaticUpdateSource(excluded = new Set<AppUpdateSourceId>()) {
+async function selectAutomaticUpdateSource(excluded = new Set<AppUpdateSourceId>(), signal?: AbortSignal) {
   const availableSources = appUpdateSources.filter(
     (source) => ["gh-proxy-v4", "gh-proxy-v6", "github"].includes(source.id)
       && !excluded.has(source.id) && !isSourceCoolingDown(source),
@@ -410,7 +412,8 @@ async function selectAutomaticUpdateSource(excluded = new Set<AppUpdateSourceId>
   const candidates = availableSources.length > 0
     ? availableSources
     : appUpdateSources.filter((source) => ["gh-proxy-v4", "gh-proxy-v6", "github"].includes(source.id) && !excluded.has(source.id));
-  const selected = chooseBestUpdateSource(await probeUpdateSources(candidates));
+  const selected = chooseBestUpdateSource(await probeUpdateSources(candidates, signal));
+  signal?.throwIfAborted();
   if (!selected) {
     throw new Error("所有自动更新源当前均不可用");
   }
@@ -514,7 +517,7 @@ async function performAppUpdateCheck(automatic: boolean) {
     });
   }
 
-  if (["downloading", "installing"].includes(status?.state ?? "")) {
+  if (downloadController || ["downloading", "installing"].includes(status?.state ?? "")) {
     return getAppUpdateStatus();
   }
 
@@ -619,13 +622,16 @@ async function performAppUpdateCheck(automatic: boolean) {
 
 async function downloadAppUpdate(automatic = false) {
   if (downloadPromise) return downloadPromise;
-  downloadPromise = performAppUpdateDownload(automatic).finally(() => {
+  const controller = new AbortController();
+  downloadController = controller;
+  downloadPromise = performAppUpdateDownload(automatic, controller.signal).finally(() => {
+    downloadController = null;
     downloadPromise = null;
   });
   return downloadPromise;
 }
 
-async function performAppUpdateDownload(automatic: boolean) {
+async function performAppUpdateDownload(automatic: boolean, signal: AbortSignal) {
   const disabledReason = readDisabledReason();
 
   if (disabledReason) {
@@ -639,62 +645,49 @@ async function performAppUpdateDownload(automatic: boolean) {
   }
   if (!automatic) autoDownloadSuppressedVersion = null;
 
+  let target = latestUpdateInfo;
   const excludedSources = new Set<AppUpdateSourceId>();
   let lastError: unknown;
   for (let attempt = 1; attempt <= UPDATE_DOWNLOAD_MAX_SOURCE_ATTEMPTS; attempt += 1) {
-    if (!latestUpdateInfo) {
-      const autoUpdater = getAutoUpdater();
-      if (!autoUpdater) break;
-      try {
-        await selectAutomaticUpdateSource(excludedSources);
-        applySelectedUpdateSource(autoUpdater);
-        await autoUpdater.checkForUpdates();
-        if (!latestUpdateInfo || status?.state !== "available") {
-          throw new Error("备用更新源没有返回可下载的新版本");
-        }
-      } catch (sourceError) {
-        lastError = sourceError;
-        const failedSource = getSelectedUpdateSource();
-        recordSourceFailure(failedSource.id);
-        excludedSources.add(failedSource.id);
-        continue;
-      }
-    }
-    const source = getSelectedUpdateSource();
     setStatus({
-      state: "downloading",
-      progress: undefined,
-      error: undefined,
-      retryAttempt: attempt > 1 ? attempt - 1 : undefined,
-      nextCheckAt: undefined,
+      state: "downloading", progress: undefined, error: undefined,
+      retryAttempt: attempt > 1 ? attempt - 1 : undefined, nextCheckAt: undefined,
     });
     try {
-      const result = await performAppUpdateDownloadAttempt();
-      if (result === "cancelled") {
-        autoDownloadSuppressedVersion = latestUpdateInfo?.version ?? null;
-        scheduleAutomaticUpdate(AUTOMATIC_UPDATE_INTERVAL_MS);
-        return getAppUpdateStatus();
+      if (attempt > 1) {
+        const autoUpdater = getAutoUpdater();
+        if (!autoUpdater) throw new Error("更新模块不可用");
+        await selectAutomaticUpdateSource(excludedSources, signal);
+        signal.throwIfAborted();
+        applySelectedUpdateSource(autoUpdater);
+        const result = await autoUpdater.checkForUpdates();
+        if (result?.isUpdateAvailable) target = result.updateInfo;
+        signal.throwIfAborted();
+        if (!result?.isUpdateAvailable) throw new Error("备用更新源没有返回可下载的新版本");
+        latestUpdateInfo = target;
+        setStatus(statusFromUpdateInfo(target));
       }
-      recordSourceSuccess(source.id, {
-        bytesPerSecond: status?.progress?.bytesPerSecond,
-      });
+      await performAppUpdateDownloadAttempt(signal);
+      if (status?.state !== "downloaded" && status?.state !== "installing") {
+        signal.throwIfAborted();
+        throw new Error("更新下载已结束，但尚未收到安装包就绪确认");
+      }
+      recordSourceSuccess(getSelectedUpdateSource().id, { bytesPerSecond: status?.progress?.bytesPerSecond });
       consecutiveAutomaticFailures = 0;
       return getAppUpdateStatus();
     } catch (error) {
+      if (signal.aborted) {
+        autoDownloadSuppressedVersion = target.version;
+        latestUpdateInfo = target;
+        setStatus({ ...statusFromUpdateInfo(target), state: "available", progress: undefined, error: undefined, retryAttempt: undefined });
+        scheduleAutomaticUpdate(AUTOMATIC_UPDATE_INTERVAL_MS);
+        return getAppUpdateStatus();
+      }
       lastError = error;
+      const source = getSelectedUpdateSource();
       recordSourceFailure(source.id);
       excludedSources.add(source.id);
-      if (getUpdateSourceMode() === "manual" || attempt >= UPDATE_DOWNLOAD_MAX_SOURCE_ATTEMPTS) {
-        break;
-      }
-
-      setStatus({
-        state: "checking",
-        progress: undefined,
-        retryAttempt: attempt,
-        error: `从 ${source.label} 下载失败，正在切换备用更新源`,
-      });
-      latestUpdateInfo = null;
+      if (getUpdateSourceMode() === "manual") break;
     }
   }
 
@@ -710,60 +703,45 @@ async function performAppUpdateDownload(automatic: boolean) {
   return getAppUpdateStatus();
 }
 
-async function performAppUpdateDownloadAttempt(): Promise<"completed" | "cancelled"> {
+async function performAppUpdateDownloadAttempt(signal: AbortSignal) {
   const autoUpdater = getAutoUpdater();
-  if (!autoUpdater) {
-    throw new Error(readDisabledReason() ?? "更新模块不可用");
-  }
-
-  const cancellationToken = new CancellationToken();
-  downloadCancellationToken = cancellationToken;
-  downloadCancellationReason = null;
-  downloadLastProgressAt = Date.now();
+  if (!autoUpdater) throw new Error(readDisabledReason() ?? "更新模块不可用");
+  signal.throwIfAborted();
+  const token = new CancellationToken();
+  const cancel = () => token.cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  let lastProgressAt = Date.now();
+  const progress = (value: ProgressInfo) => {
+    if (token.cancelled || status?.state !== "downloading") return;
+    lastProgressAt = Date.now();
+    setStatus({ progress: statusFromProgress(value) });
+  };
+  autoUpdater.on("download-progress", progress);
   const watchdog = setInterval(() => {
-    if (Date.now() - downloadLastProgressAt >= UPDATE_DOWNLOAD_STALL_TIMEOUT_MS) {
-      downloadCancellationReason = "stall";
-      cancellationToken.cancel();
-    }
+    if (!token.cancelled && Date.now() - lastProgressAt >= UPDATE_DOWNLOAD_STALL_TIMEOUT_MS) cancel();
   }, 5_000);
   watchdog.unref();
-
   try {
-    await autoUpdater.downloadUpdate(cancellationToken);
-    return "completed";
+    await autoUpdater.downloadUpdate(token);
   } catch (error) {
-    if (error instanceof CancellationError || cancellationToken.cancelled) {
-      if (downloadCancellationReason === "user") return "cancelled";
-      if (downloadCancellationReason === "stall") {
-        if (error instanceof Error) error.message = "更新下载超过 45 秒没有进度";
-        throw error;
-      }
-    }
+    signal.throwIfAborted();
+    if (token.cancelled) throw new Error("更新下载超过 45 秒没有进度", { cause: error });
     throw error;
   } finally {
     clearInterval(watchdog);
-    if (downloadCancellationToken === cancellationToken) {
-      downloadCancellationToken = null;
-      downloadCancellationReason = null;
-    }
-    cancellationToken.dispose();
+    autoUpdater.off("download-progress", progress);
+    signal.removeEventListener("abort", cancel);
+    token.dispose();
   }
 }
 
-function cancelAppUpdateDownload() {
-  if (status?.state !== "downloading" || !downloadCancellationToken) {
-    throw new Error("当前没有正在下载的应用更新");
+async function cancelAppUpdateDownload() {
+  if (!downloadController || status?.state === "downloaded" || status?.state === "installing") return getAppUpdateStatus();
+  if (!downloadController.signal.aborted) {
+    setStatus({ state: "cancelling", progress: undefined, error: undefined });
+    downloadController.abort();
   }
-
-  downloadCancellationReason = "user";
-  autoDownloadSuppressedVersion = latestUpdateInfo?.version ?? null;
-  downloadCancellationToken.cancel();
-  return setStatus({
-    state: "available",
-    progress: undefined,
-    error: undefined,
-    retryAttempt: undefined,
-  });
+  return await downloadPromise ?? getAppUpdateStatus();
 }
 
 async function installAppUpdate(options: AppUpdateInstallOptions = {}) {
@@ -852,10 +830,11 @@ function configureAutoUpdater() {
   applySelectedUpdateSource(autoUpdater);
 
   autoUpdater.on("checking-for-update", () => {
-    setStatus({ state: "checking", progress: undefined, error: undefined });
+    if (!downloadController) setStatus({ state: "checking", progress: undefined, error: undefined });
   });
 
   autoUpdater.on("update-available", (info) => {
+    if (downloadController) return;
     if (autoDownloadSuppressedVersion && autoDownloadSuppressedVersion !== info.version) {
       autoDownloadSuppressedVersion = null;
     }
@@ -870,6 +849,7 @@ function configureAutoUpdater() {
   });
 
   autoUpdater.on("update-not-available", (info) => {
+    if (downloadController) return;
     latestUpdateInfo = null;
     autoDownloadSuppressedVersion = null;
     setStatus({
@@ -878,15 +858,6 @@ function configureAutoUpdater() {
       progress: undefined,
       error: undefined,
       retryAttempt: undefined,
-    });
-  });
-
-  autoUpdater.on("download-progress", (progress) => {
-    downloadLastProgressAt = Date.now();
-    setStatus({
-      state: "downloading",
-      progress: statusFromProgress(progress),
-      error: undefined,
     });
   });
 
@@ -902,18 +873,8 @@ function configureAutoUpdater() {
     scheduleAutomaticUpdate(AUTOMATIC_UPDATE_INTERVAL_MS);
   });
 
-  autoUpdater.on("update-cancelled", (info) => {
-    latestUpdateInfo = info;
-    setStatus({
-      ...statusFromUpdateInfo(info),
-      state: "available",
-      progress: undefined,
-      error: undefined,
-      retryAttempt: undefined,
-    });
-  });
-
   autoUpdater.on("error", (error) => {
+    if (downloadController) return;
     setStatus({
       state: "error",
       error: readableError(error),
@@ -923,7 +884,7 @@ function configureAutoUpdater() {
 
 function setAppUpdateSource(selection: AppUpdateSourceSelection) {
   if (
-    ["checking", "downloading", "installing", "downloaded"].includes(status?.state ?? "")
+    downloadController || ["checking", "downloading", "installing", "downloaded"].includes(status?.state ?? "")
   ) {
     throw new Error("当前更新任务进行中，暂时不能切换更新源");
   }
@@ -980,6 +941,7 @@ function setStatus(nextStatus: Partial<AppUpdateStatus>) {
   status = normalizeStatus({
     ...(status ?? createStatus("idle")),
     ...nextStatus,
+    revision: (status?.revision ?? 0) + 1,
     updatedAt: new Date().toISOString(),
   });
   broadcastAppUpdateStatus(status);
@@ -1007,6 +969,7 @@ function normalizeStatus(nextStatus: AppUpdateStatus) {
 
 function createStatus(state: AppUpdateState): AppUpdateStatus {
   return normalizeStatus({
+    revision: 0,
     state,
     supported: process.platform === "win32",
     enabled: !readDisabledReason(),

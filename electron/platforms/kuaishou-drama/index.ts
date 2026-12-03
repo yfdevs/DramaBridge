@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { seedUnconfirmedClaims, staleTaskMonitor } from "../shared/stale-task-monitor";
 import { randomUUID } from "node:crypto";
@@ -656,7 +656,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     }),
     stop: async () => {
       running = false;
-      await Promise.allSettled(accountRuntimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(accountRuntimes.map(({ runtime }) => runtime));
     },
   };
 }
@@ -745,7 +745,7 @@ export function registerKuaishouDramaPlatformHandlers() {
     },
   );
 
-  ipcMain.handle("kuaishou-drama:service:status", () => status());
+  ipcMain.handle("kuaishou-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
 
   ipcMain.handle("kuaishou-drama:execution:recheck", async (_event, id: string) => {
     if (runtimeController.running || runtimeController.startingPromise)
@@ -801,12 +801,12 @@ export function registerKuaishouDramaPlatformHandlers() {
   });
   ipcMain.handle("kuaishou-drama:service:start", async (_event, selectedAccountIds: unknown) => {
     assertGlobalDirectoriesConfigured();
-    const runtime = runtimeController.current;
-    if (runtime && !runtime.getStatus().running) {
-      await runtimeController.stop();
+    const factory = () => startRuntime(selectedAccountIds);
+    if (runtimeController.current && !runtimeController.current.getStatus().running) {
+      await runtimeController.replace(factory);
+    } else {
+      await runtimeController.start(factory);
     }
-
-    await runtimeController.start(() => startRuntime(selectedAccountIds));
     return status();
   });
 

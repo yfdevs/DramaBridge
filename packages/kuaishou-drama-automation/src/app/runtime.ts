@@ -1,4 +1,5 @@
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
+import { setTimeout as delay } from "node:timers/promises";
 import { isStaleTaskError } from "@dramabridge/automation-logging";
 import {
   executeKuaishouClaimedTask,
@@ -30,7 +31,6 @@ import {
   cleanupOldLogFiles,
   loginStateFromUrl,
   log,
-  saveCredentialState,
 } from "../automation/browser-session.js";
 import { prepareKuaishouDramaIdlePage, runPublishTask } from "../automation/publish-runner.js";
 import {
@@ -71,6 +71,7 @@ async function ensureBaiduNetdiskResourceReady(
   resourceName: string,
   accountTaskId: number | undefined,
   options: KuaishouDramaRuntimeOptions,
+  signal: AbortSignal,
 ) {
   const shareText = task.baiduPanResourceLink?.trim();
   if (!shareText) {
@@ -89,6 +90,7 @@ async function ensureBaiduNetdiskResourceReady(
   const maxAttempts = retryAttempts + 1;
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    signal.throwIfAborted();
     try {
       log(
         options,
@@ -97,6 +99,7 @@ async function ensureBaiduNetdiskResourceReady(
           `episodeCount=${task.episodeCount} attempt=${attempt}/${maxAttempts}`,
       );
       const resource = await options.ensureBaiduNetdiskResource({
+        signal,
         onStableEpisodeFiles: files => { if (accountTaskId) options.taskWatchdog?.progress(accountTaskId, JSON.stringify(files.map(file => [file.index, file.size]))); },
         shareText,
         resourceName,
@@ -108,7 +111,13 @@ async function ensureBaiduNetdiskResourceReady(
           summary: task.summary,
         },
       });
-      await validateKuaishouDramaLocalEpisodeVideos(task, resourceName, options);
+      try {
+        signal.throwIfAborted();
+        await validateKuaishouDramaLocalEpisodeVideos(task, resourceName, options);
+      } catch (error) {
+        releaseLocalMaterial(resource);
+        throw error;
+      }
       log(
         options,
         `[kuaishou-drama] baidu netdisk resource ready: ` +
@@ -116,6 +125,7 @@ async function ensureBaiduNetdiskResourceReady(
       );
       return resource;
     } catch (error) {
+      signal.throwIfAborted();
       lastError = error;
       const message = errorMessage(error);
       const nonRetryable = isNonRetryableBaiduNetdiskResourceError(error);
@@ -125,7 +135,7 @@ async function ensureBaiduNetdiskResourceReady(
         `[kuaishou-drama] baidu netdisk resource failed, retrying: ` +
           `attempt=${attempt}/${maxAttempts} error=${message}`,
       );
-      await new Promise((resolve) => setTimeout(resolve, baiduNetdiskRetryDelayMs));
+      await delay(baiduNetdiskRetryDelayMs, undefined, { signal });
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
@@ -157,6 +167,7 @@ export async function startKuaishouDramaRuntime(
   const flushReports = async () => {
     if (options.executionStore && options.apiConfig && options.kuaishouAccountId) {
       await flushPendingKuaishouReports({
+        signal: shutdown.signal,
         store: options.executionStore,
         apiBaseUrl: options.apiConfig.baseUrl,
         accountId: options.kuaishouAccountId,
@@ -174,6 +185,8 @@ export async function startKuaishouDramaRuntime(
   const userDataDir = options.userDataDir;
   let running = true;
   let stopRequested = false;
+  const shutdown = new AbortController();
+  const submissions = new Set<Promise<void>>();
   let page: Page | null = null;
   let context: BrowserContext | null = null;
   const taskState: { claimed?: ClaimedKuaishouDramaTask } = {};
@@ -198,6 +211,7 @@ export async function startKuaishouDramaRuntime(
   });
   context.on("close", () => {
     running = false;
+    shutdown.abort(new Error("快手服务浏览器已关闭"));
     log(
       options,
       `[kuaishou-drama] automation browser context closed: ` +
@@ -270,6 +284,7 @@ export async function startKuaishouDramaRuntime(
       resolvedTask.resourceName,
       resolvedTask.claimedTask?.accountTaskId,
       options,
+      shutdown.signal,
     );
     if (!needsFormMaterials) {
       log(
@@ -278,20 +293,27 @@ export async function startKuaishouDramaRuntime(
       );
       return baiduNetdiskResource;
     }
-    const covers = await prepareKuaishouDramaTaskMaterials(
-      resolvedTask.taskConfig,
-      resolvedTask.resourceName,
-      options,
-    );
-    log(
-      options,
-      `[kuaishou-drama] local drama and episode covers ready: ` +
-        `drama=${covers.dramaCover} episode=${covers.episodeCover}`,
-    );
-    return baiduNetdiskResource;
+    try {
+      shutdown.signal.throwIfAborted();
+      const covers = await prepareKuaishouDramaTaskMaterials(
+        resolvedTask.taskConfig,
+        resolvedTask.resourceName,
+        { ...options, signal: shutdown.signal },
+      );
+      log(
+        options,
+        `[kuaishou-drama] local drama and episode covers ready: ` +
+          `drama=${covers.dramaCover} episode=${covers.episodeCover}`,
+      );
+      return baiduNetdiskResource;
+    } catch (error) {
+      releaseLocalMaterial(baiduNetdiskResource);
+      throw error;
+    }
   };
 
   const waitForNextPoll = async (delayMs = options.taskPollIntervalMs ?? 10_000) => {
+    if (!running) return;
     await new Promise<void>((resolve) => {
       wakePoll = resolve;
       pollTimer = setTimeout(resolve, Math.max(1_000, delayMs));
@@ -317,6 +339,7 @@ export async function startKuaishouDramaRuntime(
       let baiduNetdiskResource: unknown;
       try {
         await flushReports();
+        if (!running) break;
         if (claimPausedReason) {
           await waitForNextPoll();
           continue;
@@ -325,6 +348,7 @@ export async function startKuaishouDramaRuntime(
         if (!resolvedTask) {
           log(options, "[kuaishou-drama] no claimable task; idle page left unchanged");
         } else {
+          shutdown.signal.throwIfAborted();
           taskPage = await context!.newPage();
           const taskId = resolvedTask.claimedTask?.accountTaskId ?? "configured";
           taskPage.on("crash", () =>
@@ -349,7 +373,18 @@ export async function startKuaishouDramaRuntime(
               taskPage!,
               {
                 ...options,
+                signal: shutdown.signal,
+                beginSubmitVerification: () => {
+                  let finish!: () => void;
+                  const pending = new Promise<void>(resolve => { finish = resolve; });
+                  submissions.add(pending);
+                  return () => {
+                    submissions.delete(pending);
+                    finish();
+                  };
+                },
                 onSubmitCheckpoint: (checkpoint) => {
+                  if (checkpoint.state === "submitting") shutdown.signal.throwIfAborted();
                   if (resolvedTask.claimedTask) options.taskWatchdog?.assertActive(resolvedTask.claimedTask.accountTaskId, resolvedTask.claimedTask.workerId, resolvedTask.claimedTask.attemptCount);
                   checkpointSaved(checkpoint);
                   options.onSubmitCheckpoint?.(checkpoint);
@@ -433,6 +468,19 @@ export async function startKuaishouDramaRuntime(
           );
         }
       } catch (error) {
+        if (stopRequested) {
+          const task = currentClaimedTask();
+          if (task) {
+            const store = options.executionStore!;
+            const record = store.get(task.executionId);
+            if (record && ["claimed", "executing"].includes(record.phase)) {
+              updateKuaishouExecution(store, record, {
+                phase: "review-required", errorMessage: "服务已手动停止，请核对任务进度后再继续",
+              });
+            }
+          }
+          break;
+        }
         if (isStaleTaskError(error)) {
           log(options, "[kuaishou-drama] 连续4小时无进展的任务已交由定时巡检回写失败");
           continue;
@@ -550,16 +598,19 @@ export async function startKuaishouDramaRuntime(
     },
     async stop() {
       stopRequested = true;
-      if (context) {
-        await saveCredentialState(context, options).catch(() => undefined);
-      }
       running = false;
+      shutdown.abort(new Error("快手服务已停止"));
       if (pollTimer) clearTimeout(pollTimer);
       pollTimer = null;
       wakePoll?.();
       wakePoll = null;
-      await context?.close();
-      await taskLoopPromise?.catch(() => undefined);
+      try {
+        await Promise.all(submissions);
+        // The shared browser saves credentials when releasing this account's tabs.
+        await context?.close();
+      } finally {
+        await taskLoopPromise?.catch(() => undefined);
+      }
       log(options, "[kuaishou-drama] runtime stopped");
     },
   };

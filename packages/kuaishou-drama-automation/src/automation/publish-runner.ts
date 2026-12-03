@@ -41,8 +41,9 @@ import { maximizeKuaishouImageCropArea } from "./image-crop.js";
 import {
   openExistingKuaishouDramaVideoStep,
   queryExistingKuaishouDrama,
+  readMissingKuaishouEpisodes,
 } from "./existing-drama.js";
-import { uploadKuaishouDramaEpisodeVideos } from "./video-upload.js";
+import { submitKuaishouDramaForReview, uploadKuaishouDramaEpisodeVideos } from "./video-upload.js";
 import { executeKuaishouDramaVariants } from "./variant-results.js";
 import { KuaishouBrowserUnavailableError, KuaishouTaskPages } from "./task-pages.js";
 import {
@@ -536,17 +537,13 @@ async function fillFormControlsFast(page: Page, controls: FastControlFill[]) {
       return input.value === value;
     };
     const findVisibleOptions = (popperId: string | null) => {
-      const popper = popperId ? document.getElementById(popperId) : null;
-      const scopes = popper && isVisible(popper)
-        ? [popper]
-        : Array.from(document.querySelectorAll<HTMLElement>(".ks-select-dropdown,[role='listbox']"))
-            .filter(isVisible);
-      const searchRoot = scopes[0] ?? document.body;
+      const visible = popperId
+        ? Array.from(document.querySelectorAll<HTMLElement>(`[id="${CSS.escape(popperId)}"]:not([aria-hidden="true"])`)).filter(isVisible)
+        : [];
+      const searchRoot = visible.length === 1 ? visible[0] : null;
       return {
         searchRoot,
-        options: Array.from(
-          searchRoot.querySelectorAll<HTMLElement>(".ks-select-dropdown__item,[role='option']"),
-        ),
+        options: Array.from(searchRoot?.querySelectorAll<HTMLElement>(".ks-select-dropdown__item,[role='option']") ?? []).filter(isVisible),
       };
     };
     const selectSingleInFormItem = async (formItem: HTMLElement, value: string) => {
@@ -1022,17 +1019,13 @@ async function fillBroadcastRowsFast(page: Page, rows: BroadcastRowValue[]) {
       return normalizedActual === value;
     };
     const findVisibleOptions = (popperId: string | null) => {
-      const popper = popperId ? document.getElementById(popperId) : null;
-      const scopes = popper && isVisible(popper)
-        ? [popper]
-        : Array.from(document.querySelectorAll<HTMLElement>(".ks-select-dropdown,[role='listbox']"))
-            .filter(isVisible);
-      const searchRoot = scopes[0] ?? document.body;
+      const visible = popperId
+        ? Array.from(document.querySelectorAll<HTMLElement>(`[id="${CSS.escape(popperId)}"]:not([aria-hidden="true"])`)).filter(isVisible)
+        : [];
+      const searchRoot = visible.length === 1 ? visible[0] : null;
       return {
         searchRoot,
-        options: Array.from(
-          searchRoot.querySelectorAll<HTMLElement>(".ks-select-dropdown__item,[role='option']"),
-        ),
+        options: Array.from(searchRoot?.querySelectorAll<HTMLElement>(".ks-select-dropdown__item,[role='option']") ?? []).filter(isVisible),
       };
     };
     const selectSingleInFormItem = async (formItem: HTMLElement, value: string) => {
@@ -1500,23 +1493,35 @@ export async function runPublishTask(
       KuaishouDramaPublishVariant["kind"],
       Awaited<ReturnType<typeof queryExistingKuaishouDrama>>
     >();
+    const completeDrafts = new Set<KuaishouDramaPublishVariant["kind"]>();
+    const checkEpisodes = async (target: Page, existing: NonNullable<Awaited<ReturnType<typeof queryExistingKuaishouDrama>>>, variant: KuaishouDramaPublishVariant) => {
+      const missing = await readMissingKuaishouEpisodes(target, existing.miniSeriesId, taskConfig.episodeCount);
+      log(options, `[kuaishou-drama] verified episodes: title=${variant.title} miniSeriesId=${existing.miniSeriesId} ready=${taskConfig.episodeCount - missing.length}/${taskConfig.episodeCount}`);
+      return missing;
+    };
     const queryFailures = new Map<KuaishouDramaPublishVariant["kind"], unknown>();
     for (const variant of variants) {
       try {
-        existingDramas.set(variant.kind, await pages.read(target => queryExistingKuaishouDrama(target, variant, options)));
+        const existing = await pages.read(target => queryExistingKuaishouDrama(target, variant, options));
+        existingDramas.set(variant.kind, existing);
+        if (existing && existing.state !== "rejected") {
+          const missing = await pages.read(target => checkEpisodes(target, existing, variant));
+          if (missing.length && existing.state === "submitted") throw new Error(`快手已提交版本缺少上传成功的剧集：第 ${missing.join("、")} 集`);
+          if (!missing.length && existing.state === "draft") completeDrafts.add(variant.kind);
+        }
       } catch (error) {
         if (error instanceof KuaishouBrowserUnavailableError) throw error;
         queryFailures.set(variant.kind, error);
       }
     }
-    const needsUpload = variants.filter((variant) => !queryFailures.has(variant.kind)
+    const needsUpload = variants.filter((variant) => !completeDrafts.has(variant.kind) && !queryFailures.has(variant.kind)
       && (!existingDramas.get(variant.kind) || existingDramas.get(variant.kind)?.state === "draft"));
-    let preparationFailure: { error: unknown } | undefined;
+    let preparationFailure: Error | undefined;
     if (needsUpload.length) {
       try {
         await prepareTask?.(needsUpload.some((variant) => !existingDramas.get(variant.kind)));
       } catch (error) {
-        preparationFailure = { error };
+        preparationFailure = new Error("快手上传素材准备失败", { cause: error });
       }
     }
 
@@ -1530,7 +1535,8 @@ export async function runPublishTask(
         const existing = existingDramas.get(variant.kind);
         if (existing) {
           await openExistingKuaishouDramaVideoStep(targetPage, existing.miniSeriesId, options);
-          await uploadKuaishouDramaEpisodeVideos(
+          if (completeDrafts.has(variant.kind)) await submitKuaishouDramaForReview(targetPage, variant, options);
+          else await uploadKuaishouDramaEpisodeVideos(
             targetPage,
             taskConfig,
             variant,
@@ -1544,6 +1550,27 @@ export async function runPublishTask(
         log(options, `[kuaishou-drama] tab completed: ${variant.kind}`);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        if (/^KUAISHOU_DRAMA_WARNING_MESSAGE:\s*已有相同的短剧标题[。！!]?$/u.test(message)) {
+          // Re-query after the warning: a concurrent upload may have created this version
+          // after our preflight. The all-modes list still requires the same title and monetization mode.
+          const existing = await pages.read(target => queryExistingKuaishouDrama(target, variant, options, true));
+          if (!existing) throw new Error(`快手提示重名，但当前账号查不到同名同售卖方式的版本：${variant.title}`);
+          if (existing.state === "rejected") throw new Error(`快手版本审核未通过：${existing.rejectionReason}`);
+          const missing = await pages.read(target => checkEpisodes(target, existing, variant));
+          if (missing.length) throw new Error(`快手同名版本缺少上传成功的剧集：第 ${missing.join("、")} 集`);
+          if (existing.state === "draft") {
+            const draftPage = await pages.newUploadPage();
+            try {
+              await openExistingKuaishouDramaVideoStep(draftPage, existing.miniSeriesId, options);
+              await submitKuaishouDramaForReview(draftPage, variant, options);
+            } finally {
+              await draftPage.close().catch(() => undefined);
+            }
+          } else {
+            options.onSubmitCheckpoint?.({ variant: variant.kind, state: "confirmed" });
+          }
+          return;
+        }
         log(options, `[kuaishou-drama] tab failed: ${variant.kind}: ${message}`);
         // Capture the failing version before its dedicated tab is closed.
         await captureAutomationFailureDiagnostics({
@@ -1560,7 +1587,7 @@ export async function runPublishTask(
 
     pages.assertConnected();
     return await executeKuaishouDramaVariants(variants, async (variant, index) => {
-      if (preparationFailure) throw preparationFailure.error;
+      if (preparationFailure && !completeDrafts.has(variant.kind)) throw preparationFailure;
       log(options, `[kuaishou-drama] opening next publish variant: ${variant.kind}`);
       const variantPage = index === 0 ? await pages.readyQueryPage() : await pages.newUploadPage();
       try {
@@ -1578,6 +1605,7 @@ export async function runPublishTask(
         throw new Error(`快手${variant.title}审核未通过，请处理后重试：${existing.rejectionReason}`);
       }
       if (existing?.state !== "submitted") return false;
+      options.onSubmitCheckpoint?.({ variant: variant.kind, state: "confirmed" });
       log(options, `[kuaishou-drama] version already submitted; skipping upload: ${variant.kind} `
         + `title=${variant.title} miniSeriesId=${existing.miniSeriesId} auditStatus=${existing.auditStatus}`);
       return true;

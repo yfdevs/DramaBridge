@@ -114,7 +114,7 @@ const sections = {
         kind: "switch",
         key: "aiPosterFallbackEnabled",
         label: "自动补全封面",
-        description: "缺少封面时，按剧名和简介生成",
+        description: "缺少封面时，可参考横图生成竖封面。有第一集时，有简介抽 3 帧，无简介抽 5 帧",
         activeLabel: "已开启",
         inactiveLabel: "已关闭",
       },

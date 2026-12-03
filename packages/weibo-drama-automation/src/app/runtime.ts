@@ -50,6 +50,7 @@ async function downloadResource(task: ClaimedWeiboDramaTask, options: WeiboDrama
         resourceName: task.originalTitle,
         localEpisodeVideoRoot: options.localEpisodeVideoRoot,
         episodeCount: task.playlet.episodeCount,
+        discoverProofs: "ownership",
         requiredPosterImages: 1,
         mergeOwnershipMaterials: false,
         posterFallback: { title: task.playlet.title, summary: task.playlet.summary },

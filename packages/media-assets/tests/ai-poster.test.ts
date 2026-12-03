@@ -1,4 +1,6 @@
 import type { DramaAiClient, ImageGenerationOptions } from "@dramabridge/ai";
+import { execFileSync } from "node:child_process";
+import { resolveFfmpegExecutablePath } from "../src/video-transcode.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -242,6 +244,57 @@ test("passes episode frames to image generation and includes them in the cache i
     ]);
     assert.match(fake.requests[0]?.prompt ?? "", /2 张第一集随机画面/);
     assert.match(fake.requests[0]?.prompt ?? "", /不要直接拼贴截图/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("uses three first-episode frames with a synopsis and five without one", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "poster-episode-"));
+  try {
+    const firstEpisodeFile = path.join(root, "episode.mp4");
+    execFileSync(resolveFfmpegExecutablePath(), [
+      "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x144:rate=25",
+      "-t", "3", "-c:v", "mpeg4", firstEpisodeFile,
+    ], { windowsHide: true });
+    const source = await sharp({ create: { width: 90, height: 160, channels: 3, background: "red" } }).png().toBuffer();
+    const fake = fakeClient(source);
+    for (const summary of ["一场重逢", "  "]) {
+      const options = { client: fake.client, model: "test", resourceName: "归途", title: "归途",
+        localMaterialRoot: root, firstEpisodeFile, summary };
+      await ensureAiPoster(options);
+      const request = fake.requests.at(-1)!;
+      assert.equal(request.referenceImages?.length, summary.trim() ? 3 : 5);
+      assert.equal(request.prompt.includes("剧情简介："), Boolean(summary.trim()));
+      assert.equal((await ensureAiPoster(options)).reused, true);
+    }
+    assert.equal(fake.getCalls(), 2);
+    const landscapeReferenceFile = path.join(root, "横图.jpg");
+    await sharp({ create: { width: 160, height: 90, channels: 3, background: "blue" } }).jpeg().toFile(landscapeReferenceFile);
+    const base = { client: fake.client, model: "test", resourceName: "归途", title: "归途",
+      localMaterialRoot: root, landscapeReferenceFile };
+    for (const summary of ["一场重逢", ""]) {
+      await ensureAiPoster({ ...base, firstEpisodeFile, summary });
+      const request = fake.requests.at(-1)!;
+      assert.equal(request.referenceImages?.length, summary ? 4 : 6);
+      assert.deepEqual(request.referenceImages[0], { type: "file", path: landscapeReferenceFile });
+      assert.equal(request.size, "1440x2560");
+      assert.match(request.prompt, /第一张参考图.*横图/);
+    }
+    const result = await ensureAiPoster(base);
+    assert.ok(result.width < result.height);
+    assert.equal(fake.requests.at(-1)!.referenceImages?.length, 1);
+    assert.equal((await ensureAiPoster(base)).reused, true);
+    await sharp({ create: { width: 160, height: 90, channels: 3, background: "green" } }).jpeg().toFile(landscapeReferenceFile);
+    assert.equal((await ensureAiPoster(base)).reused, false);
+    const unreadableEpisode = path.join(root, "damaged.mp4");
+    await writeFile(unreadableEpisode, "unreadable");
+    await ensureAiPoster({ ...base, firstEpisodeFile: unreadableEpisode });
+    assert.deepEqual(fake.requests.at(-1)!.referenceImages, [{ type: "file", path: landscapeReferenceFile }]);
+    const wrongOrientation = fakeClient(await readFile(landscapeReferenceFile));
+    await assert.rejects(ensureAiPoster({ ...base, model: "landscape-output", client: wrongOrientation.client,
+      retryAttempts: 1 }), { message: "AI_POSTER_GENERATION_FAILED" });
+    assert.equal(wrongOrientation.getCalls(), 2);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

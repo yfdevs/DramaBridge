@@ -1,4 +1,5 @@
 import type { Locator, Page } from "playwright";
+import { BAIDU_EPISODE_COVER_VALIDATION_MESSAGE } from "../shared/constants.js";
 
 function exactTextPattern(value: string) {
   return new RegExp(`^\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
@@ -210,11 +211,13 @@ export async function assertNoBaiduFormError(page: Page, action: string) {
         '[class*="message"][class*="error"]:visible',
       ].join(", "));
       const alerts = await page.locator('[role="alert"]:visible').allTextContents();
+      const errorTexts = await errors.allTextContents();
+      const hasCoverRejection = [...alerts, ...errorTexts].some(text => text.includes(BAIDU_EPISODE_COVER_VALIDATION_MESSAGE));
       const messages = [
-        ...(await errors.allTextContents()),
-        ...alerts.filter((text) => /失败|错误|不能|不可|请(?:上传|填写|输入|选择)|必填|超过|无效/.test(text)),
+        ...errorTexts,
+        ...alerts.filter((text) => hasCoverRejection || /失败|错误|不能|不可|请(?:上传|填写|输入|选择)|必填|超过|无效/.test(text)),
       ].map((text) => text.trim()).filter(Boolean);
-      if (messages.length > 0) throw new Error(`BAIDU_DRAMA_FORM_ERROR: ${action}: ${messages.join("；")}`);
+      if (messages.length > 0) throw new Error(`BAIDU_DRAMA_FORM_ERROR: ${action}: ${[...new Set(messages)].join("；")}`);
       return;
     } catch (error) {
       if (!isNavigationContextDestroyed(error) || attempt === maximumAttempts || page.isClosed()) throw error;
@@ -267,13 +270,19 @@ export async function confirmBaiduDramaInformation(page: Page) {
   const confirm = dialog.getByRole("button", { name: "确定", exact: true }).last();
   await confirm.waitFor({ state: "visible", timeout: 10_000 });
   await confirm.click();
-  await dialog.waitFor({ state: "hidden", timeout: 15_000 }).catch(() => {
-    throw new Error("BAIDU_DRAMA_INFORMATION_CONFIRM_NOT_CLOSED");
-  });
+  const deadline = Date.now() + 15_000;
+  while (await dialog.isVisible()) {
+    // Validation toasts can disappear before the modal's close timeout expires.
+    await assertNoBaiduFormError(page, "确认短剧信息");
+    if (Date.now() >= deadline) throw new Error("BAIDU_DRAMA_INFORMATION_CONFIRM_NOT_CLOSED");
+    await page.waitForTimeout(150);
+  }
   await assertNoBaiduFormError(page, "确认短剧信息");
 }
 
 type CoverSlotState = {
+  episodeLabel?: string;
+  episodeKind?: "portrait" | "landscape";
   ready: boolean;
   hasImageBox: boolean;
   hasPlaceholder: boolean;
@@ -286,8 +295,14 @@ export type BaiduCoverUploadReceipt = {
   file: string;
 };
 
-async function coverSlotState(slot: Locator): Promise<CoverSlotState> {
-  return slot.evaluate((root) => {
+// Baidu renders these CDN assets when the corresponding chapter cover field is empty.
+export const baiduEpisodePlaceholderFiles = [
+  "54339722e9ad4f6439bee8a46720d96d.svg",
+  "282cf76964d0854681a8d4ecdd4fbf94.svg",
+];
+
+export function readBaiduCoverStates(roots: Element[], placeholderFiles: string[]): CoverSlotState[] {
+  return roots.map((root) => {
     const episodeCover = root.matches('[class*="-verticalCover"], [class*="-horizontalCover"]');
     const imageBox = root.querySelector(".bjh-image-box");
     const preview = root.querySelector(
@@ -299,14 +314,29 @@ async function coverSlotState(slot: Locator): Promise<CoverSlotState> {
     const previewImageSource = previewImage?.currentSrc || previewImage?.src || "";
     const hasPreview = /url\(["']?\s*(?:https?:|blob:|data:image\/)/i.test(previewBackgroundImage)
       || /^(?:blob:|data:image\/|https?:\/\/)/i.test(previewImageSource);
+    const card = episodeCover ? root.closest('[class*="-selfVideo"]') : null;
+    const cardText = card?.querySelector('[class*="-coverWarn"]')?.textContent ?? "";
+    const vertical = root.matches('[class*="-verticalCover"]');
+    const missingLabel = vertical ? "竖封面缺失" : "横封面缺失";
+    const missingEpisodeCover = episodeCover && (cardText.includes("封面缺少")
+      || cardText.includes(missingLabel) || placeholderFiles.some(file => previewBackgroundImage.includes(file)));
     return {
-      ready: Boolean((imageBox || episodeCover) && hasPreview),
+      episodeLabel: card?.querySelector('[class*="-num"]')?.textContent?.trim(),
+      episodeKind: episodeCover ? (vertical ? "portrait" : "landscape") : undefined,
+      ready: Boolean((imageBox || episodeCover) && hasPreview && !missingEpisodeCover),
       hasImageBox: Boolean(imageBox),
       hasPlaceholder: Boolean(root.querySelector(".container .placehold")),
       previewBackgroundImage,
       previewImageSource,
     };
   });
+}
+
+export async function coverSlotState(slot: Locator): Promise<CoverSlotState> {
+  await slot.waitFor({ state: "attached", timeout: 10_000 });
+  const [state] = await slot.evaluateAll(readBaiduCoverStates, baiduEpisodePlaceholderFiles);
+  if (!state) throw new Error("BAIDU_DRAMA_COVER_SLOT_LOST");
+  return state;
 }
 
 async function waitForCoverSlotReady(
@@ -438,7 +468,16 @@ async function uploadCoverSlotAttempt(page: Page, slot: Locator, file: string) {
   const confirm = dialog.getByRole("button", { name: "确认", exact: true }).last();
   await confirm.waitFor({ state: "visible", timeout: 10_000 });
   const confirmDeadline = Date.now() + 60_000;
-  while (!(await confirm.isEnabled().catch(() => false))) {
+  while (true) {
+    // The image picker enables confirmation for failed as well as successful uploads.
+    const enabled = await confirm.isEnabled().catch(() => false);
+    const failedImage = dialog.locator(".image-wrapper .error-text:visible").first();
+    if (await failedImage.isVisible()) {
+      const reason = await failedImage.innerText();
+      const code = /格式|过大|尺寸/.test(reason) ? "UPLOAD_REJECTED" : "UPLOAD_TRANSIENT_FAILURE";
+      throw new Error(`BAIDU_DRAMA_COVER_${code}: file=${file} reason=${reason}`);
+    }
+    if (enabled) break;
     const dialogText = await dialog.innerText().catch(() => "");
     const normalizedDialogText = dialogText.replace(/\s+/g, " ").trim();
     const transientFailure = normalizedDialogText.match(/(?:上传失败|上传出错|网络异常)/)?.[0];
@@ -486,11 +525,9 @@ export async function uploadCoverSlot(
     onRetry?: (message: string) => void;
   } = {},
 ): Promise<BaiduCoverUploadReceipt> {
-  const initialState = await coverSlotState(slot);
-  if (initialState.ready) return { slot, file };
-
   const maximumAttempts = Math.max(1, options.maxAttempts ?? 3);
   for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+    if ((await coverSlotState(slot)).ready) return { slot, file };
     try {
       await uploadCoverSlotAttempt(page, slot, file);
     } catch (error) {

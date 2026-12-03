@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readVideoStreamMetadata, resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
 import path from "node:path";
 import { isTaobaoVideoResolutionFailure, retryFailedTaobaoEpisodes, restartTaobaoBatchForResolution, waitForUploadComplete } from "../../src/automation/episodes.js";
-import { prepareTaobaoEpisodeVideos } from "../../src/shared/local-materials.js";
+import { prepareTaobaoEpisodeVideos, repairTaobaoEpisodeVideo } from "../../src/shared/local-materials.js";
 
 const cacheRoot = path.resolve(import.meta.dirname, "../../../../.cache");
 const browserRoot = path.join(cacheRoot, "playwright-browsers");
@@ -123,6 +126,31 @@ test("repairs and reuploads only the resolution-rejected item, preserving succes
     deleted: (window as any).deleted, uploaded: (window as any).uploaded,
     statuses: Array.from(document.querySelectorAll('.batchItemStatus')).map((node) => node.textContent),
   })), { deleted: ["low-resolution.mp4"], uploaded: ["repaired.mp4"], statuses: ["已上传", "已上传", "已上传"] });
+});
+
+test("repairs the bitrate rejection from Taobao and reuploads the verified copy only", async (t) => {
+  const reason = "当前视频码率1498Kbps，请上传高于1500Kbps的文件以获取更多分发曝光";
+  const { page, files } = await uploadFixture(t, reason, false, true);
+  const original = files[1];
+  await promisify(execFile)(resolveFfmpegExecutablePath(), [
+    "-y", "-f", "lavfi", "-i", "color=s=1088x1088:r=24:d=5", "-c:v", "libx264", original,
+  ]);
+  const before = await readVideoStreamMetadata(original);
+  assert.ok(before.videoBitrateKbps < 1500);
+  const failed = await waitForUploadComplete(page, files, {}, true);
+  const prepared = { uploadDir: path.dirname(original), files: [] as string[] };
+  await retryFailedTaobaoEpisodes(page, files, failed.failedFileNames, {}, async (file, minimumVideoBitrateKbps) => {
+    assert.equal(file, original);
+    assert.equal(minimumVideoBitrateKbps, 1501);
+    return repairTaobaoEpisodeVideo(file, prepared, {}, { minimumVideoBitrateKbps });
+  });
+  assert.notEqual(files[1], original);
+  assert.deepEqual(await readVideoStreamMetadata(original), before);
+  assert.ok((await readVideoStreamMetadata(files[1])).videoBitrateKbps > 1500);
+  assert.deepEqual(prepared.files, [files[1]]);
+  assert.deepEqual(await page.evaluate(() => [(window as any).deleted, (window as any).uploaded]),
+    [["low-resolution.mp4"], ["low-resolution.mp4"]]);
+  assert.deepEqual((await waitForUploadComplete(page, files, {})).failedFileNames, []);
 });
 
 test("an automatic resolution dialog reaches per-item repair instead of terminating the batch", async (t) => {

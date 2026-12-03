@@ -30,7 +30,6 @@ import { integerSetting } from "../shared/settings-value.js";
 import type { CleanupBaiduNetdiskResource, EnsureBaiduNetdiskResource } from "./runtime.js";
 import {
   getWechatOwnershipRequirements,
-  loadWechatOwnershipMaterials,
   prepareWechatProductionProofMaterials,
 } from "../shared/production-proof-materials.js";
 import { prepareWechatPosterMaterials } from "../shared/poster-materials.js";
@@ -358,11 +357,6 @@ export class TaskWorkerPool {
         );
         await validateLocalEpisodeVideos(playletConfig);
         await prepareWechatPosterMaterials(playletConfig);
-        const ownershipMaterials = await loadWechatOwnershipMaterials(playletConfig);
-        const aiProductionProofFiles = await prepareWechatAiProductionProofMaterials(
-          playletConfig,
-          ownershipMaterials,
-        );
         const productionProofFiles = await prepareWechatProductionProofMaterials(
           playletConfig,
           this.ownershipAiClient,
@@ -372,6 +366,9 @@ export class TaskWorkerPool {
             ...progress,
           }),
           this.classifyOwnershipLocally,
+        );
+        const aiProductionProofFiles = await prepareWechatAiProductionProofMaterials(
+          playletConfig, productionProofFiles.map(file => ({ file })),
         );
         await prepareWechatImageUploadMaterials({
           config: playletConfig,
@@ -575,6 +572,7 @@ export class TaskWorkerPool {
           resourceName: claimedAccountTask.originalTitle,
           localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
           episodeCount: playletConfig.playlet.episodeCount,
+          discoverProofs: "ownership",
           requiredOwnership: getWechatOwnershipRequirements(),
           requiredPosterImages: 1,
           posterFallback: {

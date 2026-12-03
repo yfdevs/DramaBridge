@@ -117,16 +117,35 @@ export async function openKuaishouBrowserContext(userDataDir: string, options: {
     const pages = new Set<Page>(entry.users === 0 ? entry.context.pages() : []);
     entry.users++;
     let closing: Promise<void> | undefined;
+    let released = false;
+    const flushBeforeClose = async () => {
+      // Keep the last atomic snapshot if Chromium stops answering storageState.
+      // Closing the context also releases the pending Playwright request.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([entry.flush(), new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("关闭浏览器时保存登录凭证超时")), 10_000);
+        })]);
+      } catch (error) {
+        options.onError?.(error);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     const listeners: Array<{ event: string; listener: (...args: any[]) => void }> = [];
     const close = () => closing ??= (async () => {
-      for (const { event, listener } of listeners) entry.context.off(event as "close", listener);
-      entry.users--;
+      if (!released) {
+        released = true;
+        for (const { event, listener } of listeners) entry.context.off(event as "close", listener);
+        entry.users--;
+      }
+      if (entry.closed) return;
       if (entry.users === 0 && !entry.closed) {
         entry.closing = (async () => {
           entry.dispose();
           // Chromium may clear session cookies as the final page closes. The
           // last snapshot must be captured before closing pages, never after.
-          try { await entry.flush(); }
+          try { await flushBeforeClose(); }
           finally {
             await Promise.all([...pages].map(page => page.close().catch(() => undefined)));
             await entry.context.close();
@@ -134,17 +153,25 @@ export async function openKuaishouBrowserContext(userDataDir: string, options: {
         })();
         await entry.closing;
       } else {
-        try { await entry.flush(); } catch (error) { options.onError?.(error); }
+        await flushBeforeClose();
         await Promise.all([...pages].map(page => page.close().catch(() => undefined)));
       }
-    })();
+    })().catch(error => {
+      closing = undefined;
+      throw error;
+    });
     const scoped = new Proxy(entry.context, {
       get(target, property) {
         if (property === "close") return close;
         if (property === "pages") return () => [...pages].filter(page => !page.isClosed());
         if (property === "newPage") return async () => {
-          if (closing) throw new Error("快手浏览器会话已停止");
-          const page = await target.newPage(); pages.add(page);
+          if (released) throw new Error("快手浏览器会话已停止");
+          const page = await target.newPage();
+          if (released) {
+            await page.close().catch(() => undefined);
+            throw new Error("快手浏览器会话已停止");
+          }
+          pages.add(page);
           page.once("close", () => pages.delete(page));
           return page;
         };

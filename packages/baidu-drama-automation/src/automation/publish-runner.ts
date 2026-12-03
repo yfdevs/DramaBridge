@@ -7,9 +7,10 @@ import {
 import type { Page } from "playwright";
 import type { BaiduDramaRuntimeOptions, ClaimedBaiduDramaTask } from "../shared/types.js";
 import { baiduDramaLocalRoot, baiduDramaResourceName } from "../shared/resources.js";
-import { BAIDU_DRAMA_CREATE_URL } from "../shared/constants.js";
+import { BAIDU_DRAMA_CREATE_URL, BAIDU_EPISODE_COVER_VALIDATION_MESSAGE } from "../shared/constants.js";
 import { errorLog, log } from "../shared/logger.js";
 import { waitForBaiduDramaCreatePageReady } from "./browser-session.js";
+import { createEpisodeCoverFileResolver } from "./episode-cover-files.js";
 import { ensureBaiduEpisodeCovers } from "./episode-covers.js";
 import {
   assertNoBaiduFormError,
@@ -283,11 +284,12 @@ async function fillDramaInformation(
     ));
 }
 
-async function uploadEpisodes(
+async function withUploadedEpisodes(
   page: Page,
   task: ClaimedBaiduDramaTask,
   options: BaiduDramaRuntimeOptions,
   runAction: BaiduAutomationAction,
+  afterUpload: (prepared: Awaited<ReturnType<typeof prepareEpisodeUploadFiles>>) => Promise<void>,
 ) {
   const uploadRootDir = options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets");
   await mkdir(uploadRootDir, { recursive: true });
@@ -384,6 +386,7 @@ async function uploadEpisodes(
         );
       },
     );
+    await afterUpload(prepared);
   } finally {
     await cleanupEpisodeUploadFiles(prepared);
   }
@@ -407,7 +410,8 @@ export async function submitBaiduDramaForReview(
     captchaTimeoutMs?: number;
     pollIntervalMs?: number;
   } = {},
-) {
+  repairRejectedCovers?: () => Promise<void>,
+): Promise<void> {
   const settleMs = timing.settleMs ?? postSubmitSettleMs;
   const resultTimeoutMs = timing.resultTimeoutMs ?? submitResultTimeoutMs;
   const captchaTimeoutMs = timing.captchaTimeoutMs ?? manualCaptchaTimeoutMs;
@@ -478,7 +482,16 @@ export async function submitBaiduDramaForReview(
       }
     }
 
-    await assertNoBaiduFormError(page, "提交短剧审核");
+    try {
+      await assertNoBaiduFormError(page, "提交短剧审核");
+    } catch (error) {
+      const messages = errorMessage(error).replace(/^BAIDU_DRAMA_FORM_ERROR: 提交短剧审核: /, "").split("；");
+      if (!repairRejectedCovers || !messages.every(message => message.trim() === BAIDU_EPISODE_COVER_VALIDATION_MESSAGE)) throw error;
+      await page.getByText(BAIDU_EPISODE_COVER_VALIDATION_MESSAGE, { exact: true }).filter({ visible: true }).first()
+        .waitFor({ state: "hidden", timeout: 15_000 });
+      await repairRejectedCovers();
+      return submitBaiduDramaForReview(page, options, timing);
+    }
     await page.waitForTimeout(pollIntervalMs);
   }
 
@@ -508,20 +521,22 @@ export async function runBaiduDramaPublishTask(
     await runAction("短剧信息确认弹窗点击确定", () => confirmBaiduDramaInformation(page));
     await runAction("等待上传视频内容页面就绪", () =>
       page.getByText("上传视频内容", { exact: true }).first().waitFor({ state: "visible", timeout: 15_000 }));
-    await uploadEpisodes(page, task, options, runAction);
-    await runAction("检查并补齐所有章节的横版、竖版封面", async () => {
+    await withUploadedEpisodes(page, task, options, runAction, async (prepared) => {
       const portrait = task.playlet.localPortraitCoverFile ?? task.playlet.localCoverFile;
       const landscape = task.playlet.localLandscapeCoverFile ?? task.playlet.localCoverFile;
       if (!portrait || !landscape) throw new Error("BAIDU_DRAMA_COVER_FILE_REQUIRED");
-      await ensureBaiduEpisodeCovers(page, task.playlet.episodeCount, { portrait, landscape }, {
-        onRepair: (message) => log(options, `[baidu-drama] ${message}`, undefined, "automation"),
-      });
+      const onRepair = (message: string) => log(options, `[baidu-drama] ${message}`, undefined, "automation");
+      const resolveFile = createEpisodeCoverFileResolver(prepared, { portrait, landscape }, onRepair);
+      const checkCovers = (afterRejection: boolean) => ensureBaiduEpisodeCovers(
+        page, task.playlet.episodeCount, { portrait, landscape }, { onRepair, resolveFile, afterRejection },
+      );
+      await runAction("检查并补齐所有章节的横版、竖版封面", () => checkCovers(false));
+      if (!task.playlet.submit) {
+        throw new Error("BAIDU_DRAMA_SUBMIT_DISABLED: 任务设置为不提交审核，不能报告为提交成功");
+      }
+      await runAction("提交短剧审核并确认结果", () =>
+        submitBaiduDramaForReview(page, options, {}, () => checkCovers(true)));
     });
-
-    if (!task.playlet.submit) {
-      throw new Error("BAIDU_DRAMA_SUBMIT_DISABLED: 任务设置为不提交审核，不能报告为提交成功");
-    }
-    await runAction("提交短剧审核并确认结果", () => submitBaiduDramaForReview(page, options));
     log(
       options,
       "[baidu-drama] 发布脚本完成：已提交审核",

@@ -115,6 +115,7 @@ export async function executeKuaishouClaimedTask<T>(options: {
 }
 
 export async function flushPendingKuaishouReports(options: {
+  signal?: AbortSignal;
   store: KuaishouExecutionStore;
   apiBaseUrl: string;
   accountId: string;
@@ -122,6 +123,7 @@ export async function flushPendingKuaishouReports(options: {
   onError?: (message: string) => void;
 }) {
   for (const record of options.store.list(options.apiBaseUrl, options.accountId)) {
+    if (options.signal?.aborted) return;
     if (record.phase !== "report-pending" || !record.report) continue;
     try {
       await reportKuaishouAccountTaskApi({

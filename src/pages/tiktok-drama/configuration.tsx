@@ -20,7 +20,7 @@ const emptyConfig: TiktokDramaCenterConfig = {
 const sections: ConfigSectionDefinition<TiktokDramaCenterConfig>[] = [
   {
     title: "转存任务",
-    description: "在全局配置的“任务服务”中设置连接信息",
+    description: "程序按此间隔读取 Folio 的「TikTok 转存」表",
     fields: [
 
       { key: "netdiskPollSeconds", label: "任务检查间隔", type: "number", min: 10, suffix: "秒" },

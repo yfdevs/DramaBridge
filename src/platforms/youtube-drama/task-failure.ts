@@ -36,6 +36,16 @@ export function youtubeTaskFailure(task: YoutubeTask): YoutubeTaskFailure | null
   const attempt = (task.logs ?? "").split("开始 / 恢复任务").pop() ?? "";
   const source = generic ? attempt : task.error;
   const quotaSource = [saved?.detail, source, saved ? attempt : ""].filter(Boolean).join("\n");
+  if (/网页上传结果待核对/.test(quotaSource)) {
+    return {
+      ...saved,
+      code: "BROWSER_UPLOAD_UNCONFIRMED",
+      title: "网页上传结果待核对",
+      reason: "已取得视频编号，尚未确认保存结果",
+      action: "在所选频道核对视频后重试原任务，程序会用已记录的视频编号核对上传结果",
+      stage: "uploading",
+    };
+  }
   if (/video uploads per day/i.test(quotaSource)) {
     return {
       ...saved,

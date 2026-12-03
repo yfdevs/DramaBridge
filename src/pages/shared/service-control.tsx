@@ -7,7 +7,9 @@ import { Button } from "@/components/ui/button";
 
 type RuntimeStatus = {
   running: boolean;
+  serviceAction?: ServiceAction | null;
 };
+type ServiceAction = "start" | "stop" | "restart";
 
 const GLOBAL_DIRECTORIES_REQUIRED_ERROR_CODE = "GLOBAL_APP_DIRECTORIES_REQUIRED";
 
@@ -38,7 +40,10 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
   successMessage: (status: TStatus) => string;
 }) {
   const [status, setStatus] = useState<TStatus>(initialStatus);
-  const [pendingAction, setPendingAction] = useState<"start" | "stop" | null>(null);
+  const [localAction, setPendingAction] = useState<ServiceAction | null>(null);
+  const pendingAction = localAction ?? status.serviceAction ?? null;
+  const activeAction = useRef<ServiceAction | null>(null);
+  const revision = useRef(0);
   const statusRefreshInFlightRef = useRef(false);
 
   const applyStatus = (nextStatus: TStatus) => {
@@ -47,12 +52,14 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
 
   const refreshStatus = useCallback(
     async (silent = false) => {
-      if (statusRefreshInFlightRef.current) return;
+      if (statusRefreshInFlightRef.current || activeAction.current) return;
 
       statusRefreshInFlightRef.current = true;
 
       try {
-        applyStatus(await service.status());
+        const requestedAt = revision.current;
+        const nextStatus = await service.status();
+        if (requestedAt === revision.current) applyStatus(nextStatus);
       } catch (error) {
         if (!silent) {
           toast.error("状态刷新失败", {
@@ -67,13 +74,15 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
   );
 
   const toggleService = useCallback(async () => {
-    if (pendingAction) return;
-
-    const action = status.running ? "stop" : "start";
+    if (activeAction.current && !(pendingAction === "stop" && activeAction.current === "stop")) return;
+    const action = pendingAction === "stop" ? "restart" : status.running ? "stop" : "start";
+    const request = ++revision.current;
+    activeAction.current = action;
     setPendingAction(action);
 
     try {
-      const nextStatus = await (status.running ? service.stop() : service.start());
+      const nextStatus = await (action === "stop" ? service.stop() : service.start());
+      if (request !== revision.current) return;
       applyStatus(nextStatus);
       const errors = (nextStatus as TStatus & { accountErrors?: Record<string, string> })
         .accountErrors;
@@ -83,7 +92,8 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
         });
       toast.success(successMessage(nextStatus));
     } catch (error) {
-      const directoryWarning = action === "start" ? globalDirectoriesWarning(error) : null;
+      if (request !== revision.current) return;
+      const directoryWarning = action !== "stop" ? globalDirectoriesWarning(error) : null;
       if (directoryWarning !== null) {
         toast.warning("文件与目录未配置", {
           description: directoryWarning,
@@ -94,8 +104,11 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
         });
       }
     } finally {
-      setPendingAction(null);
-      window.dispatchEvent(new Event("app:service-changed"));
+      if (request === revision.current) {
+        activeAction.current = null;
+        setPendingAction(null);
+        window.dispatchEvent(new Event("app:service-changed"));
+      }
     }
   }, [pendingAction, service, status.running, successMessage]);
 
@@ -137,7 +150,7 @@ export function ServiceControlButtonPage({
   onToggle,
 }: {
   loading: boolean;
-  pendingAction: "start" | "stop" | null;
+  pendingAction: ServiceAction | null;
   running: boolean;
   startLabel?: string;
   stopLabel?: string;
@@ -149,7 +162,7 @@ export function ServiceControlButtonPage({
 }) {
   const connected = Boolean(window.ipcRenderer);
   const label =
-    pendingAction === "start"
+    pendingAction === "restart" ? "正在重启…" : pendingAction === "start"
       ? "正在启动…"
       : pendingAction === "stop"
         ? "正在停止…"
@@ -172,6 +185,11 @@ export function ServiceControlButtonPage({
         >
           <span>{label}</span>
         </Button>
+        {pendingAction === "stop" && (
+          <Button size="sm" variant="outline" disabled={!connected || startDisabled} onClick={onToggle}>
+            停止后重新启动
+          </Button>
+        )}
       </WorkspaceActions>
       <div className={`${managementContentClass} flex-1`}>
         {additionalAction}

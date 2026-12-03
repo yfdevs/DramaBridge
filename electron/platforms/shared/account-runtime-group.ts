@@ -2,6 +2,12 @@ type AccountStatus = { accountId: string; launched: boolean; paused?: boolean };
 type Status = { running: boolean; accounts: AccountStatus[] };
 type Runtime<S extends Status> = { getStatus(): S; stop(): Promise<void> };
 
+export async function stopAccountRuntimes(runtimes: Array<{ stop(): Promise<void> }>) {
+  const results = await Promise.allSettled(runtimes.map(async runtime => runtime.stop()));
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 export function accountIds(value: unknown): string[] {
   if (
     !Array.isArray(value) ||
@@ -37,11 +43,16 @@ export async function createAccountRuntimeGroup<S extends Status>(
       )
         return;
       const previous = runtimes.get(id);
-      if (previous) await previous.stop();
+      if (previous) {
+        await previous.stop();
+        runtimes.delete(id);
+      }
+      if (stopped) throw new Error("服务已停止");
       paused.delete(id);
       const runtime = await factory(id, () => !stopped && !paused.has(id));
       if (stopped) {
-        await runtime.stop();
+        // The group stop waits for this queue and closes the late instance.
+        runtimes.set(id, runtime);
         throw new Error("服务已停止");
       }
       runtimes.set(id, runtime);
@@ -69,25 +80,26 @@ export async function createAccountRuntimeGroup<S extends Status>(
     await Promise.allSettled([...runtimes.values()].map((runtime) => runtime.stop()));
     throw error;
   }
+  async function stopAccount(id: string) {
+    accountIds([id]);
+    const queueKey = id;
+    const operation = (queues.get(queueKey) ?? Promise.resolve()).then(async () => {
+      const runtime = runtimes.get(id);
+      if (!runtime) return;
+      paused.add(id);
+      await runtime.stop();
+      runtimes.delete(id);
+      paused.delete(id);
+      delete accountErrors[id];
+    });
+    const settled = operation.catch(() => undefined);
+    queues.set(queueKey, settled);
+    void settled.then(() => { if (queues.get(queueKey) === settled) queues.delete(queueKey); });
+    return operation;
+  }
   return {
     addAccount,
-    async stopAccount(id: string) {
-      accountIds([id]);
-      const queueKey = id;
-      const operation = (queues.get(queueKey) ?? Promise.resolve()).then(async () => {
-        const runtime = runtimes.get(id);
-        if (!runtime) return;
-        paused.add(id);
-        await runtime.stop();
-        runtimes.delete(id);
-        paused.delete(id);
-        delete accountErrors[id];
-      });
-      const settled = operation.catch(() => undefined);
-      queues.set(queueKey, settled);
-      void settled.then(() => { if (queues.get(queueKey) === settled) queues.delete(queueKey); });
-      return operation;
-    },
+    stopAccount,
     setAccountPaused(id: string, value: boolean) {
       if (
         stopped ||
@@ -117,8 +129,8 @@ export async function createAccountRuntimeGroup<S extends Status>(
     },
     async stop() {
       stopped = true;
-      await Promise.all([...queues.values()]);
-      await Promise.allSettled([...runtimes.values()].map((runtime) => runtime.stop()));
+      const ids = new Set([...runtimes.keys(), ...queues.keys()]);
+      await stopAccountRuntimes([...ids].map(id => ({ stop: () => stopAccount(id) })));
       paused.clear();
     },
   };

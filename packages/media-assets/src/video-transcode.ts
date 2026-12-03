@@ -76,6 +76,7 @@ export type EnsureVideoMinimumDimensionsRequest = {
   outputFile: string;
   minimumWidth: number;
   minimumHeight: number;
+  forceTranscode?: boolean;
   minimumVideoBitrateKbps?: number;
   playbackSpeed?: number;
   minimumDurationSeconds?: number;
@@ -504,7 +505,7 @@ export async function ensureVideoMinimumDimensions(
   if (metadata && metadata.durationSeconds / speed < minimumDuration) {
     throw new Error(`${path.basename(request.inputFile)}：原时长${metadata.durationSeconds.toFixed(2)}秒，${speed}倍速后仅${(metadata.durationSeconds / speed).toFixed(2)}秒，仍不足${minimumDuration}秒，请更换完整素材`);
   }
-  if (source.width >= minimumWidth && source.height >= minimumHeight && speed === 1
+  if (!request.forceTranscode && source.width >= minimumWidth && source.height >= minimumHeight && speed === 1
     && (!metadata || metadata.videoBitrateKbps >= minimumBitrate)) {
     return { file: request.inputFile, source, output: source, transcoded: false };
   }
@@ -515,7 +516,7 @@ export async function ensureVideoMinimumDimensions(
   await rm(temporaryOutput, { force: true }).catch(() => undefined);
   request.onLog?.(
     `[video-dimensions] ${path.basename(request.inputFile)} ${source.width}x${source.height} ` +
-      `不符合最小 ${minimumWidth}x${minimumHeight}，开始转换`,
+      `转换目标：最小 ${minimumWidth}x${minimumHeight}${minimumBitrate ? `，视频码率至少 ${minimumBitrate} Kbps` : ""}`,
   );
   try {
     await runFfmpeg([
@@ -1161,4 +1162,12 @@ export async function prepareEpisodeVideos(options: {
       onLog: options.onLog,
     })),
   })));
+}
+
+/** Decode one frame for image formats the platform uploader cannot send directly. */
+export async function convertProofImageToJpeg(inputFile: string, outputFile: string) {
+  await mkdir(path.dirname(outputFile), { recursive: true });
+  await runFfmpeg(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", "file,pipe",
+    "-f", "image2", "-pattern_type", "none", "-i", inputFile, "-frames:v", "1", "-q:v", "2", outputFile], {});
+  return outputFile;
 }

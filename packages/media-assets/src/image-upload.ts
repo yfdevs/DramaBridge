@@ -1,6 +1,8 @@
 import path from "node:path";
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
+import { convertProofImageToJpeg } from "./video-transcode.js";
 import { copyAiImageSource } from "@dramabridge/ai";
 
 export type ImageUploadPolicy = {
@@ -592,4 +594,24 @@ export async function compressImageForUpload(options: {
     },
     onLog: options.onLog,
   });
+}
+
+export async function prepareEngineeringImage(input: string, output: string) {
+  const decoder = sharp(input, { failOn: "error" });
+  const metadata = await decoder.metadata().catch(() => undefined);
+  if (metadata?.format === "png" && /\.png$/i.test(input)
+    || metadata?.format === "jpeg" && /\.jpe?g$/i.test(input)) return input;
+  await mkdir(path.dirname(output), { recursive: true });
+  const temporary = output + "." + randomUUID() + ".jpg";
+  try {
+    if (metadata) {
+      await decoder.rotate().flatten({ background: "white" }).jpeg({ quality: 95 }).toFile(temporary);
+    } else {
+      await convertProofImageToJpeg(input, temporary);
+    }
+    await rename(temporary, output);
+    return output;
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }

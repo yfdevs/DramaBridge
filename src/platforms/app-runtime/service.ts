@@ -43,6 +43,7 @@ export type AppUpdateState =
   | "checking"
   | "available"
   | "not-available"
+  | "cancelling"
   | "downloading"
   | "downloaded"
   | "installing"
@@ -78,6 +79,7 @@ export type AppUpdateSource = {
 };
 
 export type AppUpdateStatus = {
+  revision: number;
   state: AppUpdateState;
   supported: boolean;
   enabled: boolean;

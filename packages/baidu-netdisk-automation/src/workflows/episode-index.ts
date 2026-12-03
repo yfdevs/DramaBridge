@@ -1,7 +1,9 @@
 /** Shared by cloud transfer and download scans; serialized into the share page. */
 export function matchBaiduEpisodeIndex(filename: string): number | undefined {
   const stem = String(filename || '').replace(/\.[^.]+$/, '').trim();
-  const match = stem.match(/第\s*(\d+)\s*集/)
+  // Editors often prefix exports with a project date, e.g. 10月11日 (3)(1)-46.
+  const datedExport = stem.match(/^(?:\d{4}年)?\d{1,2}月\d{1,2}[日号].*[-_]\s*(\d{1,4})$/u);
+  const match = datedExport ?? stem.match(/第\s*(\d+)\s*集/)
     ?? stem.match(/^(?:ep|episode|e)[\s._-]*(\d+)$/i)
     ?? stem.match(/[（(]\s*(\d{1,4})\s*[）)]\s*$/)
     ?? stem.match(/^(?:ep|episode|e)[\s._-]*(\d{1,4})(?=[\s._—–-]+\S)/i)

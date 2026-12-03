@@ -76,6 +76,7 @@ export type WeiboDramaRuntimeOptions = {
     localEpisodeVideoRoot: string;
     episodeCount: number;
     requiredPosterImages?: number;
+    discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
     forceAssetDownload?: boolean;
     mergeOwnershipMaterials?: boolean;

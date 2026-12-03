@@ -6,7 +6,7 @@ import type { DramaAiClient } from "@dramabridge/ai";
 import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
 import sharp from "sharp";
 import { isMaterialVisionShadowEnabled, observeMaterialVision } from "./material-vision-shadow.js";
-export { classifyMaterialImage, compareMaterialImages, selectVisualPosters, testLocalImageRecognition } from "./material-vision.js";
+export { classifyMaterialImage, compareMaterialImages, hasStoryboardEditorControls, selectVisualPosters, testLocalImageRecognition } from "./material-vision.js";
 export { configureMaterialVisionShadow } from "./material-vision-shadow.js";
 import { isDedicatedPosterDirectory, isExplicitPosterFileName, recognizePosterCandidates } from "./poster-recognition.js";
 export { inspectImageGeneration, classifyImageGenerationMetadata } from "./image-forensics.js";
@@ -14,7 +14,8 @@ export { recognizePosterCandidates } from "./poster-recognition.js";
 export { ensureRenamedPortraitPoster, ensureRenamedPortraitPosters, renamedPortraitPosterRecipe } from "./renamed-portrait-poster.js";
 export { cinematicPosterArtDirection } from "./poster-art-direction.js";
 
-import { classifyOwnershipProjectProofScreenshotWithAi } from "./ownership-project-proof-ai.js";
+import { classifyOwnershipProjectProofContent, listClassifiedEngineeringImages } from "./engineering-images.js";
+export { classifyOwnershipProjectProofContent, listClassifiedEngineeringImages } from "./engineering-images.js";
 import { removePathWithRetry, retryFileSystemOperation } from "./filesystem-retry.js";
 import { readVideoDurationSeconds } from "./video-transcode.js";
 
@@ -121,6 +122,7 @@ export {
 } from "./video-transcode.js";
 export {
   compressImageForUpload,
+  prepareEngineeringImage,
   prepareImageForUpload,
   prepareContainedImageVariant,
   prepareCroppedImageVariant,
@@ -185,6 +187,7 @@ const nonRetryableBaiduNetdiskResourceErrorPatterns = [
   "BAIDU_NETDISK_CLIENT_RESTART_REQUIRED",
   "BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION",
   "[poster-candidates-ambiguous]",
+  "[remote-episode-content-duplicate]",
   "不是可用百度网盘 CDP",
   "百度网盘 CDP 核心页面不可用",
   "分享文本中没有找到百度网盘链接",
@@ -574,14 +577,7 @@ export async function listLocalOwnershipMaterials(options: {
     : deduplicateImagesByContent(result);
 }
 
-// Cloud vision calls can be slower on first use and multiple proof images are
-// classified sequentially. Keep a batch guard without aborting valid work on
-// ordinary network latency.
-const ownershipProjectProofClassificationTimeoutMs = 5 * 60_000;
-
-const ownershipProjectProofClassificationCache = new Map<string, OwnershipProjectProofKind>();
-const ownershipProjectProofAiClassificationVersion = "content-v7-cropped-jianying-workspace";
-
+// A label for preserving original filenames during transfer. Selection uses the image itself.
 export function classifyOwnershipProjectProofName(
   name: string,
 ): OwnershipProjectProofKind | undefined {
@@ -594,47 +590,12 @@ export function classifyOwnershipProjectProofName(
   return undefined;
 }
 
-async function classifyOwnershipProjectProofContent(
-  file: string,
-  aiClient?: DramaAiClient,
-  classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>,
-  onSource?: (source: "local" | "ai") => void,
-) {
-  if (classifyLocally) {
-    const localKind = await Promise.resolve().then(() => classifyLocally(file)).catch(() => "unknown" as const);
-    if (localKind === "jianying" || localKind === "juchuang") {
-      onSource?.("local");
-      return localKind;
-    }
-  }
-  if (!aiClient) throw new Error("OWNERSHIP_PROJECT_PROOF_AI_CLIENT_REQUIRED");
-  onSource?.("ai");
-  const fileStat = await stat(file);
-  const cacheKey = `${path.resolve(file).toLowerCase()}#${fileStat.size}#${fileStat.mtimeMs}#${ownershipProjectProofAiClassificationVersion}`;
-  const cached = ownershipProjectProofClassificationCache.get(cacheKey);
-  if (cached) return cached;
-
-  const kind = await classifyOwnershipProjectProofScreenshotWithAi(file, aiClient);
-  if (ownershipProjectProofClassificationCache.size >= 512) {
-    const oldest = ownershipProjectProofClassificationCache.keys().next().value;
-    if (oldest) ownershipProjectProofClassificationCache.delete(oldest);
-  }
-  if (kind !== "unknown") ownershipProjectProofClassificationCache.set(cacheKey, kind);
-  return kind;
-}
-
 export async function classifyOwnershipProjectProof(
   file: string,
-  nameHint = path.basename(file),
+  _nameHint = path.basename(file),
   aiClient?: DramaAiClient,
   classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>,
 ): Promise<OwnershipProjectProofKind> {
-  // Keep all source directory labels in the hint. Baidu resources often split
-  // proof images into nested folders such as 权属文件/剪映工程图/截图/1.png,
-  // where the immediate parent and filename contain no platform label.
-  const namedKind = classifyOwnershipProjectProofName(`${file}/${nameHint}`);
-  if (namedKind) return namedKind;
-
   return classifyOwnershipProjectProofContent(file, aiClient, classifyLocally);
 }
 
@@ -710,7 +671,7 @@ export async function findOwnershipProjectProofFiles(options: {
   aiClient?: DramaAiClient;
   filesPerKind?: number | { jianying: number; juchuang: number };
   classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>;
-  /** Use explicit source labels before cloud vision; other callers retain content-first behavior. */
+  /** @deprecated Source labels do not establish image content. */
   preferNamedKinds?: boolean;
   onClassificationProgress?: (progress: {
     completed: number;
@@ -721,96 +682,14 @@ export async function findOwnershipProjectProofFiles(options: {
     total: number;
   }) => void;
 }): Promise<OwnershipProjectProofSelection> {
-  const materials = await listLocalOwnershipMaterials({
-    root: options.root,
-    resourceName: options.resourceName,
-    deduplicateByContent: true,
-  });
-  const groupedCandidates = new Map<string, LocalOwnershipMaterialFile[]>();
-  for (const material of materials.sort(ownershipProjectProofOrder)) {
-    const directory = path.dirname(material.file).toLowerCase();
-    const group = groupedCandidates.get(directory) ?? [];
-    group.push(material);
-    groupedCandidates.set(directory, group);
-  }
-  // Try two screenshots per directory before exhausting any single directory.
-  // A named 剪映 folder may contain many images while the AI proof is elsewhere.
-  const candidates: LocalOwnershipMaterialFile[] = [];
-  const groups = [...groupedCandidates.values()];
-  const largestGroup = Math.max(0, ...groups.map((group) => group.length));
-  for (let offset = 0; offset < largestGroup; offset += 2) {
-    for (const group of groups) candidates.push(...group.slice(offset, offset + 2));
-  }
-  const filesPerKind = ownershipProjectProofCounts(options.filesPerKind ?? 2);
-  const classified: ClassifiedOwnershipProjectProof[] = [];
-  const deadline = Date.now() + ownershipProjectProofClassificationTimeoutMs;
-  let classificationSource: "name" | "local" | "ai";
-  const classifyBeforeDeadline = async (material: LocalOwnershipMaterialFile) => {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new Error(
-        `[ownership-project-proof-ai-timeout] 权属工程截图识别超过 ${
-          ownershipProjectProofClassificationTimeoutMs / 1_000
-        } 秒`,
-      );
-    }
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error(
-        `[ownership-project-proof-ai-timeout] 权属工程截图识别超时：${material.file}`,
-      )), remainingMs);
-    });
-    return Promise.race([
-      options.aiClient || options.classifyLocally
-        ? classifyOwnershipProjectProofContent(material.file, options.aiClient, options.classifyLocally, source => { classificationSource = source; })
-        : classifyOwnershipProjectProof(material.file, material.name),
-      timeoutPromise,
-    ]).finally(() => {
-      if (timeout) clearTimeout(timeout);
-    });
-  };
-  // Start shadow inference while the existing name/OCR/cloud classifier runs.
-  // Retain the files until the comparison is logged, including legacy failures.
-  const proofRoot = playletDir(options.root, options.resourceName);
-  const shadowInputs = isMaterialVisionShadowEnabled() ? await listLocalOwnershipMaterials({
-    root: options.root, resourceName: options.resourceName, includePortraitImages: true, deduplicateByContent: false,
-  }).catch(() => materials) : [];
-  const ruleFiles: string[] = [];
-  const shadow = observeMaterialVision("ownership", proofRoot, shadowInputs.map(x => x.file), ruleFiles, options.resourceName, true);
-  try {
-    for (const material of candidates) {
-      // Prefer the individual filename over an inherited folder label, and avoid
-      // unrelated platform words on ancestor paths outside the resource directory.
-      const namedKind = options.preferNamedKinds
-        ? classifyOwnershipProjectProofName(material.name) ?? classifyOwnershipProjectProofName(
-          path.relative(playletDir(options.root, options.resourceName), material.file),
-        )
-        : undefined;
-      classificationSource = "name";
-      const kind = namedKind ?? await classifyBeforeDeadline(material);
-      classified.push({
-        material,
-        kind,
-      });
-      options.onClassificationProgress?.({
-        completed: classified.length,
-        file: material.file,
-        kind,
-        total: candidates.length,
-        source: classificationSource,
-      });
-      if (
-        classified.filter((item) => item.kind === "jianying").length >= filesPerKind.jianying
-        && classified.filter((item) => item.kind === "juchuang").length >= filesPerKind.juchuang
-      ) break;
-    }
-    const selected = selectOwnershipProjectProofFiles(classified, filesPerKind);
-    ruleFiles.push(...selected.files);
-    return selected;
-  } finally {
-    const finish = await shadow;
+  const classified = await listClassifiedEngineeringImages(options);
+  const selected = selectOwnershipProjectProofFiles(classified, options.filesPerKind ?? 2);
+  if (isMaterialVisionShadowEnabled()) {
+    const finish = await observeMaterialVision("ownership", playletDir(options.root, options.resourceName),
+      classified.map(item => item.material.file), selected.files, options.resourceName, true);
     finish?.();
   }
+  return selected;
 }
 
 export async function listLocalPosterImages(options: {
@@ -821,10 +700,11 @@ export async function listLocalPosterImages(options: {
 }): Promise<LocalPosterImageFile[]> {
   const resourceDir = options.rootIsResourceDir ? options.root : playletDir(options.root, options.resourceName);
   const candidates: LocalPosterImageFile[] = [];
+  const generated: LocalPosterImageFile[] = [];
   const namedDirectoryFiles = new Set<string>();
   for (const dir of await recursiveDirs(resourceDir)) {
     const parts = path.relative(resourceDir, dir).split(path.sep).filter(Boolean);
-    if (parts.some(part => part === dramaPosterOriginalImageDirectoryName || part === dramaPosterTextDirectoryName
+    if (parts.some(part => part === "AI参考帧" || part === dramaPosterOriginalImageDirectoryName || part === dramaPosterTextDirectoryName
       || /ai制作证明|角色头像|人物形象|主形象|演员头像|avatar|^(?:角色|人物|场景|道具)(?:素材|原图|设定|图片|信息)?$/iu.test(part))) continue;
     const screenshots = parts.some(part => /^(?:截图|工程截图|截屏)$/u.test(part));
     const directoryName = path.basename(dir);
@@ -838,8 +718,17 @@ export async function listLocalPosterImages(options: {
       const metadata = await sharp(file).metadata().catch(() => undefined);
       if (!info?.size || !metadata?.width || !metadata.height) continue;
       const swapped = [5, 6, 7, 8].includes(metadata.orientation ?? 1);
-      candidates.push({ file, name: entry.name, size: info.size,
-        width: swapped ? metadata.height : metadata.width, height: swapped ? metadata.width : metadata.height });
+      const candidate = { file, name: entry.name, size: info.size,
+        width: swapped ? metadata.height : metadata.width, height: swapped ? metadata.width : metadata.height };
+      if (parts.length === 1 && directoryName === "海报封面" && path.parse(entry.name).name.endsWith(" - AI海报")) {
+        const manifest = await readFile(path.join(dir, path.parse(entry.name).name + ".json"), "utf8")
+          .then(text => JSON.parse(text)).catch(() => undefined);
+        if (manifest?.fileName === entry.name && manifest.cacheKey && manifest.promptVersion) {
+          generated.push(candidate);
+          continue;
+        }
+      }
+      candidates.push(candidate);
       if (coverDirectory) namedDirectoryFiles.add(file);
     }
   }
@@ -847,6 +736,7 @@ export async function listLocalPosterImages(options: {
     || Number(b.height! > b.width!) - Number(a.height! > a.width!)
     || a.name.localeCompare(b.name, "zh-CN", { numeric: true }) || a.file.localeCompare(b.file));
   const selected = await recognizePosterCandidates(candidates, { root: resourceDir, title: options.resourceName, namedDirectoryFiles });
+  selected.push(...generated);
   return options.includeAllMatches ? selected : selected.slice(0, 1);
 }
 
@@ -1039,6 +929,7 @@ export function selectRequiredOwnershipMaterials(
 
 export async function standardizeOwnershipMaterialsToRoot(options: {
   materials: LocalOwnershipMaterialSet;
+  preserveProductionSource?: boolean;
   requirements: OwnershipMaterialRequirements;
   targetRoot: string;
   resourceName: string;
@@ -1067,7 +958,13 @@ export async function standardizeOwnershipMaterialsToRoot(options: {
       targetDir,
       `${options.resourceName} - ${proofLabel}${proofPosition}${extension}`,
     );
-    if (!sameResolvedPath(material.file, target)) await copyFile(material.file, target);
+    if (!sameResolvedPath(material.file, target)) {
+      await copyFile(material.file, target);
+      if (options.preserveProductionSource) {
+        await writeAiImageSource(target, (await readAiImageSource(material.file))
+          ?? { name: material.name, originalFile: material.file });
+      }
+    }
     const targetStat = await stat(target);
     standardized.push({ ...material, index: position + 1, name: path.basename(target), file: target, size: targetStat.size });
   }

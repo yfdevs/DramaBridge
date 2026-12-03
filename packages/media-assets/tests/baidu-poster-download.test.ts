@@ -132,7 +132,7 @@ for (const portraitCount of [0, 2]) {
     const root = await mkdtemp(path.join(tmpdir(), "ambiguous-root-poster-"));
     try {
       for (let index = 0; index < 2; index++) await sharp({ create: {
-        width: 30, height: index < portraitCount ? 40 : 20, channels: 3, background: "blue",
+        width: portraitCount === 0 && index === 1 ? 60 : 30, height: index < portraitCount ? 40 : 20, channels: 3, background: "blue",
       } }).png().toFile(path.join(root, `${index}.png`));
       await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
         shareText: "https://pan.baidu.com/s/test", resourceName: "剧目", localEpisodeVideoRoot: path.join(root, "out"),
@@ -144,6 +144,7 @@ for (const portraitCount of [0, 2]) {
           assert.match(String(error), /poster-landscape-only/);
           assert.equal((error as { _tag?: string })._tag, "RemoteMaterialValidationError");
           assert.equal((error as { material?: string }).material, "poster");
+          assert.equal((error as { landscapeReferenceFile?: string }).landscapeReferenceFile, path.join(root, "1.png"));
         } else {
           assert.match(String(error), /poster-candidates-ambiguous/);
           assert.match(String(error), /0.png.*1.png/);
@@ -244,4 +245,20 @@ test("same basename from two remote directories preserves both source images and
     const images=await listLocalPosterImages({root:result.localPath,rootIsResourceDir:true,resourceName:"原剧",includeAllMatches:true});
     assert.deepEqual(images.map(x=>[x.width,x.height]),[[80,120],[120,80]]);
   } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test("chooses a higher resolution cover when two labelled posters have unreadable titles", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "duplicate-labelled-covers-"));
+  try {
+    for (const width of [320, 640]) {
+      const dir = path.join(root, String(width));
+      await mkdir(dir);
+      const image = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${width*1.5}"><rect width="100%" height="100%" fill="white"/><text x="20" y="120" font-size="36">ANY TITLE</text></svg>`);
+      await sharp(image).jpeg().toFile(path.join(dir, "封面图.jpg"));
+    }
+    const [cover] = await listLocalPosterImages({ root, rootIsResourceDir: true, resourceName: "归途" });
+    assert.equal(cover?.file, path.join(root, "640", "封面图.jpg"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

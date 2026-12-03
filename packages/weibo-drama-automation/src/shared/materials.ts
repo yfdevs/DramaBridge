@@ -1,13 +1,11 @@
+import { walkFiles } from "@dramabridge/file-utils";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import {
-  classifyOwnershipProjectProof,
-  classifyOwnershipProjectProofName,
+  listClassifiedEngineeringImages,
   isOwnershipDirectoryName,
   isExplicitNonOwnershipImageDirectoryPath,
-  listLocalAiProductionProofFiles,
-  listLocalOwnershipMaterials,
   listLocalPosterImages,
   prepareImageForUpload,
 } from "@dramabridge/media-assets";
@@ -18,63 +16,20 @@ export async function findWeiboOwnershipFiles(
   query: { root: string; resourceName: string },
   options: WeiboDramaRuntimeOptions,
 ) {
-  const images = await listLocalOwnershipMaterials({ ...query, includePortraitImages: true });
-  const aiProofs = await listLocalAiProductionProofFiles(query);
-  const candidates = new Map(
-    [...images, ...aiProofs].map((file) => [path.resolve(file.file), file.file]),
-  );
   const resourceDir = path.join(query.root, query.resourceName);
-  async function scan(dir: string) {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await scan(file);
-        continue;
-      }
-      // The common image scanner intentionally excludes PDFs and single loose screenshots.
-      const relative = path.relative(resourceDir, file);
-      if (/-权属工程文件合成[12]\.jpg$/i.test(entry.name)) continue;
-      if (
-        entry.isFile() &&
-        /\.(pdf|png|jpe?g|webp|bmp)$/i.test(entry.name) &&
-        relative.split(path.sep).some(isOwnershipDirectoryName) &&
-        !isExplicitNonOwnershipImageDirectoryPath(path.relative(resourceDir, dir))
-      )
-        candidates.set(path.resolve(file), file);
-    }
-  }
-  await scan(resourceDir);
-  const selected: Array<{ file: string; kind?: string }> = [];
+  const images = await listClassifiedEngineeringImages({ ...query, includePortraitImages: true,
+    aiClient: options.aiClientFactory?.(), signal: options.signal });
+  const selected: Array<{file: string; kind?: string}> = images.filter(item => item.kind !== "unknown")
+    .map(item => ({ file: item.material.file, kind: item.kind }));
   const seen = new Set<string>();
-  let aiClient: ReturnType<NonNullable<WeiboDramaRuntimeOptions["aiClientFactory"]>> | undefined;
-  for (const file of candidates.values()) {
-    options.signal?.throwIfAborted();
+  for (const file of await walkFiles(resourceDir)) {
+    if (path.extname(file).toLowerCase() !== ".pdf") continue;
     const relative = path.relative(resourceDir, file);
-    if (
-      isExplicitNonOwnershipImageDirectoryPath(path.dirname(relative)) ||
-      /海报|封面|poster|cover/iu.test(path.basename(file))
-    )
-      continue;
-    const fileStat = await stat(file);
-    if (!fileStat.size) continue;
-    const contents = await readFile(file);
-    const digest = createHash("sha256").update(contents).digest("hex");
-    if (seen.has(digest)) continue;
+    if (!relative.split(path.sep).some(part => isOwnershipDirectoryName(part) || /AI制作证明/u.test(part))
+      || isExplicitNonOwnershipImageDirectoryPath(path.dirname(relative))) continue;
+    const digest = createHash("sha256").update(await readFile(file)).digest("hex");
+    if (!seen.has(digest)) selected.push({ file });
     seen.add(digest);
-    let kind = classifyOwnershipProjectProofName(relative);
-    const explicitProof =
-      relative.split(path.sep).some(isOwnershipDirectoryName) || /AI制作证明/iu.test(relative);
-    if (!kind && !explicitProof) {
-      if (!options.aiClientFactory)
-        throw new Error(
-          `WEIBO_DRAMA_OWNERSHIP_RECOGNITION_FAILED: 找到待识别截图 ${relative}，请配置AI识别后重试，不能直接用海报替代`,
-        );
-      aiClient ??= options.aiClientFactory();
-      const classified = await classifyOwnershipProjectProof(file, relative, aiClient);
-      if (classified === "unknown") continue;
-      kind = classified;
-    }
-    selected.push({ file, kind });
   }
   // Include both sources when available; the remaining slots may come from either source.
   const proofs: string[] = [];
@@ -85,7 +40,7 @@ export async function findWeiboOwnershipFiles(
   for (const item of selected) if (!proofs.includes(item.file)) proofs.push(item.file);
   log(
     options,
-    `[weibo-drama] 权属文件识别：候选${candidates.size}个，可用${selected.length}个，选取${Math.min(proofs.length, 5)}个`,
+    `[weibo-drama] 权属文件识别：候选${images.length}个，可用${selected.length}个，选取${Math.min(proofs.length, 5)}个`,
     {
       files: proofs.slice(0, 5).map((file) => path.relative(resourceDir, file)),
     },

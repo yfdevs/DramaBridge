@@ -617,7 +617,7 @@ export function registerPinduoduoDramaPlatformHandlers() {
     },
   );
 
-  ipcMain.handle("pinduoduo-drama:service:status", () => status());
+  ipcMain.handle("pinduoduo-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
 
   ipcMain.handle("pinduoduo-drama:accounts:list", async () => {
     const accounts = await getUploadRecordsRepository().accounts();
@@ -629,12 +629,12 @@ export function registerPinduoduoDramaPlatformHandlers() {
 
   ipcMain.handle("pinduoduo-drama:service:start", async (_event, selectedAccountIds: unknown) => {
     assertGlobalDirectoriesConfigured();
-    const runtime = runtimeController.current;
-    if (runtime && !runtime.getStatus().running) {
-      await runtimeController.stop();
+    const factory = () => startRuntime(selectedAccountIds);
+    if (runtimeController.current && !runtimeController.current.getStatus().running) {
+      await runtimeController.replace(factory);
+    } else {
+      await runtimeController.start(factory);
     }
-
-    await runtimeController.start(() => startRuntime(selectedAccountIds));
     return status();
   });
 

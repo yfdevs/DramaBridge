@@ -87,3 +87,11 @@ test("matches stacked single glyphs but rejects changed titles and separated sea
 test("accepts the printed drama title alongside the promotional subtitle", () => {
   assert.equal(posterTextMatchesTitle("两根野山参", ["两根野山参", "揭穿她的算计"]), true);
 });
+
+test("source-confirmed artwork can use independent OCR fragments from both ends or a detached glyph", () => {
+  assert.equal(posterTextMatchesTitle("别墅里的八口人", ["林家别墅", "别墅里的", "人"], true), true);
+  assert.equal(posterTextMatchesTitle("别墅里的八口人", ["别墅里的", "人"]), false);
+  assert.equal(posterTextMatchesTitle("刀锋遇繁花", ["繁花", "遇", "刀锋繁花"], true), true);
+  assert.equal(posterTextMatchesTitle("刀锋遇繁花", ["繁花", "刀锋繁花"], true), false);
+  assert.equal(posterTextMatchesTitle("别墅里的八口人", ["别墅里的", "人", "第二季"], true), false);
+});

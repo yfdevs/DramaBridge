@@ -33,7 +33,6 @@ import {
   douyinDramaLocalRoot,
   douyinDramaResourceName,
   prepareDouyinDramaResources,
-  localDouyinProjectScreenshots,
 } from "../shared/resources.js";
 import {
   collectDouyinNetdiskMetadataInputs,
@@ -170,11 +169,6 @@ export async function ensureDouyinNetdiskResource(
     throw lastError;
   };
 
-  const localProofsReady = task.playlet.baiduNetdiskRedownload !== true
-    && await localDouyinProjectScreenshots(task, options).then(() => true, error => {
-      if (errorMessage(error).includes("DOUYIN_DRAMA_JIANYING_SCREENSHOTS_REQUIRED")) return false;
-      throw error;
-    });
   const resourceDir = path.join(douyinDramaLocalRoot(options), douyinDramaResourceName(task));
   const needsSynopsis = task.playlet.summary.trim().length < 101;
   const hasLocalSynopsis = needsSynopsis && task.playlet.baiduNetdiskRedownload !== true
@@ -185,14 +179,9 @@ export async function ensureDouyinNetdiskResource(
     resourceName: douyinDramaResourceName(task),
     localEpisodeVideoRoot: douyinDramaLocalRoot(options),
     episodeCount: task.playlet.episodeCount,
-    // The source can place Jianying and Juchuang screenshots in one directory
-    // whose name contains both platform labels. Filename-only classification is
-    // intentionally ambiguous in that case, so the download gate must only wait
-    // for enough ownership images. prepareDouyinDramaResources performs the
-    // definitive image-content classification and still requires four Jianying
-    // screenshots before platform automation starts.
-    requiredOwnership: localProofsReady ? { minimumImages: 0 } : douyinNetdiskOwnershipDownloadRequirements,
-    discoverProofs: localProofsReady ? undefined : "ownership",
+    // Validate the four required Jianying images after visual classification.
+    requiredOwnership: { minimumImages: 0 },
+    discoverProofs: "ownership",
     requiredPosterImages: 1,
     posterFallback: {
       title: task.playlet.title,

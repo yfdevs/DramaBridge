@@ -19,6 +19,8 @@ const [
     advanceTencentHuolongWizard,
     submitTencentHuolongVideos,
     fillTencentHuolongPeriod,
+    chooseTheme,
+    submitAndOpenVideoStep,
   },
   {
     tencentHuolongAiCreationDeclarationFile,
@@ -88,7 +90,44 @@ test("wizard advances once and waits for the expected step, preserving validatio
     await advanceTencentHuolongWizard(page, "micro_series_mode", {}, 2000);
     assert.equal(await page.evaluate(() => (window as any).clicks), 1);
     await page.setContent(`<button>下一步</button><div role="alert">请填写专辑集数</div>`);
-    await assert.rejects(advanceTencentHuolongWizard(page, "budget_str", {}, 100), /WIZARD_STEP_NOT_READY.*请填写专辑集数/);
+    await assert.rejects(advanceTencentHuolongWizard(page, "budget_str", {}, 1000), /WIZARD_STEP_NOT_READY.*请填写专辑集数/);
+  } finally { await page.close(); }
+});
+
+test("subtitle validation repairs just the rejected field and retries the wizard once", async () => {
+  const page = await browser.newPage();
+  try {
+    for (const [original, repaired, acceptsRepair] of [
+      ["沈·悦逆袭人生", "沈悦逆袭人生", true],
+      ["Alice逆袭人生", "爱丽丝逆袭人生", true],
+      ["Alice逆袭人生", "爱丽丝逆袭人生", false],
+    ] as const) {
+      await page.setContent(`<div data-field-name="second_title"><input value="${original}"></div>
+        <div role="alert" hidden>副标题存在特殊字符</div><button>下一步</button>
+        <script>window.clicks=0;document.querySelector('button').onclick=()=>{
+          window.clicks++;
+          if (${acceptsRepair} && document.querySelector('input').value==='${repaired}') {
+            document.querySelector('button').outerHTML='<div data-field-name="micro_series_mode">合作模式</div>';
+          } else document.querySelector('[role=alert]').hidden=false;
+        };</script>`);
+      let calls = 0;
+      const advance = advanceTencentHuolongWizard(page, "micro_series_mode", {
+        aiClient: {
+          async generateText({ prompt }) {
+            calls++;
+            assert.ok(prompt.includes(original) && prompt.includes("副标题存在特殊字符"));
+            return { text: repaired, finishReason: "stop", model: "test" };
+          },
+          async generateImage() { throw new Error("unexpected image generation"); },
+          async analyzeImages() { throw new Error("unexpected image analysis"); },
+        },
+      }, 1000);
+      if (acceptsRepair) await advance;
+      else await assert.rejects(advance, error => error instanceof Error && !error.cause && /副标题存在特殊字符/.test(error.message));
+      assert.equal(calls, 1);
+      assert.equal(await page.locator("input").inputValue(), repaired);
+      assert.equal(await page.evaluate(() => (window as any).clicks), 2);
+    }
   } finally { await page.close(); }
 });
 
@@ -126,11 +165,103 @@ test("accepts the submitted album detail only with the full expected episode cou
   } finally { await page.close(); }
 });
 
-test("submits 60 then 10 episodes through the same album detail and verifies both counts", async () => {
+test("reconciles a stuck upload tab with the persisted album before reporting its batch result", async () => {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const upload = "https://huolong.test/kairos/publish/cid/vid?batch=1&cid=sample";
+  let persisted = 59;
+  let underReview = false;
+  let redirect = false;
+  let clicks = 0;
+  try {
+    await page.exposeFunction("recordSubmit", () => { clicks++; });
+    await context.route("https://huolong.test/**", route => {
+      const url = new URL(route.request().url());
+      if (redirect && url.pathname === "/kairos/list/sample") {
+        return route.fulfill({ status: 302, headers: { location: "/kairos/list/other" } });
+      }
+      const body = url.pathname.includes("/publish")
+        ? '<button dt-mpid="video_submit_click" onclick="recordSubmit()">提交</button>'
+        : `<main>专辑正片数：${persisted}/75 ${underReview ? "专辑内容审核中" : "草稿"}</main>`;
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body });
+    });
+    const submit = () => submitTencentHuolongVideos(page, {}, { cid: "sample", saved: 60, total: 75 }, 400);
+    await page.goto(upload);
+    await assert.rejects(submit(), /详情页显示59\/75/);
+    assert.equal(page.url(), upload);
+    persisted = 75;
+    await assert.rejects(submit(), /详情页显示75\/75/);
+    underReview = true;
+    redirect = true;
+    await assert.rejects(submit(), /VIDEO_SUBMIT_FAILED/);
+    redirect = false;
+    assert.equal(await submit(), 75);
+    assert.equal(new URL(page.url()).pathname, "/kairos/list/sample");
+    await page.goto(upload);
+    persisted = 60;
+    underReview = false;
+    assert.equal(await submit(), 60);
+    assert.equal(new URL(page.url()).pathname, "/kairos/list/sample");
+    assert.equal(clicks, 5);
+    assert.deepEqual(context.pages(), [page]);
+  } finally { await context.close(); }
+});
+
+test("saves the confirmation and Tencent business rejection in the failure bundle", async () => {
+  const { captureAutomationFailureDiagnostics } = await import("@dramabridge/automation-logging");
+  const { episodeSubmitDetails } = await import("../../src/automation/episode-submit-trace.js");
+  const directory = await mkdtemp(path.join(tmpdir(), "huolong-submit-diagnostics-"));
+  const page = await browser.newPage();
+  const endpoint = "/trpc.creator_center.backend.VideoFusion/BatchSubmitVideo";
+  try {
+    await page.route("https://mp.v.qq.com/**", route => route.request().method() === "POST"
+      ? route.fulfill({ json: { code: 123, message: "第61集文件重复" } })
+      : route.fulfill({ contentType: "text/html; charset=utf-8", body:
+        `<button onclick="notice.hidden=false">提交</button><div id="notice" hidden role="dialog">
+          <button onclick="fetch('${endpoint}',{method:'POST'})">继续提交</button></div>` }));
+    await page.goto("https://mp.v.qq.com/kairos/publish");
+    await assert.rejects(submitTencentHuolongVideos(page, {}, { cid: "sample", saved: 91, total: 91 }, 3000), /code=123.*第61集文件重复/);
+    const bundle = await captureAutomationFailureDiagnostics({
+      platform: "tencent-huolong-drama", runDataDir: directory, page,
+      error: new Error("提交失败"), details: episodeSubmitDetails(page),
+    });
+    assert.ok(bundle);
+    const trace = JSON.parse(await readFile(bundle.recordFile, "utf8")).details.videoSubmit;
+    assert.equal(trace.confirmationObserved, true);
+    assert.equal(trace.confirmationClicked, true);
+    assert.ok(trace.submitClickedAt);
+    assert.equal(trace.attempts.length, 1);
+    assert.equal(trace.attempts[0].httpStatus, 200);
+    assert.equal(trace.attempts[0].code, 123);
+    assert.equal(trace.attempts[0].message, "第61集文件重复");
+  } finally {
+    await page.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("retains a transient Tencent rejection after the toast disappears", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<button dt-mpid="video_submit_click" onclick="toast.hidden=false;setTimeout(()=>toast.remove(),400)">提交</button>
+      <div class="toast" id="toast" hidden>提交失败 (123)：第61集文件重复</div>`);
+    await assert.rejects(submitTencentHuolongVideos(page, {}, { cid: "sample", saved: 91, total: 91 }, 700),
+      /VIDEO_SUBMIT_FAILED.*第61集文件重复/);
+    assert.equal(await page.locator("#toast").count(), 0);
+    const { episodeSubmitDetails } = await import("../../src/automation/episode-submit-trace.js");
+    const trace = episodeSubmitDetails(page)?.videoSubmit;
+    assert.equal(trace?.confirmationObserved, false);
+    assert.equal(trace.confirmationClicked, false);
+    assert.equal(trace.pageError, "提交失败 (123)：第61集文件重复");
+    assert.deepEqual(trace.attempts, []);
+  } finally { await page.close(); }
+});
+
+test("submits 60 then 31 episodes through the same album detail and verifies both counts", async () => {
   const { uploadTencentHuolongEpisodePages } = await import("../../src/automation/publish-runner.js");
   const directory = await mkdtemp(path.join(tmpdir(), "huolong-page-batches-"));
   const page = await browser.newPage();
-  const files = Array.from({ length: 70 }, (_, index) => path.join(directory, `测试-第${index + 1}集.mp4`));
+  const files = Array.from({ length: 91 }, (_, index) => path.join(directory, `测试-第${index + 1}集.mp4`));
   const selected: string[][] = [];
   let saved = 0;
   const uploadUrl = "/kairos/publish/cid/vid?batch=1&cid=sample&from=detail";
@@ -142,16 +273,17 @@ test("submits 60 then 10 episodes through the same album detail and verifies bot
       if (url.pathname === "/kairos/list/sample") {
         saved += selected.at(-1)?.length ?? 0;
         return route.fulfill({ contentType: "text/html; charset=utf-8", body:
-          `<main>专辑正片数：${saved}/70</main><a href="${uploadUrl}">上传视频</a>` });
+          `<main>专辑正片数：${saved}/91</main><a href="${uploadUrl}">上传视频</a>` });
       }
       return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
         <input id="VideoUploader-UploadButton" type="file" multiple><div id="rows"></div>
         <header>上传完成（60/60）</header>
-        <button disabled dt-mpid="video_submit_click" onclick="location.href='/kairos/list/sample'">提交</button>
+        <button disabled dt-mpid="video_submit_click" onclick="${saved ? 'setTimeout(()=>notice.hidden=false, 3800)' : "location.href='/kairos/list/sample'"}">提交</button>
+        <div role="dialog" hidden id="notice">发布提醒<button onclick="location.href='/kairos/list/sample'">继续提交</button></div>
         <script>
           const input = document.querySelector("input");
-          input.__reactFiber$test = { memoizedProps: {options: {maxUploadNumber: ${saved === 0 ? 60 : 10}}},
-            return: {memoizedProps: {value: {video_num: ${saved}, video_remain_num: ${70 - saved}}}} };
+          input.__reactFiber$test = { memoizedProps: {options: {maxUploadNumber: ${saved === 0 ? 60 : 31}}},
+            return: {memoizedProps: {value: {video_num: ${saved}, video_remain_num: ${91 - saved}}}} };
           input.onchange = async () => {
             const names = Array.from(input.files, file => file.name);
             await window.recordSelection(names);
@@ -168,7 +300,7 @@ test("submits 60 then 10 episodes through the same album detail and verifies bot
     const startTime = Date.now();
     await uploadTencentHuolongEpisodePages(page, files, {});
     assert.deepEqual(selected, [files.slice(0, 60), files.slice(60)].map(batch => batch.map(file => path.basename(file))));
-    assert.equal(saved, 70);
+    assert.equal(saved, 91);
     assert.ok(Date.now() - startTime >= 20_000);
     assert.equal(new URL(page.url()).pathname, "/kairos/list/sample");
   } finally {
@@ -247,6 +379,33 @@ test("materializes an inlined PDF asset before Playwright upload", async () => {
   }
 });
 
+test("uploads every task document to its own field, including sequential single-file selections", async () => {
+  const page = await browser.newPage();
+  const dir = await mkdtemp(path.join(tmpdir(), "huolong-documents-"));
+  try {
+    const files = ["ai.pdf", "rights.pdf", "rights-extra.pdf"].map(name => path.join(dir, name));
+    await Promise.all(files.map(file => writeFile(file, "%PDF-1.7")));
+    await page.setContent(`
+      <div data-field-name="cp_statement"><input type="checkbox"></div>
+      <div data-field-name="ai_creation_declaration"><input type="file" multiple></div>
+      <div data-field-name="personal_commitment_letter_file"><input type="file"></div>
+      <script>document.onchange = e => {
+        for (const file of e.target.files || []) {
+          const item = document.createElement('span');
+          item.textContent = file.name;
+          e.target.parentElement.append(item);
+        }
+      }</script>`);
+    await fillTencentHuolongAiCreationDeclaration(page, {}, files.slice(0, 1));
+    await fillTencentHuolongNonInfringementCommitment(page, {}, files.slice(1));
+    assert.deepEqual(await page.locator('[data-field-name="ai_creation_declaration"] span').allTextContents(), ["ai.pdf"]);
+    assert.deepEqual(await page.locator('[data-field-name="personal_commitment_letter_file"] span').allTextContents(), ["rights.pdf", "rights-extra.pdf"]);
+  } finally {
+    await page.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("uploads the bundled rights declaration as the non-infringement commitment", async () => {
   const page = await browser.newPage();
   try {
@@ -300,11 +459,147 @@ test("selects two keywords in the micro_series_keyword field", async () => {
   }
 });
 
+test("uses the visible theme list when it is already open", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<div data-field-name="micro_comic_theme"><div class="_select_test" data-value="">
+      <div class="_input_test" onclick="window.triggerClicks++">请选择</div>
+      <div class="_optionList_test"><div data-value="123134904">都市</div></div>
+      </div></div><script>
+      window.triggerClicks=0;
+      document.querySelector('[data-value="123134904"]').onclick=()=>{
+        document.querySelector('._select_test').dataset.value='123134904';
+        document.querySelector('._input_test').textContent='都市';
+        document.querySelector('._optionList_test').hidden=true;
+      };</script>`);
+    await chooseTheme(page, "都市", {});
+    assert.equal(await page.evaluate(() => (window as any).triggerClicks), 0);
+    assert.equal(await page.locator("._select_test").getAttribute("data-value"), "123134904");
+  } finally { await page.close(); }
+});
+
+test("preserves the creation form when Tencent has not acknowledged the new album", async () => {
+  const page = await browser.newPage();
+  let loads = 0;
+  try {
+    await page.route("https://mp.v.qq.com/kairos/album/create", route => {
+      loads++;
+      return route.fulfill({ contentType: "text/html", body: '<input id="title" value="">' });
+    });
+    await page.goto("https://mp.v.qq.com/kairos/album/create");
+    await page.locator("#title").fill("老焊工的坏规矩");
+    await assert.rejects(ensureTencentHuolongVideoUploadStep(page, {}, 20), /ALBUM_SUBMIT_UNCONFIRMED/);
+    assert.equal(loads, 1);
+    assert.equal(await page.locator("#title").inputValue(), "老焊工的坏规矩");
+  } finally { await page.close(); }
+});
+
+test("opens the acknowledged album uploader when Tencent does not redirect after creation", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("https://access.v.qq.com/**", route => route.fulfill({
+      contentType: "application/json", headers: { "access-control-allow-origin": "*" },
+      body: JSON.stringify({ ret: 0, data: { cid: "bound-album" } }),
+    }));
+    await page.route("https://mp.v.qq.com/**", route => route.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: route.request().url().includes("/create")
+        ? `<button dt-mpid="form_submit_click" onclick="fetch('https://access.v.qq.com/trpc.creator_center.cover_cooperation.CoverManagement/CreateCover',{method:'POST'})">提交</button>`
+        : '<input type="file" id="VideoUploader-UploadButton" multiple>',
+    }));
+    await page.goto("https://mp.v.qq.com/kairos/album/create");
+    await submitAndOpenVideoStep(page, {});
+    const landed = new URL(page.url());
+    assert.equal(landed.pathname, "/kairos/publish/cid/vid");
+    assert.equal(landed.searchParams.get("cid"), "bound-album");
+    assert.equal(landed.searchParams.get("batch"), "1");
+  } finally { await page.close(); }
+});
+
+test("retains the native uploader CID if the wizard returns to create before the control mounts", async () => {
+  const page = await browser.newPage();
+  let submissions = 0;
+  try {
+    await page.route("https://mp.v.qq.com/**", route => {
+      const creating = route.request().url().endsWith("/album/create");
+      if (creating) submissions++;
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: creating
+        ? `<input value="一杯茶，半城风"><button dt-mpid="form_submit_click" onclick="
+             history.pushState({}, '', '/kairos/publish/cid/vid?batch=1&cid=task53-test');
+             setTimeout(()=>history.replaceState({}, '', '/kairos/album/create'), 1500);
+           ">提交并添加视频</button>`
+        : '<input id="VideoUploader-UploadButton" type="file">' });
+    });
+    await page.goto("https://mp.v.qq.com/kairos/album/create");
+    await submitAndOpenVideoStep(page, {});
+    assert.equal(new URL(page.url()).searchParams.get("cid"), "task53-test");
+    assert.equal(await page.locator("#VideoUploader-UploadButton").count(), 1);
+    assert.equal(submissions, 1);
+  } finally { await page.close(); }
+});
+
+test("reports a Tencent contract preview rejection before waiting for CreateCover", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route("https://mp.v.qq.com/**", route => route.request().method() === "POST"
+      ? route.fulfill({ json: { ret: 1, msg: "合同预览失败" } })
+      : route.fulfill({ contentType: "text/html", body:
+        `<button dt-mpid="form_submit_click" onclick="fetch('/trpc.creator_center.cover_cooperation.CoverManagement/PreviewCidContract',{method:'POST'})">Submit</button>` }));
+    await page.goto("https://mp.v.qq.com/kairos/album/create");
+    await assert.rejects(submitAndOpenVideoStep(page, {}), /ALBUM_SUBMIT_FAILED: 合同预览接口.*合同预览失败/);
+    assert.equal(new URL(page.url()).pathname, "/kairos/album/create");
+  } finally { await page.close(); }
+});
+
+test("confirms a late contract before waiting for the album number", async () => {
+  const page = await browser.newPage();
+  let creates = 0;
+  try {
+    await page.route("https://mp.v.qq.com/**", route => {
+      if (route.request().url().endsWith("/CreateCover")) {
+        creates++;
+        return route.fulfill({ json: { ret: 0, data: { cid: "late-contract" } } });
+      }
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: route.request().url().includes("/album/create")
+        ? `<button dt-mpid="form_submit_click" onclick="setTimeout(()=>contract.hidden=false,8500)">提交并添加视频</button>
+           <div role="dialog" id="contract" hidden>确认合同
+             <label><input type="checkbox" onchange="approve.disabled=!this.checked">同意</label>
+             <button disabled id="approve" onclick="contract.hidden=true;fetch('/trpc.creator_center.cover_cooperation.CoverManagement/CreateCover',{method:'POST'})">确认</button>
+           </div>`
+        : '<input type="file" id="VideoUploader-UploadButton">' });
+    });
+    await page.goto("https://mp.v.qq.com/kairos/album/create");
+    await submitAndOpenVideoStep(page, {});
+    assert.equal(new URL(page.url()).searchParams.get("cid"), "late-contract");
+    assert.equal(creates, 1);
+  } finally { await page.close(); }
+});
+
+test("keeps an intermediate form intact and accepts a late native redirect without a receipt", async () => {
+  const page = await browser.newPage();
+  let loads = 0;
+  try {
+    await page.route("https://mp.v.qq.com/**", route => {
+      loads++;
+      return route.fulfill({ contentType: "text/html", body: '<input type="file" id="VideoUploader-UploadButton"><input id="title">' });
+    });
+    await page.goto("https://mp.v.qq.com/kairos/album/create/");
+    await page.locator("#title").fill("老焊工的坏规矩");
+    await assert.rejects(ensureTencentHuolongVideoUploadStep(page, {}, 20), /ALBUM_SUBMIT_UNCONFIRMED/);
+    assert.equal(await page.locator("#title").inputValue(), "老焊工的坏规矩");
+    const transition = ensureTencentHuolongVideoUploadStep(page, {}, 3000);
+    await page.waitForTimeout(350);
+    await page.evaluate(() => history.pushState({}, "", "/kairos/publish/cid/vid?batch=1&cid=from-redirect"));
+    await transition;
+    assert.equal(loads, 1);
+  } finally { await page.close(); }
+});
+
 test("refreshes once when the post-contract video step stays blank", async () => {
   const page = await browser.newPage();
   let loadCount = 0;
   try {
-    await page.route("https://huolong.test/upload", async (route) => {
+    await page.route("https://mp.v.qq.com/kairos/publish/**", async (route) => {
       loadCount += 1;
       await route.fulfill({
         contentType: "text/html; charset=utf-8",
@@ -316,18 +611,18 @@ test("refreshes once when the post-contract video step stays blank", async () =>
               <script>
                 document.querySelector('#local-upload').addEventListener('click', () => {
                   document.querySelector('#upload-slot').innerHTML =
-                    '<input id="video-input" type="file" accept="video/mp4">';
+                    '<input id="VideoUploader-UploadButton" type="file" accept="video/mp4">';
                 });
               </script>
             </body></html>`,
       });
     });
-    await page.goto("https://huolong.test/upload");
+    await page.goto("https://mp.v.qq.com/kairos/publish/cid/vid?batch=1&cid=fixture");
 
     await ensureTencentHuolongVideoUploadStep(page, {}, 100);
 
     assert.equal(loadCount, 2);
-    assert.equal(await page.locator("#video-input").count(), 1);
+    assert.equal(await page.locator("#VideoUploader-UploadButton").count(), 1);
   } finally {
     await page.close();
   }

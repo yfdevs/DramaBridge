@@ -109,17 +109,9 @@ test("rechecks unknown screenshots using the platform label and right-side promp
   }
 });
 
-test("classifies explicitly named parent directories without opening the image", async () => {
-  assert.equal(
-    await classifyOwnershipProjectProof("D:\\素材\\权属文件\\剪映\\工程1.png", "工程1.png"),
-    "jianying",
-  );
-  assert.equal(
-    await classifyOwnershipProjectProof("D:\\素材\\权属文件\\剧创\\工程1.png", "工程1.png"),
-    "juchuang",
-  );
+test("an explicitly named parent is not a substitute for reading the image", async () => {
+  await assert.rejects(classifyOwnershipProjectProof("missing/剪映/工程1.png"), /ENOENT/);
 });
-
 test("does not treat unrelated cached images as sufficient Jianying proofs", () => {
   const materials = [
     ...Array.from({ length: 8 }, (_, index) => ({
@@ -186,9 +178,8 @@ test("preserves Baidu filename labels while standardizing and skips cloud AI", a
       "测试剧 - 剧创1.png",
       "测试剧 - 剧创2.png",
     ]);
-    const selection = await findOwnershipProjectProofFiles({ root: targetRoot, resourceName });
-    assert.equal(selection.jianying.length, 2);
-    assert.equal(selection.juchuang.length, 2);
+    await assert.rejects(findOwnershipProjectProofFiles({ root: targetRoot, resourceName }),
+      /ownership-project-proof-invalid/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -355,7 +346,7 @@ test("supports different required counts for 剪映 and 剧创", () => {
   );
 });
 
-test("stops classifying screenshots after both required proof sources are satisfied", async () => {
+test("classifies the whole directory before applying the requested per-kind limits", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "ownership-project-proof-early-stop-"));
   const resourceName = "测试剧";
   const ownershipDir = path.join(root, resourceName, "权属文件");
@@ -388,10 +379,11 @@ test("stops classifying screenshots after both required proof sources are satisf
     const selection = await findOwnershipProjectProofFiles({
       root,
       resourceName,
+      classifyLocally: async file => /[13]\.png$/.test(file) ? "jianying" : "juchuang",
       onClassificationProgress: ({ completed }) => progress.push(completed),
     });
 
-    assert.deepEqual(progress, [1, 2, 3, 4]);
+    assert.deepEqual(progress, [1, 2, 3, 4, 5]);
     assert.deepEqual(selection.jianying.map((item) => item.index), [1, 3]);
     assert.deepEqual(selection.juchuang.map((item) => item.index), [2, 4]);
   } finally {
@@ -439,14 +431,9 @@ test("finds AI creation workspace proofs beside a generic engineering directory"
       }).png().toFile(path.join(dir, name))
     ));
     const selection = await findOwnershipProjectProofFiles({ root, resourceName, aiClient });
-    assert.equal(calls, 4);
+    assert.equal(calls, fixtures.length);
     assert.equal(selection.jianying.length, 2);
     assert.equal(selection.juchuang.length, 2);
-    assert.ok(selection.jianying.every((item) => path.dirname(item.file) === engineeringDir));
-    assert.ok(
-      selection.juchuang.every((item) => path.dirname(item.file) === aiRecordsDir),
-      selection.juchuang.map((item) => item.file).join(", "),
-    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,6 +1,6 @@
 import {
   findOwnershipProjectProofFiles,
-  listLocalOwnershipMaterials,
+  listClassifiedEngineeringImages,
   type LocalOwnershipMaterialFile,
 } from "@dramabridge/media-assets";
 import { getWechatVideoRuntimeSettings } from "./runtime-settings.js";
@@ -28,12 +28,15 @@ export function getWechatOwnershipRequirements() {
 
 export async function loadWechatOwnershipMaterials(
   config: Config,
+  aiClient?: OwnershipAiClient,
+  classifyLocally?: Parameters<typeof listClassifiedEngineeringImages>[0]["classifyLocally"],
 ): Promise<LocalOwnershipMaterialFile[]> {
   const localEpisodeVideoRoot = getWechatVideoRuntimeSettings().localEpisodeVideoRoot.trim();
-  const ownership = await listLocalOwnershipMaterials({
+  const ownership = (await listClassifiedEngineeringImages({
+    aiClient, classifyLocally,
     root: localEpisodeVideoRoot,
     resourceName: config.originalTitle,
-  });
+  })).filter(item => item.kind !== "unknown").map(item => item.material);
   const required = getWechatOwnershipRequirements().minimumImages;
   if (ownership.length < required) {
     throw new Error(
@@ -57,7 +60,6 @@ export async function prepareWechatProductionProofMaterials(
     aiClient,
     classifyLocally,
     filesPerKind: getWechatOwnershipProofCounts(),
-    preferNamedKinds: true,
     onClassificationProgress,
   });
   config.playlet.copyright ??= {};

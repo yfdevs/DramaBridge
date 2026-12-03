@@ -1,6 +1,6 @@
 import sharp from "sharp";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -242,9 +242,10 @@ test("a broken Baidu client or unavailable CDP requires repair instead of repeat
   assert.equal(isNonRetryableBaiduNetdiskResourceError(new Error("temporary HTTP 503")), false);
 });
 
-test("archives and ambiguous covers require a material change instead of repeating downloads", () => {
+test("invalid materials require a material change instead of repeating downloads", () => {
   for (const message of [
     "BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION: 分享内容是压缩包",
+    "[remote-episode-content-duplicate] 网盘正片素材重复：第84、85集",
     "[poster-candidates-ambiguous] 根目录图片已下载，但无法确定唯一竖版封面",
   ]) assert.equal(isNonRetryableBaiduNetdiskResourceError(new Error(message)), true);
 });
@@ -926,3 +927,36 @@ for (const numbers of [[], [0], [52], [19, 19]]) {
     }), /按集补传的集号无效/);
   });
 }
+
+test("keeps distinct same-name engineering images and waits for their complete downloads", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "engineering-download-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resourceName = "工程图下载";
+  const resource = path.join(root, resourceName);
+  await mkdir(resource);
+  const downloads: Array<{ file: string; relative: string; size: number }> = [];
+  for (const folder of ["A", "B"]) {
+    const dir = path.join(root, folder);
+    await mkdir(dir);
+    const file = path.join(dir, "1.png");
+    await writeFile(file, folder === "A" ? "aa" : "b");
+    downloads.push({ file, relative: folder + "/1.png", size: 2 });
+  }
+  const run = (timeoutMs: number) => ensureBaiduNetdiskEpisodeVideos({
+    shareText: "https://pan.baidu.com/s/test", resourceName, localEpisodeVideoRoot: root,
+    episodeCount: 0, downloadEpisodeVideos: false, discoverProofs: "production",
+    requiredOwnership: { minimumImages: 0 }, requiredPosterImages: 0,
+    stableCompletePolls: 1, pollIntervalMs: 1, timeoutMs,
+    downloadShare: async () => ({
+      share: { link: "https://pan.baidu.com/s/test", pwd: "", name: resourceName },
+      localPath: resource, downloadRoot: root, productionImageDownloads: downloads,
+      completed: true, skippedExisting: false,
+    }),
+  });
+  await assert.rejects(run(200), /B\/1.png/);
+  await writeFile(downloads[1]!.file, "bb");
+  assert.equal((await run(3000)).completed, true);
+  const target = path.join(resource, "工程图片候选");
+  const contents = await Promise.all((await readdir(target)).map(dir => readFile(path.join(target, dir, "1.png"), "utf8")));
+  assert.deepEqual(contents.sort(), ["aa", "bb"]);
+});

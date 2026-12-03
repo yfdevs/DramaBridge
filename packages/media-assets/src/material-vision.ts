@@ -102,7 +102,7 @@ async function loadVision() {
     );
     // Compare acutance at a common scale; measure the image, excluding padding.
     let sharpness: number | undefined;
-    if (best === "poster") {
+    if (best === "poster" || best === "other") {
       const scaled = await sharp(input)
         .rotate()
         .resize(256, 256, { fit: "inside" })
@@ -310,7 +310,20 @@ export function posterTextMatchesTitle(title: string, blocks: string[], corrobor
     }
     return false;
   }
-  return covers(0, 0, new Set());
+  if (covers(0, 0, new Set())) return true;
+  if (!corroborated || expected.length < 5) return false;
+  // A stylized middle character can be detected in its own box while the OCR
+  // reads the surrounding letters as one line ("刀锋繁花" plus "遇").
+  for (let offset = 1; offset < expected.length - 1; offset++) {
+    if (lines.includes(expected[offset]) && lines.includes(expected.slice(0, offset) + expected.slice(offset + 1))) return true;
+  }
+  if (expected.length < 6) return false;
+  // Decorative lettering may vanish in OCR. Require a long exact fragment and
+  // independent evidence from the opposite end, as well as the source title.
+  const prefix = Math.max(0, ...lines.filter(line => expected.startsWith(line)).map(line => line.length));
+  const suffix = Math.max(0, ...lines.filter(line => expected.endsWith(line)).map(line => line.length));
+  return prefix > 0 && suffix > 0 && Math.max(prefix, suffix) >= 4
+    && prefix + suffix >= Math.ceil(expected.length * 2 / 3) && prefix + suffix <= expected.length;
 }
 
 function titleAgreesWithSource(title: string, file: string) {
@@ -320,14 +333,15 @@ function titleAgreesWithSource(title: string, file: string) {
   // reading. An outer target directory cannot vouch for a nested, different drama.
   for (const part of parts.reverse()) {
     const label = normalizeCommercialPosterText(part.replace(/\.[^.]+$/u, ""));
-    if (label === expected) return true;
+    if (/^(?:[a-f0-9]{32}|\d{1,3})$/iu.test(label)) continue;
+    if (label.replace(/(?:视频号|成片|全集)$/u, "") === expected || label === expected) return true;
     if (
       label.startsWith(expected) &&
       /^(?:(?:封面|海报|横版|竖版|横图|竖图)|[0-9比x：:])+$/iu.test(label.slice(expected.length))
     )
       return true;
     if (
-      !/^(?:[\d.、_-]*)(?:封面及工程文件|工程文件和封面|简介和封面|上传文件|封面➕人物资产图|封面人物资产图|权属文件及海报|封面|海报|海报封面|横图|竖图|横版|竖版|素材|图片|cover|poster|[0-9比x]+)(?:[\d比x横竖版图]*)$/iu.test(
+      !/^(?:[\d.、_-]*)(?:材料|封面图|封面及工程文件|工程文件和封面|简介和封面|上传文件|封面➕人物资产图|封面人物资产图|权属文件及海报|封面|海报|海报封面|横图|竖图|横版|竖版|素材|图片|cover|poster|[0-9比x]+)(?:[\d比x横竖版图]*)$/iu.test(
         label,
       )
     )
@@ -348,21 +362,43 @@ function isNamedCover(file: string) {
 
 async function verifyPosterTitle(file: string, title: string, original: string, allowUnlettered = false) {
   const model = path.join(resourceDirectory(), "title-ocr");
-  const corroborated = titleAgreesWithSource(title, original);
+  // Task names can carry an editorial note after the actual printed title.
+  const displayTitle = title.replace(/[（(][^()（）]*(?:去重版|重制版)[）)]$/u, "").trim() || title;
+  const corroborated = titleAgreesWithSource(displayTitle, original);
   const lines = new Set<string>();
   for (const mode of ["normal", "enhanced", "detail", "straightened"] as const) {
     for (const line of await readPosterTitleLines(file, model, mode)) lines.add(line.text);
-    if (posterTextMatchesTitle(title, [...lines], corroborated)) return true;
+    if (posterTextMatchesTitle(displayTitle, [...lines], corroborated)) return "match";
   }
-  return allowUnlettered && ![...lines].some(line => /[\p{L}\p{N}]/u.test(line));
+  // A different drama named on both the poster and its source folder is
+  // positive evidence. Do not promote it through the multiple-candidate rule.
+  const blocks = [...lines];
+  for (const part of original.split(/[\\/]/u).slice(0, -1).reverse()) {
+    const sourceTitle = part.replace(/[-_\s]*(?:成片|视频号|全集)$/u, "");
+    if (normalizeCommercialPosterText(sourceTitle).length >= 4
+      && normalizeTitleNumbers(sourceTitle) !== normalizeTitleNumbers(displayTitle)
+      && posterTextMatchesTitle(sourceTitle, blocks)) return "different-title";
+  }
+  if (allowUnlettered && !blocks.some(line => /[\p{L}\p{N}]/u.test(line))) return "match";
+  return "unconfirmed";
 }
 
-export async function verifyNamedPoster(file: string, title: string, root: string) {
+export async function hasStoryboardEditorControls(image: VisualImage) {
+  if (image.kind !== "other" || image.width <= image.height) return false;
+  const lines = await readPosterTitleLines(image.file, path.join(resourceDirectory(), "title-ocr"), "normal");
+  const text = lines.map(line => line.text.replace(/\s+/gu, "")).join("\n");
+  const sceneNumbers = new Set(Array.from(text.matchAll(/第(\d{1,3})[节镜幕]/gu), match => match[1]));
+  return sceneNumbers.size >= 3 && /时长[：:]?\d+(?:\.\d+)?秒/u.test(text);
+}
+
+export async function assessNamedPoster(file: string, title: string, root: string) {
   const original = (await readAiImageSource(file))?.netdiskPath ?? file;
-  if (isRawMaterialPath(path.relative(root, file)) || isRawMaterialPath(original)) return false;
+  if (isRawMaterialPath(path.relative(root, file)) || isRawMaterialPath(original)) return undefined;
   const image = await classifyMaterialImage(file);
-  if (image.kind === "jianying" || image.kind === "production") return false;
-  return verifyPosterTitle(file, title, original, image.kind === "other");
+  if (image.kind === "jianying" || image.kind === "production") return undefined;
+  const verdict = await verifyPosterTitle(file, title, original, image.kind === "other");
+  if (verdict === "different-title") return undefined;
+  return { image, verified: verdict === "match" };
 }
 
 export async function compareMaterialImages(files: string[], context?: MaterialVisionContext) {
@@ -387,7 +423,7 @@ export async function compareMaterialImages(files: string[], context?: MaterialV
             (isNamedCover(relative) || isNamedCover(source?.netdiskPath ?? "")))
         ) {
           const matches = await verifyPosterTitle(file, context.title, source?.netdiskPath ?? file);
-          if (!matches) {
+          if (matches !== "match") {
             images.push({ ...image, kind: "other", exclusion: "unverified-title" });
             continue;
           }

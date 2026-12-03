@@ -5,7 +5,33 @@ import os from "node:os";
 import path from "node:path";
 import {chromium} from "playwright";
 import {resolveYoutubeBrowserExecutable} from "../src/browser-executable.js";
-import {selectYoutubeVideo,uploadYoutubeInBrowser,type YoutubeUploadCheckpoint} from "../src/browser-upload.js";
+import {reconcileYoutubeUpload,selectYoutubeVideo,uploadYoutubeInBrowser,type YoutubeUploadCheckpoint} from "../src/browser-upload.js";
+
+test("retry recovers the saved first episode by ID, title and visibility without opening an upload", async t => {
+  const executable = await resolveYoutubeBrowserExecutable().catch(()=>undefined);
+  if (!executable) return t.skip("No installed Chrome/Edge");
+  const browser = await chromium.launch({executablePath:executable.path, headless:true});
+  try {
+    const page = await browser.newPage();
+    const channel = "UC" + "a".repeat(22);
+    const videoId = "QySfNAY7yZQ";
+    const title = "封顶前夕见人心-MXS-第1集";
+    await page.route(`https://studio.youtube.com/channel/${channel}/videos/upload`, route => route.fulfill({
+      contentType:"text/html; charset=utf-8", body:`<style>ytcp-video-row{display:block}</style>
+        <ytcp-navigation-drawer><span id="channel-name">MXS-CID</span><a href="/channel/${channel}">频道</a></ytcp-navigation-drawer>
+        <ytcp-video-row><a href="/video/another0001/edit">${title}</a><span>私享</span></ytcp-video-row>
+        <ytcp-video-row><a href="/video/${videoId}/edit">${title}</a><span>私享</span><span>草稿</span></ytcp-video-row>`,
+    }));
+    const recovery = reconcileYoutubeUpload(page, channel, videoId,
+      {file:"",title,description:"",tags:[],privacy:"private",uploadKey:"ep1"}, async()=>{});
+    const draft = page.getByText("草稿", {exact:true});
+    await draft.waitFor();
+    const early = await Promise.race([recovery.then(()=>true),page.waitForTimeout(600).then(()=>false)]);
+    assert.equal(early,false);
+    await draft.evaluate(node=>node.remove());
+    assert.deepEqual(await recovery,{videoId});
+  } finally { await browser.close(); }
+});
 
 test("real browser selects a file through the custom component's button", async t => {
   const executable = await resolveYoutubeBrowserExecutable().catch(()=>undefined);
@@ -52,7 +78,9 @@ test("real browser selects a file through the custom component's button", async 
 
     // Replay the observed Studio workflow, including the new audience wording,
     // asynchronous step transitions and a per-video saved row instead of a share dialog.
-    await page.setContent(`<button id="create">创建</button><button id="upload" hidden>上传视频</button>
+    await page.setContent(`<button id="create">创建</button>
+      <div id="upload-button"><button><div>上传视频</div></button></div>
+      <button id="upload" role="menuitem" hidden><yt-formatted-string>上传视频</yt-formatted-string></button>
       <ytcp-uploads-dialog hidden><ytcp-uploads-file-picker>
         <ytcp-button id="select-files-button"><button>选择文件</button></ytcp-button>
         <input type="file" name="Filedata" style="display:none">
@@ -82,10 +110,10 @@ test("real browser selects a file through the custom component's button", async 
       };
       document.querySelector('#done-button').onclick=()=>{
         window.savedDescription=document.querySelector('#description-textarea').innerText;
-        dialog.hidden=true;const result=document.createElement('ytcp-uploads-still-processing-dialog');
-        result.videoId='abcdefghijk';result.isStillUploading=false;
-        result.innerHTML='<h2>正在处理视频</h2><p>系统仍在处理你私享视频的标清 (SD) 画质。</p><button>关闭</button>';
-        result.querySelector('button').onclick=()=>{window.processingClosedAt=Date.now();result.hidden=true;};
+        dialog.hidden=true;const result=document.createElement('div');result.setAttribute('role','dialog');
+        const shadow=result.attachShadow({mode:'open'});
+        shadow.innerHTML='<h2>正在处理视频</h2><p>系统仍在处理你私享视频的标清 (SD) 画质。</p><span>测试标题</span><p>处理中，还剩 3 分钟</p><button>关闭</button>';
+        shadow.querySelector('button').onclick=()=>{window.processingClosedAt=Date.now();result.hidden=true;};
         window.submittedAt=Date.now();document.body.append(result);
       };
       }</script>`);
@@ -97,11 +125,12 @@ test("real browser selects a file through the custom component's button", async 
     assert.deepEqual(checkpoints.map(c=>c.confirmed),[false,true]);
     assert.ok(progress.includes(42));
     assert.equal(await page.evaluate(()=> (window as unknown as {savedDescription:string}).savedDescription),'频道默认说明');
-    assert.equal(await page.locator('ytcp-uploads-still-processing-dialog').isVisible(),false);
+    assert.equal(await page.getByRole('dialog').isVisible(),false);
     assert.ok(await page.evaluate(()=>{
       const state=window as unknown as {processingClosedAt:number;submittedAt:number};
-      return state.processingClosedAt-state.submittedAt>=9900;
-    }),"processing dialog closes after the settle buffer without waiting for transcoding");
+      return state.processingClosedAt >= state.submittedAt && state.processingClosedAt-state.submittedAt < 9900
+        && Date.now()-state.submittedAt >= 9900;
+    }),"processing dialog closes promptly and task page stays open for the settle buffer");
   } finally {
     await browser.close();
     await rm(directory,{recursive:true,force:true});

@@ -91,14 +91,15 @@ test("browser upload requires saved-result verification and ten seconds after fi
       if(failAudience && selector.includes('VIDEO_MADE_FOR_KIDS_NOT_MFK'))throw new Error('audience blocked');
       if(selector === "#done-button") submitted = now;
     },
-    fill: async () => {filled.push(selector);}, press: async () => {}, waitFor: async () => {},
+    fill: async () => {filled.push(selector);}, press: async () => {},
+    waitFor: async () => { if (selector === "ytcp-video-row" || selector === "processing close") throw new Error("no matching result"); },
     setInputFiles: async (file:string) => {filledFile=file;},
     filter() {return this;}, first() {return this;},
-    locator: (value:string) => control(value), getByRole: () => control(), getByText: () => control(),
+    locator: (value:string) => control(value), getByRole: () => control(selector.includes("still-processing-dialog") ? "processing close" : ""), getByText: () => control(),
     innerText: async () => "上传完成",
     evaluate: async () => false,
     getAttribute: async () => "https://youtu.be/abcdefghijk",
-    isVisible: async () => true,
+    isVisible: async () => selector !== "processing close",
   });
   const page = {on:()=>{},off:()=>{},isClosed:()=>false,getByRole:()=>control(),getByText:()=>control(),locator:(selector:string)=>control(selector),
     addLocatorHandler:async()=>{},removeLocatorHandler:async()=>{},
@@ -121,6 +122,6 @@ test("browser upload requires saved-result verification and ten seconds after fi
   assert.deepEqual(checkpoints.map(value=>value.confirmed),[false],"draft is recorded before metadata can fail");
   failAudience=false;
   checkpoints.length=0;
-  await assert.rejects(uploadYoutubeInBrowser({...page,waitForFunction:async()=>{throw new Error("not saved");}} as never,request,host),/not saved/);
+  await assert.rejects(uploadYoutubeInBrowser({...page,waitForFunction:async()=>{throw new Error("not saved");}} as never,request,host),/上传结果待核对.*abcdefghijk/);
   assert.deepEqual(checkpoints.map(value=>value.confirmed),[false]);
 });

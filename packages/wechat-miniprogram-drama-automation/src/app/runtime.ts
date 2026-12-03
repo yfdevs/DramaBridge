@@ -16,10 +16,12 @@ export type EnsureBaiduNetdiskResourceRequest = {
   resourceName: string;
   localEpisodeVideoRoot: string;
   episodeCount: number;
+  discoverProofs?: "ownership" | "production";
   requiredOwnership?: {
     minimumImages?: number;
   };
   requiredPosterImages?: number;
+  posterFallback?: { title?: string; summary?: string };
   requiredAiProductionProofFiles?: number;
   mergeOwnershipMaterials?: boolean;
   onStableEpisodeFiles?: (files: Array<{

@@ -46,10 +46,11 @@ test("cleans up a runtime that finishes starting after background shutdown", asy
   };
 
   const starting = controller.start(() => pending.promise);
+  await new Promise(resolve => setImmediate(resolve));
   controller.stopInBackground();
   pending.resolve(runtime);
 
-  await assert.rejects(starting, /start was cancelled/i);
+  await assert.rejects(starting, /服务启动已取消/);
   assert.equal(stopCalls, 1);
   assert.equal(controller.current, null);
   assert.equal(controller.running, false);
@@ -76,21 +77,51 @@ test("deduplicates concurrent runtime stops", async () => {
   assert.equal(controller.running, false);
 });
 
-test("keeps a replacement from starting after the cleanup grace period", async (t) => {
+test("one restart waits through slow cleanup and runs as soon as the profile is free", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new RuntimeController<TestRuntime>();
   const cleanup = deferred<void>();
   await controller.start(async () => ({ stop: () => cleanup.promise }));
-  controller.stopInBackground();
-
+  let stopped = false;
+  const stopping = controller.stop().then(() => { stopped = true; });
+  assert.equal(controller.pendingAction, "stop");
   const replacement = { stop: async () => undefined };
   const factory = t.mock.fn(async () => replacement);
-  const rejected = assert.rejects(controller.start(factory), /仍在停止/);
-  t.mock.timers.tick(5_000);
-  await rejected;
+  const first = controller.start(factory);
+  const second = controller.start(factory);
+  t.mock.timers.tick(60_000);
+  assert.equal(controller.pendingAction, "restart");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopped, false);
   assert.equal(factory.mock.callCount(), 0);
-
   cleanup.resolve();
-  assert.equal(await controller.start(factory), replacement);
+  await stopping;
+  assert.equal(await first, replacement);
+  assert.equal(await second, replacement);
+  assert.equal(controller.pendingAction, null);
   assert.equal(factory.mock.callCount(), 1);
+});
+
+test("a later stop cancels a restart waiting for the previous runtime", async () => {
+  const controller = new RuntimeController<TestRuntime>();
+  const cleanup = deferred<void>();
+  await controller.start(async () => ({ stop: () => cleanup.promise }));
+  const restart = controller.replace(async () => assert.fail("cancelled restart launched"));
+  const cancelled = assert.rejects(restart, /已取消/);
+  const stopping = controller.stop();
+  cleanup.resolve();
+  await Promise.all([stopping, cancelled]);
+  assert.equal(controller.current, null);
+});
+
+test("a cleanup failure reaches the queued start and the next start retries cleanup", async () => {
+  const controller = new RuntimeController<TestRuntime>();
+  let closes = 0;
+  await controller.start(async () => ({ stop: async () => {
+    if (++closes === 1) throw new Error("profile busy");
+  } }));
+  await assert.rejects(controller.replace(async () => assert.fail("opened a busy profile")), /profile busy/);
+  const next = { stop: async () => undefined };
+  assert.equal(await controller.start(async () => next), next);
+  assert.equal(closes, 2);
 });

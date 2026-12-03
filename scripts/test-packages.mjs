@@ -15,6 +15,8 @@ const args = [
   "--filter",
   "@dramabridge/automation-logging",
   "--filter",
+  "@dramabridge/ai-utils",
+  "--filter",
   "@dramabridge/media-assets",
   "--if-present",
   "test",

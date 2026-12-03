@@ -25,25 +25,26 @@ export function initializeFolio() {
   void getFolioServer().catch(error => logMain("error", "Folio startup failed", error));
 }
 
-export function registerFolioHandlers() {
-  trpcIpc.handle("folio:workspace:open", async () => {
-    const server = await getFolioServer();
-    const url = server.lanUrls[0];
-    if (!url) throw new Error("未检测到局域网地址，请连接网络后重试");
-    await openWebUrl(`${url}/`, {
-      openExternal: address => shell.openExternal(address),
-      platform: process.platform,
-      browsers: async () => {
-        const installed = windowsWebBrowsers(process.env);
-        // The app's shared Playwright Chromium is a last resort when Windows has no browser association.
-        try {
-          const { chromium } = await import("playwright");
-          installed.push({ executable: chromium.executablePath(), args: ["--no-first-run", `--user-data-dir=${join(app.getPath("userData"), "folio-browser")}`] });
-        } catch { /* Installed browsers remain usable if the bundled engine is unavailable. */ }
-        return installed;
-      },
-    });
+export async function openFolioPath(path: string) {
+  const server = await getFolioServer();
+  const url = server.lanUrls[0] ?? server.baseUrl;
+  await openWebUrl(`${url}${path}`, {
+    openExternal: address => shell.openExternal(address),
+    platform: process.platform,
+    browsers: async () => {
+      const installed = windowsWebBrowsers(process.env);
+      // The app's shared Playwright Chromium is a last resort when Windows has no browser association.
+      try {
+        const { chromium } = await import("playwright");
+        installed.push({ executable: chromium.executablePath(), args: ["--no-first-run", `--user-data-dir=${join(app.getPath("userData"), "folio-browser")}`] });
+      } catch { /* Installed browsers remain usable if the bundled engine is unavailable. */ }
+      return installed;
+    },
   });
+}
+
+export function registerFolioHandlers() {
+  trpcIpc.handle("folio:workspace:open", () => openFolioPath("/"));
 }
 
 export async function stopFolio() {

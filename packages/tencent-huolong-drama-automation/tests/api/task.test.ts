@@ -22,6 +22,25 @@ test("preserves explicit backend period and normalizes costume boolean", () => {
   assert.equal(task.playlet.isCostume, "是");
 });
 
+test("keeps legacy production proofs in copyright and uses bundled declarations", () => {
+  const fixture = createTencentHuolongTaskFixture();
+  for (const explicitProofs of [undefined, ["explicit.pdf"]]) {
+    const task = normalizeClaimedTencentHuolongDramaTask({ claimed: {
+      accountTaskId: fixture.accountTaskId,
+      originalTitle: fixture.originalTitle,
+      payloadJson: {
+        tencentHuolongPlaylet: { ...fixture.playlet, copyrightProofFiles: explicitProofs },
+        copyright: { productionProofFiles: ["old-production.pdf"], licenseProofFiles: ["license.pdf"] },
+        tencentContractFiles: [],
+        aiProductionProofFiles: [],
+      },
+    } });
+    assert.deepEqual(task.playlet.copyrightProofFiles, [...(explicitProofs ?? ["old-production.pdf"]), "license.pdf"]);
+    assert.equal(task.playlet.nonInfringementCommitmentFiles, undefined);
+    assert.equal(task.playlet.aiProductionProofFiles, undefined);
+  }
+});
+
 test("lists and claims a Tencent Huolong task through the real API contract", async () => {
   const fixture = createTencentHuolongTaskFixture();
   const calls: Array<{ path: string; payload: unknown }> = [];
@@ -60,8 +79,10 @@ test("lists and claims a Tencent Huolong task through the real API contract", as
               baiduPanResourceLink: fixture.playlet.baiduPanResourceLink,
               productionCost: { proofFiles: fixture.playlet.costAnalysisFiles },
               copyright: {
-                productionProofFiles: fixture.playlet.copyrightProofFiles,
+                licenseProofFiles: ["contract.pdf", "authorization.pdf"],
+                productionProofFiles: ["rights.pdf", "rights-2.pdf"],
               },
+              aiProductionProofFiles: ["ai.pdf"],
               production: { processFiles: fixture.playlet.productionProcessFiles },
               tencentHuolongPlaylet: {
                 protagonistName: fixture.playlet.protagonistName,
@@ -92,7 +113,9 @@ test("lists and claims a Tencent Huolong task through the real API contract", as
   assert.equal(task.playlet.isAiRealPersonShortDrama, "否");
   assert.deepEqual(task.playlet.keywords, ["都市", "情感"]);
   assert.deepEqual(task.playlet.costAnalysisFiles, fixture.playlet.costAnalysisFiles);
-  assert.deepEqual(task.playlet.copyrightProofFiles, fixture.playlet.copyrightProofFiles);
+  assert.deepEqual(task.playlet.copyrightProofFiles, ["contract.pdf", "authorization.pdf"]);
+  assert.deepEqual(task.playlet.nonInfringementCommitmentFiles, ["rights.pdf", "rights-2.pdf"]);
+  assert.deepEqual(task.playlet.aiProductionProofFiles, ["ai.pdf"]);
   assert.deepEqual(task.playlet.productionProcessFiles, fixture.playlet.productionProcessFiles);
   assert.deepEqual(calls, [
     {

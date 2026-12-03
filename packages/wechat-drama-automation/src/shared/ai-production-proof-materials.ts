@@ -4,7 +4,7 @@ import type { Config } from "./types.js";
 
 export async function prepareWechatAiProductionProofMaterials(
   config: Config,
-  ownership: readonly LocalOwnershipMaterialFile[],
+  ownership: readonly Pick<LocalOwnershipMaterialFile, "file">[],
 ): Promise<string[]> {
   if (!(config.playlet.aiContent ?? true)) {
     config.playlet.aiProductionProofFiles = [];

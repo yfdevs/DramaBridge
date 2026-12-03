@@ -1,9 +1,9 @@
-import { isDedicatedPosterDirectory } from "./poster-recognition.js";
-import { createHash } from "node:crypto";
+import { isDedicatedPosterDirectory, selectLandscapePosterReference } from "./poster-recognition.js";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import sharp from "sharp";
 import { readAiImageSource, writeAiImageSource } from "@dramabridge/ai";
-import { copyFile, mkdir, readFile, readdir, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, readdir, rename, rm, stat } from "node:fs/promises";
 import {
   collectEpisodeDirectorySummaries,
   classifyOwnershipProjectProofName,
@@ -41,6 +41,7 @@ export type BaiduNetdiskShareInfo = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
+  productionImageDownloads?: Array<{ file: string; relative: string; size: number }>;
   posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string; localSubdir?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   remotePosters?: { files: Array<{ name: string; path: string; size?: number }> };
   share: BaiduNetdiskShareInfo;
@@ -108,6 +109,7 @@ export type EnsureBaiduNetdiskEpisodeVideosOptions = {
   downloadEpisodeVideos?: boolean;
   downloadAssetMaterials?: boolean;
   forceAssetDownload?: boolean;
+  skipPosterValidation?: boolean;
   requiredOwnership?: OwnershipMaterialRequirements;
   requiredOwnershipFiles?: number;
   requiredPosterImages?: number;
@@ -565,13 +567,14 @@ async function requireRecognizedPosters(candidates: LocalPosterImageFile[], down
     && file.width > 0 && file.height > 0 && file.width > file.height
   )) {
     throw Object.assign(new Error('[poster-landscape-only] 候选图片全部为横图，且未识别到明确封面，可使用 AI 生成封面。'), {
+      landscapeReferenceFile: await selectLandscapePosterReference(candidates, download.root, title),
       _tag: "RemoteMaterialValidationError",
       material: "poster",
     });
   }
-  if (!selected.length) throw new Error('[poster-candidates-ambiguous] 候选图片已下载，但缺少足够证据确定封面。'
+  if (!selected.length) throw Object.assign(new Error('[poster-candidates-ambiguous] 候选图片已下载，但缺少足够证据确定封面。'
     + '未找到可确认属于本剧的封面，请核对海报上印的剧名。候选：'
-    + candidates.map(file => `${file.name}(${file.width}×${file.height})`).join('、'));
+    + candidates.map(file => `${file.name}(${file.width}×${file.height})`).join('、')), { _tag: 'RemoteMaterialValidationError', material: 'poster' });
   return selected;
 }
 
@@ -730,6 +733,7 @@ function metadataSignature(files: LocalMetadataFile[]) {
 }
 
 async function standardizeCompleteResources(options: {
+  preserveProductionSource?: boolean;
   files: LocalEpisodeFile[];
   ownership: LocalOwnershipMaterialSet;
   rawOwnershipFiles: LocalRawOwnershipFile[];
@@ -745,6 +749,7 @@ async function standardizeCompleteResources(options: {
 }) {
   await standardizeOwnershipMaterialsToRoot({
     materials: options.ownership,
+    preserveProductionSource: options.preserveProductionSource,
     requirements: options.ownershipRequirements,
     targetRoot: options.targetRoot,
     resourceName: options.resourceName,
@@ -895,7 +900,17 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
       missing = status.found ? 0 : missing + 1;
       invalid = (status.completed || status.status === "4") && (!candidatesReady || posters.length < options.requiredPosterImages) ? invalid + 1 : 0;
       if (missing >= 3) throw new Error(`[poster-download-missing] 客户端未找到封面下载任务「${pending.name}」。${detail}；下载目录：${download.root}`);
-      if (invalid >= 3) throw new Error(`[poster-download-invalid] 客户端显示封面已下载完成，但${detail}；下载目录：${download.root}`);
+      if (invalid >= 3) {
+        if (posters.length >= Math.max(1, options.requiredPosterImages)) {
+          const usable = download.selection ? await requireRecognizedPosters(posters, download, options.resourceName) : posters;
+          if (usable.length >= options.requiredPosterImages) {
+            await standardizePosterImagesToRoot({ files: usable, targetRoot: options.targetRoot, resourceName: options.resourceName, onLog: options.onLog });
+            return playletDir(options.targetRoot, options.resourceName);
+          }
+        }
+        throw Object.assign(new Error(`[poster-download-invalid] 客户端显示封面已下载完成，但${detail}；下载目录：${download.root}`),
+          { _tag: "RemoteMaterialValidationError", material: "poster" });
+      }
       const stopped = ({ "0": "已删除", "3": "已暂停", "5": "失败" } as Record<string, string>)[status.status || ""];
       if (stopped || /暂停|失败|错误|paused|failed|error/i.test(status.status || "")) {
         throw new Error(`[poster-download-stopped] 封面下载${stopped || status.status}：${pending.name}。请在百度网盘检查此文件后重试；下载目录：${download.root}`);
@@ -909,6 +924,7 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
 }
 
 async function waitForCompleteLocalEpisodeVideos(options: {
+  skipPosterValidation?: boolean;
   posterDownload?: BaiduNetdiskShareDownloadResult["posterDownload"];
   remotePosterFiles?: Array<{ name: string; path: string }>;
   targetRoot: string;
@@ -979,6 +995,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   let lastProgressLogAt = 0;
   let stalledEpisodeSignature: string | undefined;
   let stalledEpisodePolls = 0;
+  let missingPosterPolls = 0;
   let missingNativeTaskSignature: string | undefined;
   let missingNativeTaskPolls = 0;
 
@@ -1049,7 +1066,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
       options.resourceName,
     );
     let ownershipComplete = hasRequiredOwnershipMaterials(ownership, options.ownershipRequirements);
-    let posters = await listCurrentPosterImages(assetLocalPaths, options.targetRoot, options.resourceName, options.posterDownload, options.remotePosterFiles);
+    let posters = options.skipPosterValidation ? [] : await listCurrentPosterImages(assetLocalPaths, options.targetRoot, options.resourceName, options.posterDownload, options.remotePosterFiles);
     let postersComplete = posters.length >= options.requiredPosterImages;
     let aiProductionProofs = await listCurrentAiProductionProofFiles(
       assetLocalPaths,
@@ -1085,6 +1102,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
       aiProductionProofs.length >= assetRequirements.aiProductionProofFiles;
     if (complete && ownershipComplete && ownershipDirectoryComplete && postersComplete && posterDownloadComplete && aiProductionProofsComplete && aiProductionProofDownloadComplete && metadataComplete && nextStable.count >= options.stableCompletePolls) {
       const completedPath = await standardizeCompleteResources({
+        preserveProductionSource: options.discoverProofs === "production",
         files,
         // Keep every downloaded proof, including portrait screenshots, when the
         // caller explicitly requests all discovered assets. Temporary sources
@@ -1153,7 +1171,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
           options.resourceName,
         );
         ownershipComplete = hasRequiredOwnershipMaterials(ownership, options.ownershipRequirements);
-        posters = await listCurrentPosterImages(
+        posters = options.skipPosterValidation ? [] : await listCurrentPosterImages(
           assetLocalPaths,
           options.targetRoot,
           options.resourceName,
@@ -1248,6 +1266,24 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         const posterDownloadComplete = posters.length >= assetRequirements.posterImages;
         const aiProductionProofDownloadComplete =
           aiProductionProofs.length >= assetRequirements.aiProductionProofFiles;
+        if (taskStatus.completed && complete && ownershipDirectoryComplete && ownershipComplete
+          && aiProductionProofDownloadComplete && aiProductionProofsComplete && metadataComplete
+          && !posters.length && (!postersComplete || !posterDownloadComplete)) {
+          // Episode and image downloads have separate native tasks. Only treat an independently
+          // downloaded poster set as finished after its own files have arrived.
+          const expected = options.posterDownload;
+          const allDelivered = !expected || (await Promise.all(expected.files.map(async item => {
+            const info = await stat(downloadedPosterPath(expected.root, item)).catch(() => undefined);
+            return info?.isFile() && info.size > 0 && (!item.size || info.size === item.size);
+          }))).every(Boolean);
+          missingPosterPolls = allDelivered ? missingPosterPolls + 1 : 0;
+          if (missingPosterPolls >= completedDownloadStallPollLimit) {
+            throw Object.assign(new Error("[poster-download-invalid] 素材已下载，但没有找到可用封面"),
+              { _tag: "RemoteMaterialValidationError", material: "poster" });
+          }
+        } else {
+          missingPosterPolls = 0;
+        }
         if (taskStatus.completed && options.requireEpisodeVideos && !complete) {
           const currentEpisodeSignature = fileSetSignature(files);
           if (stalledEpisodeSignature === currentEpisodeSignature) {
@@ -1284,6 +1320,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
           || (taskStatus.completed && complete && ownershipComplete && ownershipDirectoryComplete && postersComplete && posterDownloadComplete && aiProductionProofsComplete && aiProductionProofDownloadComplete && metadataComplete)
         ) {
           const completedPath = await standardizeCompleteResources({
+            preserveProductionSource: options.discoverProofs === "production",
             files,
             ownership: options.requireAllDiscoveredAssets || options.discoverProofs ? rawOwnershipFiles : ownership,
             rawOwnershipFiles: ownershipSourceFiles,
@@ -1359,7 +1396,8 @@ export async function ensureBaiduNetdiskEpisodeVideos(
     throw new Error("剧集数量必须是正整数，或启用自动识别集数")
   }
   const targetLocalPath = playletDir(options.localEpisodeVideoRoot, options.resourceName);
-  const ownershipRequirements = options.requiredOwnership ?? {};
+  // Category and count validation happens after every candidate reaches the platform classifier.
+  const ownershipRequirements = options.discoverProofs ? {} : options.requiredOwnership ?? {};
   const requiredOwnershipFiles = Math.max(0, options.requiredOwnershipFiles ?? 0);
   const requiredPosterImages = Math.max(0, options.requiredPosterImages ?? 0);
   const requiredAiProductionProofFiles = Math.max(0, options.requiredAiProductionProofFiles ?? 0);
@@ -1395,7 +1433,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
     options.localEpisodeVideoRoot,
     options.resourceName,
   );
-  let existingPosters = await listLocalPosterImages({
+  let existingPosters = options.skipPosterValidation ? [] : await listLocalPosterImages({
     root: options.localEpisodeVideoRoot,
     resourceName: options.resourceName,
   });
@@ -1521,7 +1559,8 @@ export async function ensureBaiduNetdiskEpisodeVideos(
   let completedPath: string;
   try {
     completedPath = await waitForCompleteLocalEpisodeVideos({
-      posterDownload: result.posterDownload,
+      skipPosterValidation: options.skipPosterValidation,
+      posterDownload: options.skipPosterValidation ? undefined : result.posterDownload,
       remotePosterFiles: result.remotePosters?.files,
       targetRoot: options.localEpisodeVideoRoot,
       // The ownership directory is downloaded alongside the selected video directory;
@@ -1538,7 +1577,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       expectedDownloadRoot: trackEpisodeTasks ? result.downloadRoot ?? options.downloadDir : undefined,
       expectedOwnershipImages: result.expectedOwnershipImages,
       expectedOwnershipFiles: result.expectedOwnershipFiles,
-      expectedPosterImages: result.expectedPosterImages,
+      expectedPosterImages: options.skipPosterValidation ? 0 : result.expectedPosterImages,
       expectedAiProductionProofFiles: result.expectedAiProductionProofFiles,
       expectedMetadataFiles: result.expectedMetadataFiles,
       metadataDirectoryNames: result.remoteMetadata?.roots
@@ -1576,6 +1615,34 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       }).catch(() => undefined);
     }
     throw error;
+  }
+
+  // Native transfers are asynchronous. Wait for each original, including same-named
+  // files from different folders, before making candidates available for classification.
+  const pending = new Set(result.productionImageDownloads);
+  const imageDeadline = Date.now() + timeoutMs;
+  while (pending.size) {
+    throwIfAborted(options.signal);
+    for (const image of pending) {
+      const info = await stat(image.file).catch(() => undefined);
+      if (!info?.isFile() || info.size !== image.size || !info.size) continue;
+      const relativeKey = createHash("sha256").update(image.relative).digest("hex");
+      const target = path.join(targetLocalPath, "工程图片候选", relativeKey, path.basename(image.file));
+      await mkdir(path.dirname(target), { recursive: true });
+      if (path.resolve(target) !== path.resolve(image.file)) {
+        const temporary = target + "." + randomUUID() + ".part";
+        try {
+          await copyFile(image.file, temporary);
+          await rename(temporary, target);
+        } finally {
+          await rm(temporary, { force: true });
+        }
+      }
+      pending.delete(image);
+    }
+    if (!pending.size) break;
+    if (Date.now() >= imageDeadline) throw new Error(`工程候选图片尚未下载完整：${[...pending].slice(0, 3).map(image => image.relative).join("、")}`);
+    await waitWithSignal(pollIntervalMs, options.signal);
   }
 
   await options.onProgress?.({

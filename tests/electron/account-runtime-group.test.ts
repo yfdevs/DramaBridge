@@ -128,11 +128,13 @@ test("stop during account startup closes the late browser without publishing it"
   const addition = group.addAccount("b");
   await entered;
   const stopping = group.stop();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(closed, ["a"], "healthy accounts close while a sibling is starting");
   finish();
   await assert.rejects(addition, /停止/);
   await stopping;
   assert.deepEqual(closed.sort(), ["a", "b"]);
-  assert.equal(group.getStatus().accounts.length, 1);
+  assert.deepEqual(group.getStatus().accounts, []);
 });
 
 test("initial sibling failure preserves successfully started accounts", async () => {
@@ -149,4 +151,18 @@ test("initial sibling failure preserves successfully started accounts", async ()
     ["a"],
   );
   await group.stop();
+});
+
+test("a retry closes only the accounts whose cleanup previously failed", async () => {
+  const closed: string[] = [];
+  const group = await createAccountRuntimeGroup(["a", "b"], async id => ({
+    getStatus: () => ({ running: true, accounts: [{ accountId: id, launched: true }] }),
+    stop: async () => {
+      closed.push(id);
+      if (id === "b" && closed.filter(value => value === id).length === 1) throw new Error("profile busy");
+    },
+  }));
+  await assert.rejects(group.stop(), /profile busy/);
+  await group.stop();
+  assert.deepEqual(closed, ["a", "b", "b"]);
 });

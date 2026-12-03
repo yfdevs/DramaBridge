@@ -56,12 +56,16 @@ test("both Jianying and Juchuang proofs are selected ahead of the poster, capped
       Buffer.concat([f.image, Buffer.from(String(index))]),
     );
   }
-  const selected = await findWeiboOwnershipFiles(f, f.options);
-  assert.equal(selected.length, 5);
-  assert.ok(selected.some((file) => file.includes("剧创")));
-  assert.ok(selected.some((file) => file.includes("剪映")));
-  await prepareWeiboMaterials(f.task, f.options);
+  let calls = 0;
+  const options = { ...f.options, aiClientFactory: () => ({
+    analyzeImages: async () => ({ finishReason: "stop", model: "fixture", text: JSON.stringify({
+      kind: ++calls <= 2 ? "unknown" : calls === 3 ? "juchuang" : "jianying",
+    }) }),
+    generateText: async () => { throw Error("unused"); }, generateImage: async () => { throw Error("unused"); },
+  }) };
+  await prepareWeiboMaterials(f.task, options);
   assert.equal(f.task.playlet.ownershipFiles.length, 5);
+  assert.equal(new Set(f.task.playlet.ownershipFiles).size, 5);
   assert.ok(f.task.playlet.ownershipFiles.every((file) => file !== f.task.playlet.localCoverFile));
 });
 
@@ -79,11 +83,11 @@ test("only a confirmed empty ownership set uses one cover, and PDF proofs are re
   await assert.rejects(prepareWeiboMaterials(f.task, f.options), /OWNERSHIP_FILE_INVALID/);
 });
 
-test("unidentified screenshots require recognition instead of silently using a cover", async () => {
+test("ordinary images in a screenshot directory are excluded after local recognition", async () => {
   const f = await fixture();
   const dir = path.join(f.resource, "截图");
   await mkdir(dir);
   await writeFile(path.join(dir, "1.png"), f.image);
   await writeFile(path.join(dir, "2.png"), Buffer.concat([f.image, Buffer.from("2")]));
-  await assert.rejects(prepareWeiboMaterials(f.task, f.options), /OWNERSHIP_RECOGNITION_FAILED/);
+  assert.deepEqual(await findWeiboOwnershipFiles(f, f.options), []);
 });

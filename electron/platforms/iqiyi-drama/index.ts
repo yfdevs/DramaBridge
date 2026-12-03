@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
@@ -428,7 +428,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     },
     async stop() {
       running = false;
-      await Promise.allSettled(runtimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(runtimes.map(({ runtime }) => runtime));
     },
   };
 }
@@ -481,16 +481,19 @@ export function registerIqiyiDramaPlatformHandlers() {
       return openExistingPath(paths[key]);
     },
   );
-  ipcMain.handle("iqiyi-drama:service:status", () => status());
+  ipcMain.handle("iqiyi-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
   ipcMain.handle("iqiyi-drama:accounts:list", async () => {
     const { fetchIqiyiDramaAccounts } = await importRuntimePackage();
     return (await fetchIqiyiDramaAccounts(readConfig().apiBaseUrl)).map(account => ({ accountId: account.accountId, accountName: account.accountName }));
   });
   ipcMain.handle("iqiyi-drama:service:start", async (_event, selectedAccountIds: unknown) => {
     assertGlobalDirectoriesConfigured();
-    const runtime = runtimeController.current;
-    if (runtime && !runtime.getStatus().running) await runtimeController.stop();
-    await runtimeController.start(() => startRuntime(selectedAccountIds));
+    const factory = () => startRuntime(selectedAccountIds);
+    if (runtimeController.current && !runtimeController.current.getStatus().running) {
+      await runtimeController.replace(factory);
+    } else {
+      await runtimeController.start(factory);
+    }
     return status();
   });
   ipcMain.handle("iqiyi-drama:service:stop", async () => {

@@ -1,3 +1,4 @@
+import { episodeSubmitDetails } from "../automation/episode-submit-trace.js";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
@@ -19,8 +20,6 @@ import {
 } from "../shared/logger.js";
 import {
   materialRoot,
-  minimumTencentHuolongProductionProcessFiles,
-  resolveTencentHuolongProductionProcessFiles,
   validateTencentHuolongTaskMaterialReferences,
 } from "../shared/local-materials.js";
 import type {
@@ -57,7 +56,7 @@ function failStage(error: unknown): TencentHuolongTaskFailStage {
   if (/LOGIN/i.test(message)) return "LOGIN";
   if (/UPLOAD|FILE|poster|cover|素材|封面|视频/i.test(message)) return "UPLOAD_FILE";
   if (/SUBMIT/i.test(message)) return "SUBMIT";
-  if (/FORM|FIELD|RADIO|OPTION/i.test(message)) return "FILL_FORM";
+  if (/FORM|FIELD|RADIO|OPTION|THEME_DROPDOWN|THEME_NOT_SELECTED/i.test(message)) return "FILL_FORM";
   return "OTHER";
 }
 
@@ -74,7 +73,6 @@ async function ensureResource(
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      const proofs = await resolveTencentHuolongProductionProcessFiles(task, options);
       return await options.ensureBaiduNetdiskResource({
         shareText: link,
         resourceName: task.originalTitle,
@@ -82,7 +80,7 @@ async function ensureResource(
         episodeCount: task.playlet.episodeCount,
         requiredPosterImages: 1,
         downloadAssetMaterials: true,
-        discoverProofs: proofs.length < minimumTencentHuolongProductionProcessFiles ? "production" : undefined,
+        discoverProofs: "production",
         posterFallback: { title: task.playlet.title, summary: task.playlet.summary },
       });
     } catch (error) {
@@ -160,6 +158,7 @@ async function runTask(
       logFilePath: options.logFilePath,
       stage,
       task: { accountTaskId: task.accountTaskId, title: task.originalTitle },
+      details: episodeSubmitDetails(page),
     });
     setLastTask({
       accountTaskId: task.accountTaskId,

@@ -79,6 +79,64 @@ test("Baidu review submission stays pending while security verification is visib
   }
 });
 
+test("retries only an explicit episode-cover rejection, once, and verifies the new submission", async (t) => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  t.after(() => browser.close());
+  const coverError = "请您设置好所有章节的横版和竖版封面";
+  const duplicateCoverErrors = [coverError, coverError];
+  for (const scenario of [
+    { name: "alert-only cover rejection", errors: [coverError], next: "home", retries: 1, alertOnly: true },
+    { name: "mixed alert-only rejection", errors: [coverError, "短剧名称重复"], next: "home", retries: 0, alertOnly: true, failure: /短剧名称重复/ },
+    { name: "repair then accepted", errors: duplicateCoverErrors, next: "home", retries: 1 },
+    { name: "repair then rejected again", errors: duplicateCoverErrors, next: "reject", retries: 1, failure: /BAIDU_DRAMA_FORM_ERROR/ },
+    { name: "repair without confirmation", errors: duplicateCoverErrors, next: "pending", retries: 1, failure: /BAIDU_DRAMA_SUBMIT_NOT_CONFIRMED/ },
+    { name: "unrelated rejection", errors: ["今日还可发布0篇内容"], next: "home", retries: 0, failure: /今日还可发布0篇内容/ },
+    { name: "mixed rejection", errors: [coverError, "短剧名称重复"], next: "home", retries: 0, failure: /短剧名称重复/ },
+  ]) {
+    await t.test(scenario.name, async (t) => {
+      const page = await browser.newPage();
+      t.after(() => page.close());
+      await page.route("https://duanju.baidu.com/**", route => route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: '<button>提交审核</button><div id="errors"></div>',
+      }));
+      await page.goto("https://duanju.baidu.com/builder/rc/edit?sub_type=create_playlet_videos");
+      await page.evaluate(({ errors, next, alertOnly }) => {
+        const button = document.querySelector("button")!;
+        let submits = 0;
+        button.onclick = () => {
+          button.dataset.submits = String(++submits);
+          if (submits === 1 || next === "reject") {
+            const holder = document.querySelector("#errors")!;
+            for (const text of errors) {
+              const toast = document.createElement("div");
+              if (alertOnly) toast.setAttribute("role", "alert");
+              else toast.className = "cheetah-message-error";
+              toast.textContent = text;
+              holder.append(toast);
+            }
+            setTimeout(() => holder.replaceChildren(), 400);
+          } else if (next === "home") {
+            history.pushState({}, "", "/builder/rc/playletPlat/home");
+          }
+        };
+      }, { errors: scenario.errors, next: scenario.next, alertOnly: scenario.alertOnly });
+      let repairs = 0;
+      const submit = submitBaiduDramaForReview(page, {}, { ...reviewTestTiming, resultTimeoutMs: 1500 }, async () => {
+        assert.equal(await page.locator(".cheetah-message-error:visible").count(), 0);
+        repairs++;
+      });
+      if (scenario.failure) await assert.rejects(submit, scenario.failure);
+      else {
+        await submit;
+        assert.match(page.url(), /playletPlat\/home$/);
+      }
+      assert.equal(repairs, scenario.retries);
+      assert.equal(await page.locator("button").getAttribute("data-submits"), String(1 + repairs));
+    });
+  }
+});
+
 test("Baidu review submission does not report success when the page never leaves the upload step", async () => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {

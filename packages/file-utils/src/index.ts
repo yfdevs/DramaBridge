@@ -146,3 +146,9 @@ export {
   temporaryWrite,
   temporaryWriteTask,
 };
+
+
+// Standalone so the Baidu directory reader can run the same predicate in the page.
+export function isMaterialImageName(name: string) {
+  return /\.(?:png|apng|jpe?g|jfif|webp|bmp|gif|tiff?|avif|hei[cf]|svg|ico|jxl|dng)$/iu.test(name);
+}

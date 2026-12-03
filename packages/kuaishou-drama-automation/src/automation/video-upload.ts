@@ -125,7 +125,7 @@ async function waitForBatchUploadComplete(page: Page, options: KuaishouDramaRunt
   );
 }
 
-async function submitKuaishouDramaForReview(
+export async function submitKuaishouDramaForReview(
   page: Page,
   variant: KuaishouDramaPublishVariant,
   options: KuaishouDramaRuntimeOptions,
@@ -141,9 +141,11 @@ async function submitKuaishouDramaForReview(
   await submit.waitFor({ state: "visible", timeout: 30_000 });
   await submit.scrollIntoViewIfNeeded();
   options.onSubmitCheckpoint?.({ variant: variant.kind, state: "submitting" });
-  const submittedAt = Date.now();
+  const verificationFinished = options.beginSubmitVerification?.();
+  let submittedAt = Date.now();
   try {
     await submit.click({ timeout: 30_000 });
+    submittedAt = Date.now();
     log(
       options,
       `[kuaishou-drama] submit for review clicked; waiting ${postSubmitSettleMs}ms ` +
@@ -178,6 +180,7 @@ async function submitKuaishouDramaForReview(
   } finally {
     const remainingMs = postSubmitSettleMs - (Date.now() - submittedAt);
     if (remainingMs > 0) await new Promise((resolve) => setTimeout(resolve, remainingMs));
+    verificationFinished?.();
   }
 }
 

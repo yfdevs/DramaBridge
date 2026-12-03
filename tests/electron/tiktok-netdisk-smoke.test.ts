@@ -8,7 +8,7 @@ import { _electron } from "playwright";
 
 const require = createRequire(import.meta.url);
 test(
-  "WeChat and TikTok restore transfer checkpoints, report links and resume polling",
+  "WeChat resumes backend polling and TikTok settles its old report before reading Folio",
   { timeout: 60000 },
   async () => {
     const root = process.cwd(),
@@ -32,6 +32,13 @@ test(
       aiModel: 'test-model', aiBaseURL: 'https://unused.invalid', aiApiKeyCiphertext: '',
       backendBaseUrl: baseUrl, backendUsername: 'test-user' });
     app.once('ready', () => config.set('config.backendPasswordCiphertext', safeStorage.encryptString('test-password').toString('base64')));
+    const { FolioTable, startServer } = await import('@dramabridge/folio');
+    const seed = await startServer({ dataDir: directory + '/profile/folio', host: '127.0.0.1', port: 0 });
+    const doc = await seed.drive.create({ kind: 'sheet', name: 'TikTok 转存' });
+    const table = await FolioTable.open(seed, doc.id, doc.name, ['剧名','集数','原百度链接','单层文件夹链接','处理信息','备注']);
+    await table.client.appendRecords(table.worksheetId, [{ 剧名: '协作测试', 集数: '2', 原百度链接: 'invalid', 备注: '同事留言' }]);
+    await seed.stop();
+    new Store({ name: 'folio' }).set('port', 0);
     const platforms = ['wechat-drama', 'tiktok-drama'];
     for (const [index, platform] of platforms.entries()) {
       new Store({ name: platform + '-transfer-reports' }).set('checkpoint', {
@@ -40,8 +47,10 @@ test(
       });
     }
     globalThis.__transferSmoke = { reports: [], polls: [] };
+    const originalFetch = globalThis.fetch;
     globalThis.fetch = async (request, init) => {
       const url = new URL(typeof request === 'string' ? request : request.url ?? request);
+      if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') return originalFetch(request, init);
       if (url.origin !== baseUrl) throw new Error('Unexpected origin: ' + url.origin);
       const reply = data => Response.json({ code: 0, data });
       if (url.pathname === '/user/login') return reply({ tokenValue: 'test-token' });
@@ -90,18 +99,19 @@ test(
         await start.waitFor();
         assert.ok((await start.boundingBox())!.height <= 28);
         await start.click();
-        await page.waitForFunction(
-          async (channel) => {
-            const state = await window.ipcRenderer.invoke(channel + ":workspace");
-            if (state.error) throw new Error(state.error);
-            return state.completed === 1;
-          },
-          channel,
-        );
-        await page.getByText("等待新任务", { exact: true }).waitFor();
-        const state = await page.evaluate((channel) => window.ipcRenderer.invoke(channel + ":workspace"), channel);
-        assert.equal(state.failed, 0);
-        assert.equal(state.completed, 1);
+        const workspace = () => page.evaluate((channel) => window.ipcRenderer.invoke(channel + ":workspace"), channel);
+        const tiktok = channel.startsWith("tiktok");
+        const deadline = Date.now() + 15000;
+        let state = await workspace();
+        while ((tiktok ? state.failed : state.completed) !== 1 && Date.now() < deadline) {
+          assert.ok(!state.error, state.error);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          state = await workspace();
+        }
+        if (tiktok) await page.getByRole("button", { name: "打开 Folio 表格" }).waitFor();
+        else await page.getByText("等待新任务", { exact: true }).waitFor();
+        assert.equal(state.failed, channel.startsWith("tiktok") ? 1 : 0);
+        assert.equal(state.completed, channel.startsWith("tiktok") ? 0 : 1);
         const stopped = await page.evaluate(
           (channel) => window.ipcRenderer.invoke(channel + ":pause"),
           channel,
@@ -110,7 +120,7 @@ test(
         assert.equal(stopped.stopping, false);
       }
       const snapshot = await app.evaluate(() => (globalThis as any).__transferSmoke);
-      assert.deepEqual([...new Set(snapshot.polls)].sort(), ["tiktok-drama", "wechat-drama"]);
+      assert.deepEqual([...new Set(snapshot.polls)].sort(), ["wechat-drama"]);
       assert.deepEqual(snapshot.reports.map((report: any) => [
         report.workerId, report.accountTaskId, report.attemptCount, report.rpaStatus, report.resultJson.shareUrl,
       ]), [

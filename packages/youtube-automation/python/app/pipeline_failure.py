@@ -18,7 +18,7 @@ def describe_failure(message, stage=None, exit_code=None):
     text = str(message)
     lower = text.lower()
     rules = [
-        ('BROWSER_UPLOAD_UNCONFIRMED', ('上次网页上传结果待核对', '未能识别新视频编号', '浏览器上传超时'),
+        ('BROWSER_UPLOAD_UNCONFIRMED', ('网页上传结果待核对', '未能识别新视频编号', '浏览器上传超时'),
          '网页上传结果待核对', '上传页面未返回可确认的保存结果，视频可能已生成草稿或已保存。',
          '到所选频道的 YouTube Studio 核对视频；已识别的视频会阻止重复上传，请保留任务和错误详情。'),
         ('NETDISK_CLOUD_FULL', ('baidu_netdisk_cloud_full', '百度网盘云端空间不足', '百度网盘空间不足', '百度网盘已满'),

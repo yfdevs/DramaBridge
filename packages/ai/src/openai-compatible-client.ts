@@ -203,7 +203,9 @@ export class OpenAiCompatibleClient implements DramaAiClient {
         response_format: "url",
         watermark: options.watermark ?? false,
       }),
-      signal: AbortSignal.timeout(this.timeoutMs),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(this.timeoutMs)])
+        : AbortSignal.timeout(this.timeoutMs),
     });
 
     if (providerResponse.ok) {
@@ -212,7 +214,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
         data?: Array<{ b64_json?: string; revised_prompt?: string; url?: string }>;
       };
       return {
-        images: await resolveGeneratedImages(payload.data ?? []),
+        images: await resolveGeneratedImages(payload.data ?? [], options.signal),
         model: payload.model?.trim() || model,
         requestId: providerResponse.headers.get("x-request-id") ?? undefined,
       };
@@ -241,9 +243,9 @@ export class OpenAiCompatibleClient implements DramaAiClient {
           response_format: "b64_json",
           size: fallbackSize,
           ...(!isSeedreamFlash ? { stream: false as const } : {}),
-        }).withResponse();
+        }, { signal: options.signal }).withResponse();
         return {
-          images: await resolveGeneratedImages(result.data ?? []),
+          images: await resolveGeneratedImages(result.data ?? [], options.signal),
           model,
           requestId: requestId ?? undefined,
         };
@@ -255,9 +257,9 @@ export class OpenAiCompatibleClient implements DramaAiClient {
         response_format: "b64_json",
         size: fallbackSize,
         ...(!isSeedreamFlash ? { stream: false as const } : {}),
-      }).withResponse();
+      }, { signal: options.signal }).withResponse();
       return {
-        images: await resolveGeneratedImages(result.data ?? []),
+        images: await resolveGeneratedImages(result.data ?? [], options.signal),
         model,
         requestId: requestId ?? undefined,
       };
@@ -296,6 +298,7 @@ function openAiLandscapeSize(size: string | undefined): "1536x1024" | "1024x1024
 
 async function resolveGeneratedImages(
   images: Array<{ b64_json?: string; revised_prompt?: string; url?: string }>,
+  signal?: AbortSignal,
 ) {
   if (images.length === 0) throw new Error("DRAMA_AI_IMAGE_RESPONSE_MISSING");
 
@@ -308,7 +311,7 @@ async function resolveGeneratedImages(
       };
     }
     if (image.url) {
-      const response = await fetch(image.url);
+      const response = await fetch(image.url, { signal });
       if (!response.ok) {
         throw new Error(`DRAMA_AI_IMAGE_DOWNLOAD_FAILED: HTTP ${response.status}`);
       }

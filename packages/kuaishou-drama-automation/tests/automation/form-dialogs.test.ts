@@ -3,7 +3,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Browser } from "playwright";
 import { confirmKuaishouBatchDialog } from "../../src/automation/batch-dialog.js";
-import { selectYearByLabel } from "../../src/automation/form-controls.js";
+import { selectMultipleByPlaceholder, selectSingleByLabelAt, selectYearByLabel } from "../../src/automation/form-controls.js";
 
 let browser: Browser;
 before(async () => {
@@ -14,6 +14,60 @@ before(async () => {
   browser = await chromium.launch({ headless: true, channel: "chromium" });
 });
 after(async () => { await browser?.close(); });
+
+test("分类 and 情节 resolve 穿越 independently on both versions of the form", async () => {
+  const page = await browser.newPage();
+  try {
+    for (const modern of [true, false]) {
+      const category = modern ? "幻想" : "穿越";
+      const plot = modern ? "奇想故事" : "穿越";
+      const disaster = modern ? "应急救援" : "灾难流";
+      const field = (placeholder: string, id: string) => `<div class="ks-select">
+        <div class="select-trigger" aria-describedby="${id}" onclick="document.getElementById('${id}').hidden=false">
+        <input class="ks-input__inner" placeholder="${placeholder}" readonly><input class="ks-select__input"></div></div>`;
+      const menu = (id: string, labels: string[]) => `<div id="${id}" hidden>${labels.map(label =>
+        `<button class="ks-select-dropdown__item" onclick="this.classList.toggle('selected')">${label}</button>`
+      ).join("")}</div>`;
+      await page.setContent(`<div class="dramaContent__wrapper"><div class="ks-select"></div>
+        ${field("请选择短剧分类", "category")}${field("请选择短剧情节", "plot")}</div>
+        ${menu("category", [category, "乡村"])}${menu("plot", [plot, disaster])}`);
+      await selectMultipleByPlaceholder(page, "请选择短剧分类", ["穿越", "幻想", "乡村"]);
+      await selectMultipleByPlaceholder(page, "请选择短剧情节", ["穿越", "应急救援"]);
+      assert.deepEqual(await page.locator("#category .selected").allTextContents(), [category, "乡村"]);
+      assert.deepEqual(await page.locator("#plot .selected").allTextContents(), [plot, disaster]);
+      await assert.rejects(selectMultipleByPlaceholder(page, "请选择短剧情节", ["乡村"]), /field=请选择短剧情节/);
+    }
+  } finally { await page.close(); }
+});
+
+test("a second actor's delayed gender menu cannot be confused with the channel menu", async () => {
+  const page = await browser.newPage();
+  try {
+    const field = (name: string, id: string, value: string) => `<div class="ks-form-item">
+      <label class="ks-form-item__label">${name}</label><div class="ks-select">
+      <div class="select-trigger" aria-describedby="${id}"><input class="ks-input__inner" readonly value="${value}"></div>
+      </div></div>`;
+    await page.setContent(field("短剧内容", "channel", "不限") + field("演员性别", "first", "男")
+      + field("演员性别", "channel", "") + `<div id="channel" role="listbox">
+        <span role="option">男频</span><span role="option">女频</span><span role="option">不限</span>
+      </div><div id="second" role="listbox" hidden><span role="option">男</span><span role="option">女</span></div>
+      <script>
+        const actor = document.querySelectorAll(".select-trigger")[2];
+        actor.onclick = () => setTimeout(() => {
+          actor.setAttribute("aria-describedby", "second");
+          second.hidden = false;
+        }, 350);
+        channel.onclick = () => document.body.dataset.wrongMenu = "true";
+        second.onclick = e => setTimeout(() => {
+          actor.querySelector("input").value = e.target.textContent;
+          second.hidden = true;
+        }, 250);
+      </script>`);
+    await selectSingleByLabelAt(page, "演员性别", "女", 1);
+    assert.deepEqual(await page.locator("input").evaluateAll(inputs => inputs.map(input => input.value)), ["不限", "男", "女"]);
+    assert.equal(await page.locator("body").getAttribute("data-wrong-menu"), null);
+  } finally { await page.close(); }
+});
 
 test("batch confirmation waits for async closure without clicking the disappearing button twice", async () => {
   const page = await browser.newPage();

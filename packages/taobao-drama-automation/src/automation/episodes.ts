@@ -7,7 +7,7 @@ import {
 } from "../shared/constants.js";
 import {
   cleanupEpisodeUploadFiles,
-  convertTaobaoEpisodeForResolutionFailure,
+  repairTaobaoEpisodeVideo,
   findTaobaoEpisodeVideos,
   prepareTaobaoEpisodeVideos,
 } from "../shared/local-materials.js";
@@ -201,6 +201,15 @@ export function isTaobaoVideoResolutionFailure(reason: string) {
     /不符合|不满足|低于|小于|至少|大于|不得小于/.test(reason);
 }
 
+// Taobao reports the observed rate first, followed by the required lower bound.
+export function taobaoRequiredVideoBitrate(reason: string): number | undefined {
+  if (!/码率|比特率/.test(reason)) return undefined;
+  const match = /(?:高于|大于|至少|不低于)\s*(\d+(?:\.\d+)?)\s*([km])(?:bps|b\/s)/i.exec(reason);
+  if (!match) return undefined;
+  const threshold = Number(match[1]) * (match[2].toLowerCase() === "m" ? 1000 : 1);
+  return Number.isFinite(threshold) && threshold > 0 ? Math.floor(threshold) + 1 : undefined;
+}
+
 function taobaoUploadDialogs(scope: TaobaoDomScope) {
   return scope.locator([
     ".next-dialog:visible",
@@ -241,7 +250,7 @@ async function dismissTaobaoUploadDialog(dialog: ElementHandle<Node>) {
 
 async function checkTaobaoUploadDialogs(
   scopes: TaobaoDomScope[],
-  allowResolutionRepair = false,
+  allowVideoRepair = false,
 ) {
   for (const scope of scopes) {
     const dialogs = await taobaoUploadDialogs(scope).elementHandles();
@@ -250,7 +259,7 @@ async function checkTaobaoUploadDialogs(
         if (!(await dialog.isVisible())) continue;
         const reason = taobaoFatalUploadDialogReason([await dialog.innerText()]);
         if (!reason) continue;
-        if (allowResolutionRepair && isTaobaoVideoResolutionFailure(reason)) {
+        if (allowVideoRepair && (isTaobaoVideoResolutionFailure(reason) || taobaoRequiredVideoBitrate(reason))) {
           await dismissTaobaoUploadDialog(dialog);
         } else {
           throw new Error(`TAOBAO_DRAMA_VIDEO_UPLOAD_REJECTED: ${reason}`);
@@ -291,12 +300,12 @@ async function findLiveTaobaoBatchScope(
   page: Page,
   fileName: string,
   timeoutMs = 60_000,
-  allowResolutionRepair = false,
+  allowVideoRepair = false,
 ): Promise<TaobaoDomScope> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const scopes = await liveTaobaoScopes(page);
-    await checkTaobaoUploadDialogs(scopes, allowResolutionRepair);
+    await checkTaobaoUploadDialogs(scopes, allowVideoRepair);
     for (const scope of scopes) {
       const matchingItems = scope
         .locator("#publish-container .batchItemWrap")
@@ -530,7 +539,7 @@ export async function retryFailedTaobaoEpisodes(
   files: string[],
   failedFileNames: string[],
   options: TaobaoDramaRuntimeOptions,
-  convertResolutionFailure: (file: string) => Promise<string>,
+  convertRejectedVideo: (file: string, minimumVideoBitrateKbps?: number) => Promise<string>,
 ) {
   const sourceByName = new Map(files.map((file) => [path.basename(file), file]));
   for (const fileName of failedFileNames) {
@@ -541,21 +550,25 @@ export async function retryFailedTaobaoEpisodes(
 
     let succeeded = false;
     let currentFileName = fileName;
-    let converted = false;
+    let repairedDimensions = false;
+    let repairedBitrate = 0;
     for (let attempt = 1; attempt <= TAOBAO_DRAMA_EPISODE_UPLOAD_RETRY_ATTEMPTS; attempt += 1) {
       const scope = await findLiveTaobaoBatchScope(page, currentFileName, 60_000, true);
       const reason = await readTaobaoEpisodeUploadFailure(scope, currentFileName);
-      if (isTaobaoVideoResolutionFailure(reason)) {
-        if (converted) {
+      const minimumBitrate = taobaoRequiredVideoBitrate(reason);
+      const resolutionFailure = isTaobaoVideoResolutionFailure(reason);
+      if (resolutionFailure || minimumBitrate) {
+        if ((!resolutionFailure || repairedDimensions) && (minimumBitrate ?? 0) <= repairedBitrate) {
           throw new Error(`TAOBAO_DRAMA_VIDEO_UPLOAD_REJECTED: 视频“${currentFileName}”转换后仍被淘宝拒绝：${reason}`);
         }
-        log(options, `[taobao-drama] 淘宝明确提示分辨率不符，仅转换当前失败视频：${currentFileName}`, { reason });
-        const replacement = await convertResolutionFailure(sourceFile);
+        log(options, `[taobao-drama] 淘宝提示视频规格不符，仅转换当前失败视频：${currentFileName}`, { reason });
+        const replacement = await convertRejectedVideo(sourceFile, minimumBitrate);
         const fileIndex = files.indexOf(sourceFile);
         if (fileIndex < 0) throw new Error(`TAOBAO_DRAMA_EPISODE_REUPLOAD_SOURCE_NOT_FOUND: ${sourceFile}`);
         files[fileIndex] = replacement;
         sourceFile = replacement;
-        converted = true;
+        repairedDimensions = true;
+        repairedBitrate = Math.max(repairedBitrate, minimumBitrate ?? 0);
       } else if (taobaoFatalUploadDialogReason([reason])) {
         throw new Error(`TAOBAO_DRAMA_VIDEO_UPLOAD_REJECTED: 视频“${currentFileName}”上传失败：${reason}`);
       }
@@ -1444,7 +1457,7 @@ export async function uploadAndPublishTaobaoEpisodes(
       let uploadResult = await waitForUploadComplete(batchPage, batch, options, true, selectedAt);
       if (uploadResult.restartForResolution) {
         uploadResult = await restartTaobaoBatchForResolution(batchPage, batchEpisodes, options,
-          file => convertTaobaoEpisodeForResolutionFailure(file, prepared, options, true));
+          file => repairTaobaoEpisodeVideo(file, prepared, options, { allowCompliant: true }));
         batch.splice(0, batch.length, ...batchEpisodes.map(episode => episode.file));
       }
       if (uploadResult.failedFileNames.length > 0) {
@@ -1453,10 +1466,10 @@ export async function uploadAndPublishTaobaoEpisodes(
           batch,
           uploadResult.failedFileNames,
           options,
-          async (file) => {
+          async (file, minimumVideoBitrateKbps) => {
             const episode = batchEpisodes.find((entry) => entry.file === file);
             if (!episode) throw new Error(`TAOBAO_DRAMA_EPISODE_REUPLOAD_SOURCE_NOT_FOUND: ${file}`);
-            episode.file = await convertTaobaoEpisodeForResolutionFailure(file, prepared, options);
+            episode.file = await repairTaobaoEpisodeVideo(file, prepared, options, { minimumVideoBitrateKbps });
             return episode.file;
           },
         );

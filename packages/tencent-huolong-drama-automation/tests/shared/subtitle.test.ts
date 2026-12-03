@@ -40,6 +40,13 @@ function aiClientReturning(text: string, calls: TextGenerationOptions[]): DramaA
   };
 }
 
+test("cleans punctuation, invisible characters and emoji before filling the subtitle", async () => {
+  const result = await resolveTencentHuolongCreativeMetadata(payload({
+    protagonistName: "沈·悦\u200b✨",
+  }), {});
+  assert.equal(result.subtitle, "沈悦逆袭人生");
+});
+
 test("uses backend keywords without calling AI when metadata is complete", async () => {
   const result = await resolveTencentHuolongCreativeMetadata(payload({
     protagonistName: "沈悦",

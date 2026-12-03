@@ -101,6 +101,7 @@ async function reportWithRetry(
 
 export function iqiyiBaiduMaterialRequirements() {
   return {
+    discoverProofs: "ownership",
     forceAssetDownload: false,
     requiredOwnership: { minimumImages: 0 },
     requiredOwnershipFiles: 0,

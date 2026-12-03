@@ -637,7 +637,7 @@ export function registerWechatVideoPlatformHandlers() {
     return normalizePlatformRunDataDir(selectedPath, 'wechat-drama')
   })
 
-  ipcMain.handle('wechat-drama:service:status', () => status())
+  ipcMain.handle('wechat-drama:service:status', async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }))
 
   ipcMain.handle('wechat-drama:accounts:list', () => listSelectableWechatAccounts())
   ipcMain.handle('wechat-drama:accounts:select', async (_event, ids: string[]) => {

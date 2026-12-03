@@ -274,7 +274,7 @@ async function generateMissingCover(options: {
     return output;
   }
 
-  const active = activeGenerations.get(cacheKey);
+  const active = activeGenerations.get(output);
   if (active) return active;
   const operation = (async () => {
     if (await isUsableGeneratedCover({ output, metadataFile, cacheKey, kind: options.kind })) {
@@ -288,6 +288,7 @@ async function generateMissingCover(options: {
     );
     let lastError: unknown;
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      options.runtime.signal?.throwIfAborted();
       const temporarySource = path.join(
         cacheDir,
         `.generated-${options.kind}-${process.pid}-${Date.now()}-${attempt}.image`,
@@ -300,6 +301,7 @@ async function generateMissingCover(options: {
             `attempt=${attempt}/${attempts} model=${model}`,
         );
         const result = await options.runtime.aiClient!.generateImage({
+          signal: options.runtime.signal,
           model,
           prompt,
           referenceImages: [{ type: "file", path: options.sourceFile }],
@@ -358,9 +360,9 @@ async function generateMissingCover(options: {
       { cause: lastError },
     );
   })().finally(() => {
-    activeGenerations.delete(cacheKey);
+    activeGenerations.delete(output);
   });
-  activeGenerations.set(cacheKey, operation);
+  activeGenerations.set(output, operation);
   return operation;
 }
 

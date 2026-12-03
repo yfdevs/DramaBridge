@@ -156,3 +156,7 @@ test("partially overlapping pages cannot silently drop a missing source file", a
     : {errno:0,list:[{fs_id:'1',path:'/1.mp4'},{fs_id:'3',path:'/3.mp4'}]}});
   await assert.rejects(reader.load('/'),/分页重复/);
 });
+
+test("a dated export uses the episode suffix instead of the month", () => {
+  assert.equal(matchBaiduEpisodeIndex("10月11日 (3)(1)-46.mp4"), 46);
+});

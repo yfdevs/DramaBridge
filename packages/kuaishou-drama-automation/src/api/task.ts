@@ -409,6 +409,7 @@ export async function claimNextKuaishouDramaTaskApi(
       `returned=${listedTasks.length} eligible=${readyTasks.length} total=${pagePayload.data?.total ?? "unknown"}`,
   );
   for (const listedTask of readyTasks) {
+    if (options.runtimeOptions?.canClaimTask?.() === false) return null;
     if (blockedIds.has(listedTask.id)) continue;
     const now = new Date().toISOString();
     let record: KuaishouExecutionRecord = {

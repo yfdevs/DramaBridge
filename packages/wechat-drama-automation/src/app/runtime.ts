@@ -21,6 +21,7 @@ export type EnsureBaiduNetdiskResourceRequest = {
   resourceName: string;
   localEpisodeVideoRoot: string;
   episodeCount: number;
+  discoverProofs?: "ownership" | "production";
   requiredOwnership?: {
     minimumImages?: number;
   };

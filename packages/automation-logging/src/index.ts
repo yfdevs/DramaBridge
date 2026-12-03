@@ -118,6 +118,9 @@ const errorCodeDescriptions: Readonly<Record<string, string>> = {
   KUAISHOU_DRAMA_IMAGE_UPLOAD_NOT_CONFIRMED: "快手封面上传后未显示有效预览",
   KUAISHOU_DRAMA_COVER_IMAGES_FAILED: "快手用户版本封面读取失败",
   TENCENT_HUOLONG_DRAMA_AI_COVER_GENERATION_FAILED: "腾讯火龙 AI 封面生成失败",
+  TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED: "腾讯尚未返回专辑编号，请先在内容管理核对该剧是否已创建",
+  TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_FAILED: "腾讯未接受专辑创建请求",
+  TENCENT_HUOLONG_DRAMA_THEME_DROPDOWN_NOT_OPENED: "腾讯专辑表单的题材类型列表未展开",
   TAOBAO_DRAMA_AI_COVER_GENERATION_FAILED: "淘宝短剧 AI 封面生成失败",
   TAOBAO_DRAMA_AI_COVER_RESPONSE_MISSING: "淘宝短剧 AI 封面生成服务未返回图片",
   TAOBAO_DRAMA_VIDEO_UPLOAD_REJECTED:
@@ -324,6 +327,14 @@ function translateErrorMessage(message: string): string {
 }
 
 function translateActionableError(code: string, detail: string): string | undefined {
+  if (code === "TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY_AFTER_REFRESH"
+    || code === "TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY"
+    || code === "TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED") {
+    const reason = code.endsWith("UNCONFIRMED") ? "尚未确认新专辑编号。"
+      : "等待上传视频时，页面没有显示可用的上传控件。";
+    return `腾讯火龙漫剧未进入视频上传步骤。\n原因：${reason}\n处理建议：先在当前账号的内容管理核对剧名和创建时间，确认专辑是否已创建，再决定是否重试。`
+      + (detail ? `\n技术信息：${detail}` : "");
+  }
   if (/^KUAISHOU_DRAMA_IMAGE_(?:CROP|UPLOAD)/.test(code) && errorCodeDescriptions[code]) {
     return `${errorCodeDescriptions[code]}。\n处理建议：检查快手页面是否出现裁剪窗口或图片错误提示；更新软件后重试，仍失败请提供任务编号和文件读取诊断。`
       + (detail ? `\n技术信息：${detail}` : "");
@@ -335,7 +346,7 @@ function translateActionableError(code: string, detail: string): string | undefi
       + "处理建议：请核对任务剧名和海报上的文字，并确认网盘内有本剧的清晰封面。"
       + (candidates ? `\n候选：${candidates}` : "");
   }
-  if (code === "poster-landscape-only") return "没有找到可用封面。\n原因：候选图片都是横图，且没有明确标注封面。\n处理建议：开启 AI 封面兜底并补齐剧目简介，或提供一张标注为“封面”的图片后重试";
+  if (code === "poster-landscape-only") return "没有找到可用封面。\n原因：候选图片都是横图，且没有明确标注封面。\n处理建议：开启“自动补全封面”后，可用横图作为参考生成竖封面；没有合适横图时使用第一集画面，简介可选";
   if (/^poster-download-(?:missing|invalid|stopped|status)$/.test(code)) {
     const reasons: Record<string, string> = {
       "poster-download-missing": "封面文件尚未下载到本地",

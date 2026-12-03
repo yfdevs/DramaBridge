@@ -18,7 +18,7 @@
 - `keywords`（可选）：仅“内容是否为 AI 真人短剧”为“是”时使用；从火龙平台关键词词库中选择，少于两个时自动结合剧名、简介和题材用 AI 补足两个
 - `costAnalysisFiles`、`copyrightProofFiles`、`nonInfringementCommitmentFiles`、`productionProcessFiles`
 
-成本和版权文件也兼容公共结构 `productionCost.proofFiles`、`copyright.productionProofFiles`、`copyright.licenseProofFiles`。缺少显式文件时，会从 `<本地素材目录>/<原始剧名>/` 按文件名查找必传材料。生成过程和工程文件至少需要 8 张。
+领取任务后，版权证明文件取自 `copyright.licenseProofFiles`，不侵权承诺函取自 `copyright.productionProofFiles`，AI 创作声明取自 `aiProductionProofFiles`。每栏上传该数组内的全部文件。当任务带有非空的腾讯合同清单或 AI 创作声明文件时，使用上述新映射。其余任务沿用旧规则：版权证明优先取剧目配置，其次取制作证明或通用版权证明，再追加授权文件并去重；不侵权承诺函和 AI 创作声明使用内置文件。成本材料支持 `productionCost.proofFiles`。生成过程和工程文件至少需要 8 张。
 
 ## 封面与视频
 

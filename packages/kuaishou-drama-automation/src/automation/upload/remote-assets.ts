@@ -47,7 +47,7 @@ export async function downloadRemoteAsset(
   try {
     const response = await fetch(assetUrl, {
       redirect: "follow",
-      signal: abortController.signal,
+      signal: options.signal ? AbortSignal.any([options.signal, abortController.signal]) : abortController.signal,
     });
     if (!response.ok) {
       throw new Error(`KUAISHOU_DRAMA_ASSET_DOWNLOAD_FAILED: HTTP ${response.status}: ${assetUrl}`);

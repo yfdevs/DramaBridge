@@ -228,6 +228,7 @@ export type IqiyiDramaRuntimeOptions = {
     requiredOwnership?: { minimumImages?: number };
     requiredOwnershipFiles?: number;
     requiredPosterImages?: number;
+    discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
     posterFallback?: { title?: string; summary: string };
   }) => Promise<unknown>;

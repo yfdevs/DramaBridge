@@ -3,13 +3,13 @@ import { KUAISHOU_DRAMA_QUERY_LIST_URL } from "../shared/constants.js";
 import type { KuaishouDramaPublishVariant, KuaishouDramaRuntimeOptions } from "../shared/types.js";
 import { log } from "./browser-session.js";
 
-export type KuaishouDramaQuerySaleType = 0 | 1;
+export type KuaishouDramaQuerySaleType = 0 | 3;
 
 type ExistingDramaListItem = {
   miniSeriesId?: unknown;
   courseName?: unknown;
   auditStatus?: unknown;
-  seriesPackageSaleType?: unknown;
+  saleType?: unknown;
   failReasonSummary?: unknown;
 };
 
@@ -26,7 +26,7 @@ type ExistingDramaQueryResponse = {
 export function kuaishouQuerySaleType(
   variant: KuaishouDramaPublishVariant,
 ): KuaishouDramaQuerySaleType {
-  return variant.kind === "full-paid" ? 0 : 1;
+  return variant.kind === "full-paid" ? 0 : 3;
 }
 
 export function findExistingKuaishouDrama(
@@ -54,12 +54,7 @@ export function findExistingKuaishouDrama(
     if (typeof item.courseName !== "string" || item.courseName.trim() !== normalizedTitle) {
       return false;
     }
-    if (
-      Array.isArray(item.seriesPackageSaleType) &&
-      !item.seriesPackageSaleType.includes(saleType)
-    ) {
-      return false;
-    }
+    if (item.saleType !== saleType) return false;
     return Number.isInteger(item.miniSeriesId) && Number(item.miniSeriesId) > 0;
   });
 
@@ -98,6 +93,7 @@ export async function queryExistingKuaishouDrama(
   page: Page,
   variant: KuaishouDramaPublishVariant,
   options: KuaishouDramaRuntimeOptions,
+  allSaleTypes = false,
 ) {
   const saleType = kuaishouQuerySaleType(variant);
   log(
@@ -108,7 +104,7 @@ export async function queryExistingKuaishouDrama(
 
   const result = await page
     .evaluate(
-      async ({ endpoint, title, saleType: requestedSaleType }) => {
+      async ({ endpoint, title, saleType: requestedSaleType, allSaleTypes }) => {
         const items: unknown[] = [];
         // Kuaishou's content list rejects requests exceeding 50 records per page.
         const pageSize = 50;
@@ -133,7 +129,7 @@ export async function queryExistingKuaishouDrama(
               seriesIdList: [],
               createDateFrom: "",
               createDateTo: "",
-              saleType: requestedSaleType,
+              saleType: allSaleTypes ? null : requestedSaleType,
               sourceType4Filter: null,
             }),
           });
@@ -164,7 +160,7 @@ export async function queryExistingKuaishouDrama(
         }
         throw new Error("EXISTING_QUERY_PAGINATION_LIMIT");
       },
-      { endpoint: KUAISHOU_DRAMA_QUERY_LIST_URL, title: variant.title, saleType },
+      { endpoint: KUAISHOU_DRAMA_QUERY_LIST_URL, title: variant.title, saleType, allSaleTypes },
     )
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -196,4 +192,35 @@ export async function openExistingKuaishouDramaVideoStep(
     .locator('input#batch-upload[type="file"][multiple]')
     .first()
     .waitFor({ state: "attached", timeout: 60_000 });
+}
+
+/** The platform's video step uses zero-based orderNo and only videoStatus 1 enables submission. */
+export function missingKuaishouEpisodes(detail: unknown, expected: number): number[] {
+  const data = detail as { successful?: boolean; result?: number; data?: { episodeList?: unknown } } | null;
+  if (data?.successful !== true || data.result !== 1 || !Array.isArray(data.data?.episodeList)) {
+    throw new Error("快手未返回分集上传明细，无法确认剧集齐全");
+  }
+  const seen = new Set<number>();
+  const ready = new Set<number>();
+  for (const episode of data.data.episodeList) {
+    const index = episode?.orderNo;
+    if (!Number.isInteger(index) || index < 0 || index >= expected || seen.has(index)) {
+      throw new Error(`平台分集编号重复或与任务的 ${expected} 集不符，请核对版本`);
+    }
+    seen.add(index);
+    if (episode.videoStatus === 1) ready.add(index);
+  }
+  return Array.from({ length: expected }, (_, i) => i + 1).filter(number => !ready.has(number - 1));
+}
+
+export async function readMissingKuaishouEpisodes(page: Page, miniSeriesId: number, expected: number) {
+  const detail = await page.evaluate(async id => {
+    const response = await fetch("/rest/ad/miniSeries/product/pc/episode/videoUpload/detail", {
+      method: "POST", credentials: "include", headers: { "content-type": "application/json" },
+      signal: AbortSignal.timeout(30_000), body: JSON.stringify({ miniSeriesId: id }),
+    });
+    if (!response.ok) throw new Error(`快手分集明细查询失败 HTTP ${response.status}`);
+    return response.json();
+  }, miniSeriesId);
+  return missingKuaishouEpisodes(detail, expected);
 }

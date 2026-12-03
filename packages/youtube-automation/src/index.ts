@@ -8,7 +8,7 @@ export { YoutubeBrowserSessions, studioChannelId, youtubeVideoEditUrl } from "./
 export type { YoutubeBrowserCredential, YoutubeBrowserStatus } from "./browser-session.js";
 export { applyYoutubeBrowserRights } from "./browser-rights.js";
 export {resolveYoutubeBrowserExecutable,testYoutubeBrowserExecutable} from "./browser-executable.js";
-export { uploadYoutubeInBrowser } from "./browser-upload.js";
+export { uploadYoutubeInBrowser, reconcileYoutubeUpload } from "./browser-upload.js";
 export { verifyYoutubeStudioChannel } from "./studio-verification.js";
 export type { YoutubeBrowserUpload, YoutubeUploadCheckpoint } from "./browser-upload.js";
 

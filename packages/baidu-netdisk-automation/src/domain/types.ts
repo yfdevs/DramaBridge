@@ -116,6 +116,7 @@ export type BaiduNetdiskRemoteVideoListing = {
     name: string;
     path: string;
     size?: number;
+    contentHash?: string;
   }>;
   ignoredIdenticalAliases?: Array<{
     index: number;
@@ -175,6 +176,7 @@ export type BaiduNetdiskRemoteMetadataListing = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
+  productionImageDownloads?: Array<{ file: string; relative: string; size: number }>;
   posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string; localSubdir?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   share: BaiduNetdiskShareInfo;
   downloadRoot?: string;

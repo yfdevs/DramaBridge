@@ -1,3 +1,4 @@
+import { isMaterialImageName } from "@dramabridge/file-utils";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -8,8 +9,11 @@ import {
   sanitizeBaiduPageFileName,
   baiduShareFailureText,
   classifyBaiduNetdiskOwnershipProofName,
+  assertDistinctBaiduEpisodeContent,
+  findDuplicateBaiduEpisodeContent,
   collapseIdenticalRemoteEpisodeAliases,
   compareRemoteVideoDirectoryCandidates,
+  chooseCompleteEpisodeDirectories,
   baiduVideoSubtitleDirectoryPreference,
   inspectContiguousEpisodeIndexes,
   isBaiduAssetRootCovered,
@@ -33,6 +37,7 @@ import {
   validateRemoteEpisodePathSelection,
   type RemoteVideoDirectoryCandidateScore,
 } from "../../src/workflows/download-baidu-folder.js";
+import { normalizeBaiduMd5 } from "../../src/domain/file-checksum.js";
 import type { CdpTarget } from "../../src/domain/types.js";
 
 test("single-file metadata downloads preserve character folders and never download the video parent", () => {
@@ -54,6 +59,15 @@ test("serialized root screenshot discovery keeps WeChat captures without classif
   const matches = runInNewContext(`(${isBaiduNamedScreenshotCandidate.toString()})`) as typeof isBaiduNamedScreenshotCandidate;
   for (const name of ["微信图片_20261126171041_101_31.png", "截图 01.JPG", "Screenshot-02.jpeg"]) assert.equal(matches(name), true);
   for (const name of ["16：9.png", "角色.png", "截图.mp4", "截图.pdf"]) assert.equal(matches(name), false);
+});
+
+test("collects Tencent production candidates from mixed share roots for subsequent visual verification", () => {
+  const candidate = runInNewContext(`(${isMaterialImageName.toString()})`) as typeof isMaterialImageName;
+  for (const name of ["1.png", "4.png", "陈丽.png", "16x9封面.png", "任意图.webp", "提示词1.png", "提示词4.png", "2fac561188cd11b1791aab2169be7fa9.png"]) {
+    assert.equal(candidate(name), true);
+    assert.equal(isBaiduNamedScreenshotCandidate(name), false);
+  }
+  for (const name of ["截图.mp4", "1.pdf"]) assert.equal(candidate(name), false);
 });
 
 test("serialized poster detection accepts the unique root cover in 一元餐盒的代价 without treating proofs or ambiguous images as covers", () => {
@@ -499,6 +513,7 @@ test("excludes directories containing an incomplete percentage from remote resou
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("劫骨燃尽渡苍生-60%"), true);
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("劫骨燃尽渡苍生（60％）"), true);
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("剧名_99.5%"), true);
+  assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("降薪50%后-总_splits"), false);
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("成片"), false);
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("100%完成"), false);
   assert.equal(isBaiduNetdiskIncompleteProgressDirectoryName("剧名-100%"), false);
@@ -728,4 +743,48 @@ test("an unnamed cover directory keeps both orientations for download, with a se
  assert.deepEqual([...select({...input,imageNames:["2∶3.png","7∶10.png"]}).names],["2∶3.png","7∶10.png"]);
  assert.equal(select({...input,relativeDirectoryPath:"人物形象/头像"}).kind,"none");
  assert.equal(select({...input,relativeDirectoryPath:"AI制作证明",excludedScope:true}).kind,"none");
+});
+
+test("prefers a full series over a subtitled compilation and joins disjoint episode batches", () => {
+  const dir = (start: number, end: number, subtitlePreference = 0, materialDirectory = false) => ({
+    path: `/剧名/${start}-${end}`,
+    episodeFiles: Array.from({ length: end-start+1 }, (_, i) => ({ index: start+i })), materialDirectory, subtitlePreference,
+  });
+  const choose = runInNewContext(`(${chooseCompleteEpisodeDirectories.toString()})`) as typeof chooseCompleteEpisodeDirectories;
+  const full = dir(1, 38);
+  assert.equal(choose([dir(13, 13, 1), full], 38)[0], full);
+  const ranges = [dir(13, 46), dir(47, 80), dir(1, 12)];
+  assert.deepEqual(Array.from(choose([...ranges, dir(1, 3, 0, true)], 80)), ranges);
+  const main = { ...dir(1, 2), path: "/剧/正片" };
+  const third = { ...dir(3, 3), path: main.path + "/第3集" };
+  assert.deepEqual(Array.from(choose([dir(1, 2), main, third, { ...dir(2, 2), path: main.path + "/第2集" }], 3)), [main, third]);
+  assert.equal(choose([dir(1, 12), dir(12, 20)], 20).length, 0);
+  assert.equal(choose([dir(1, 12), dir(14, 20)], 20).length, 0);
+  assert.equal(choose([dir(1, 12, 1), dir(13, 20, -1)], 20).length, 0);
+});
+
+test("detects cross-episode duplicate bytes only with both size and a full Baidu checksum", () => {
+  const checksum = "0cf6cc447v6b4aba4b1f1c8a84e3fbda";
+  const episode = (index: number, contentHash?: string, size = 74381947) =>
+    ({ index, name: "第" + index + "集.mp4", path: "/" + index + ".mp4", size, contentHash });
+  assert.throws(() => assertDistinctBaiduEpisodeContent([
+    episode(85, normalizeBaiduMd5(checksum)), episode(84, checksum),
+  ]), /remote-episode-content-duplicate.*第84、85集/);
+  for (const [a, b] of [
+    [episode(1), episode(2)], [episode(1, "short"), episode(2, "short")],
+    [episode(1, checksum), episode(1, checksum)], [episode(1, checksum), episode(2, checksum, 10)],
+    [episode(1, checksum), episode(2, "0123456789abcdef0123456789abcdef")],
+    [episode(1, checksum, 0), episode(2, checksum, 0)],
+  ]) assert.doesNotThrow(() => assertDistinctBaiduEpisodeContent([a, b]));
+  const dup = [episode(1, checksum), episode(2, checksum)];
+  const distinct = [dup[0], episode(2, "0123456789abcdef0123456789abcdef")];
+  assert.equal(validateRemoteEpisodePathSelection(dup, dup, 2), undefined);
+  const directory = (path: string, episodeFiles: typeof dup) =>
+    ({ path, episodeFiles, subtitlePreference: 0, materialDirectory: false });
+  const original = directory("/完整但含重复", dup);
+  const complete = directory("/另一完整版本", distinct);
+  const incomplete = directory("/缺少一集", [distinct[1]]);
+  const noDuplicates = (files: typeof dup) => !findDuplicateBaiduEpisodeContent(files, normalizeBaiduMd5).length;
+  assert.deepEqual(chooseCompleteEpisodeDirectories([original, incomplete, complete], 2, noDuplicates), [complete]);
+  assert.deepEqual(chooseCompleteEpisodeDirectories([original, incomplete], 2, noDuplicates), []);
 });

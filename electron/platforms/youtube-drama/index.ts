@@ -11,6 +11,7 @@ import {
   YoutubeBrowserSessions,
   applyYoutubeBrowserRights,
   uploadYoutubeInBrowser,
+  reconcileYoutubeUpload,
   verifyYoutubeStudioChannel,
   type YoutubeBrowserUpload,
   type YoutubeUploadCheckpoint,
@@ -220,15 +221,25 @@ function options() {
         const key = `${request.taskId}:${upload.uploadKey}`;
         const previous = uploadJournal.get("uploads")[key];
         if (previous?.confirmed) return {videoId:previous.videoId};
-        if (previous) throw new Error(`上次网页上传结果待核对，视频编号 ${previous.videoId}。请先到 Studio 确认，已停止重复上传。`);
+        const checkpoint = (value: YoutubeUploadCheckpoint) =>
+          uploadJournal!.set("uploads", { ...uploadJournal!.get("uploads"), [key]: value });
+        if (previous) {
+          return browserSessions.withUpload(request.accountId, assertActive, async (page, channelId) => {
+            runtime.browserProgress(request.taskId, 100, "正在核对上次上传的视频");
+            const result = await reconcileYoutubeUpload(page, channelId, previous.videoId, upload, assertActive);
+            checkpoint({ videoId: result.videoId, confirmed: true });
+            return result;
+          });
+        }
         return browserSessions.withUpload(request.accountId, assertActive, (page, channelId) => uploadYoutubeInBrowser(page, {...upload,file}, {
+          channelId,
           assertActive,
           revalidateChannel: async () => {
             await assertActive();
             await verifyYoutubeStudioChannel(page, channelId);
           },
           progress: async (percent,message) => { await assertActive(); runtime.browserProgress(request.taskId,percent,message); },
-          checkpoint: value => uploadJournal!.set("uploads", {...uploadJournal!.get("uploads"),[key]:value}),
+          checkpoint,
         }));
       }
       if (request.action !== "rights") throw new Error("未知的浏览器操作");

@@ -8,7 +8,7 @@ import {
   LoaderIcon as SpinnerOne,
   StopCircleIcon as StopCircle,
 } from "@/components/ui/solar-icons";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { clickUpdateVersion, subscribeUpdateSourceAccess, updateSourcesVisible } from "@/lib/update-source-access";
 import { toast } from "@/components/ui/notifications";
 
@@ -90,6 +90,8 @@ function updateSummary(status: AppUpdateStatus | null, showSources = false) {
       return status.latestVersion ? `发现 v${status.latestVersion}` : "发现新版本";
     case "not-available":
       return "当前已是最新版本";
+    case "cancelling":
+      return "正在取消下载";
     case "downloading":
       return `正在下载 ${formatPercent(status.progress?.percent ?? null)}`;
     case "downloaded":
@@ -198,7 +200,10 @@ export function AppUpdateControl({
   iconOnly?: boolean;
   page?: boolean;
 }) {
-  const [status, setStatus] = useState<AppUpdateStatus | null>(null);
+  const [status, commitStatus] = useState<AppUpdateStatus | null>(null);
+  const setStatus = useCallback((next: AppUpdateStatus) => {
+    commitStatus(current => current && current.revision > next.revision ? current : next);
+  }, []);
   const [actionPending, setActionPending] = useState<UpdateAction | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [installConfirmOpen, setInstallConfirmOpen] = useState(false);
@@ -216,9 +221,7 @@ export function AppUpdateControl({
           setStatus(nextStatus);
         }
       } catch {
-        if (!disposed) {
-          setStatus(null);
-        }
+        // An update event may already have supplied a newer status.
       }
     };
 
@@ -243,7 +246,7 @@ export function AppUpdateControl({
       disposed = true;
       dispose();
     };
-  }, []);
+  }, [setStatus]);
 
   const runUpdateAction = (action: UpdateAction, task: () => Promise<AppUpdateStatus>) => {
     void (async () => {
@@ -259,13 +262,13 @@ export function AppUpdateControl({
           toast.success("当前已是最新版本");
         } else if (action === "check" && nextStatus.state === "error") {
           toast.error(showSources ? nextStatus.error ?? "检查更新失败" : "检查更新失败，请稍后重试");
-        } else if (action === "cancel") {
+        } else if (action === "cancel" && nextStatus.state === "available") {
           toast.info("下载已取消，可以稍后继续下载");
         }
       } catch (error) {
         toast.error(showSources ? errorMessage(error) : "更新操作未完成，请稍后重试");
       } finally {
-        setActionPending(null);
+        setActionPending(current => current === action ? null : current);
       }
     })();
   };
@@ -273,7 +276,7 @@ export function AppUpdateControl({
   const summary = updateSummary(status, showSources);
   const description = updateDescription(status);
   const busy =
-    actionPending !== null || status?.state === "checking" || status?.state === "downloading";
+    actionPending !== null || status?.state === "checking" || status?.state === "downloading" || status?.state === "cancelling";
   const enabled = Boolean(status?.enabled);
   const canDownload =
     enabled &&

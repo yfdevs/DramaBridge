@@ -4,6 +4,7 @@ import type { Page } from "playwright";
 
 import {
   findExistingKuaishouDrama,
+  missingKuaishouEpisodes,
   kuaishouQuerySaleType,
   queryExistingKuaishouDrama,
 } from "../../src/automation/existing-drama.js";
@@ -20,14 +21,14 @@ function variant(kind: KuaishouDramaPublishVariant["kind"]): KuaishouDramaPublis
 
 void test("maps paid and ad variants to Kuaishou list sale types", () => {
   assert.equal(kuaishouQuerySaleType(variant("full-paid")), 0);
-  assert.equal(kuaishouQuerySaleType(variant("ad-unlock")), 1);
-  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-5")), 1);
-  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-6")), 1);
-  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-7")), 1);
-  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-8")), 1);
+  assert.equal(kuaishouQuerySaleType(variant("ad-unlock")), 3);
+  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-5")), 3);
+  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-6")), 3);
+  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-7")), 3);
+  assert.equal(kuaishouQuerySaleType(variant("ad-unlock-8")), 3);
 });
 
-void test("returns the exact draft drama and uses seriesPackageSaleType", () => {
+void test("returns the exact draft drama by saleType even when its package type differs", () => {
   const response = {
     result: 1,
     successful: true,
@@ -51,15 +52,15 @@ void test("returns the exact draft drama and uses seriesPackageSaleType", () => 
     },
   };
 
-  assert.deepEqual(findExistingKuaishouDrama(response, "极寒求生：囤煤后我无敌了", 0), {
+  assert.deepEqual(findExistingKuaishouDrama(response, "极寒求生：囤煤后我无敌了", 3), {
     miniSeriesId: 45026051,
     title: "极寒求生：囤煤后我无敌了",
-    saleType: 0,
+    saleType: 3,
     auditStatus: 1,
     state: "draft",
     rejectionReason: undefined,
   });
-  assert.equal(findExistingKuaishouDrama(response, "极寒求生：囤煤后我无敌了", 1), null);
+  assert.equal(findExistingKuaishouDrama(response, "极寒求生：囤煤后我无敌了", 0), null);
 });
 
 void test("recognizes submitted versions without uploading them again", () => {
@@ -74,13 +75,13 @@ void test("recognizes submitted versions without uploading them again", () => {
               miniSeriesId: 123,
               courseName: "测试短剧",
               auditStatus,
-              seriesPackageSaleType: [1],
+              saleType: 3,
             },
           ],
         },
       },
       "测试短剧",
-      1,
+      3,
     );
     assert.equal(existing?.state, "submitted");
     assert.equal(existing?.auditStatus, auditStatus);
@@ -97,17 +98,17 @@ void test("does not count rejected or unknown versions as successfully submitted
           miniSeriesId: 123,
           courseName: "测试短剧",
           auditStatus,
-          seriesPackageSaleType: [1],
+          saleType: 3,
           failReasonSummary: { reviewReason: "内容不符合要求" },
         },
       ],
     },
   });
-  const rejected = findExistingKuaishouDrama(response(4), "测试短剧", 1);
+  const rejected = findExistingKuaishouDrama(response(4), "测试短剧", 3);
   assert.equal(rejected?.state, "rejected");
   assert.match(rejected!.rejectionReason!, /内容不符合要求/u);
   assert.throws(
-    () => findExistingKuaishouDrama(response(99), "测试短剧", 1),
+    () => findExistingKuaishouDrama(response(99), "测试短剧", 3),
     /EXISTING_STATUS_UNKNOWN/u,
   );
 });
@@ -122,12 +123,12 @@ void test("prefers a submitted version over an older same-title draft", () => {
           miniSeriesId: auditStatus,
           courseName: "测试短剧",
           auditStatus,
-          seriesPackageSaleType: [1],
+          saleType: 3,
         })),
       },
     },
     "测试短剧",
-    1,
+    3,
   );
   assert.equal(result?.miniSeriesId, 2);
   assert.equal(result?.state, "submitted");
@@ -153,14 +154,14 @@ void test("queries all statuses and searches later pages before declaring a vers
                   miniSeriesId: (request.pageNum - 1) * 50 + index + 1,
                   courseName: `其他剧${(request.pageNum - 1) * 50 + index}`,
                   auditStatus: 1,
-                  seriesPackageSaleType: [1],
+                  saleType: 3,
                 }))
               : [
                   {
                     miniSeriesId: 101,
                     courseName: "测试短剧",
                     auditStatus: 2,
-                    seriesPackageSaleType: [1],
+                    saleType: 3,
                   },
                 ],
         },
@@ -178,7 +179,7 @@ void test("queries all statuses and searches later pages before declaring a vers
     [1, 2, 3],
   );
   assert.ok(requests.every((request) => request.pageSize === 50));
-  assert.ok(requests.every((request) => request.auditStatus === 0 && request.saleType === 1));
+  assert.ok(requests.every((request) => request.auditStatus === 0 && request.saleType === 3));
 });
 
 void test("continues past a full 50-record page when totalCount is omitted", async (t) => {
@@ -192,7 +193,7 @@ void test("continues past a full 50-record page when totalCount is omitted", asy
       successful: true,
       data: {
         data: request.pageNum === 1 ? Array.from({ length: 50 }, (_, index) => ({
-          miniSeriesId: index + 1, courseName: `其他剧${index}`, auditStatus: 1, seriesPackageSaleType: [1],
+          miniSeriesId: index + 1, courseName: `其他剧${index}`, auditStatus: 1, saleType: 3,
         })) : [],
       },
     }));
@@ -210,7 +211,7 @@ void test("fails closed when Kuaishou query fails or is ambiguous", () => {
       findExistingKuaishouDrama(
         { result: 0, successful: false, error_msg: "登录失效" },
         "测试短剧",
-        1,
+        3,
       ),
     /KUAISHOU_DRAMA_EXISTING_QUERY_FAILED: 登录失效/,
   );
@@ -226,13 +227,24 @@ void test("fails closed when Kuaishou query fails or is ambiguous", () => {
               miniSeriesId,
               courseName: "测试短剧",
               auditStatus: 1,
-              seriesPackageSaleType: [1],
+              saleType: 3,
             })),
           },
         },
         "测试短剧",
-        1,
+        3,
       ),
     /KUAISHOU_DRAMA_EXISTING_QUERY_AMBIGUOUS/,
   );
+});
+
+test("only distinct uploaded episode numbers cover the requested range", () => {
+  const detail = (...episodes: [number, number][]) => ({ successful: true, result: 1, data: {
+    episodeList: episodes.map(([orderNo, videoStatus]) => ({ orderNo, videoStatus })),
+  } });
+  assert.deepEqual(missingKuaishouEpisodes(detail([2, 1], [0, 1]), 3), [2]);
+  assert.deepEqual(missingKuaishouEpisodes(detail([0, 2], [1, 0]), 2), [1, 2]);
+  assert.throws(() => missingKuaishouEpisodes(detail([0, 1], [0, 1]), 2), /分集编号/);
+  assert.throws(() => missingKuaishouEpisodes(detail([2, 1]), 2), /分集编号/);
+  assert.throws(() => missingKuaishouEpisodes({ successful: false }, 2), /未返回/);
 });

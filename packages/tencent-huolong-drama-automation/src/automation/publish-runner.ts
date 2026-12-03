@@ -155,8 +155,7 @@ export async function uploadTencentHuolongEpisodePages(page: Page, files: string
       log(options, `[tencent-huolong-drama] 专辑${cid}本页可上传${limit}集，选择第${saved + 1}～${end}集`);
       await page.locator("#VideoUploader-UploadButton").setInputFiles(files.slice(saved, end), { timeout: 120_000 });
       await waitForUploadedRows(page, saved + 1, end, deadline, options);
-      await submitTencentHuolongVideos(page, options, { cid, saved: end, total: files.length });
-      saved = end;
+      saved = await submitTencentHuolongVideos(page, options, { cid, saved: end, total: files.length });
       if (saved < files.length) await openNextUploadWindow(page, cid, url.origin);
     }
   } catch (error) {

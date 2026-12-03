@@ -1,4 +1,4 @@
-import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
+import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
@@ -650,7 +650,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     },
     async stop() {
       running = false;
-      await Promise.allSettled(accountRuntimes.map(({ runtime }) => runtime.stop()));
+      await stopAccountRuntimes(accountRuntimes.map(({ runtime }) => runtime));
       weiboPlatformLogger("browser").info("All account browsers stopped");
     },
   };
@@ -728,7 +728,7 @@ export function registerWeiboDramaPlatformHandlers() {
     },
   );
 
-  ipcMain.handle("weibo-drama:service:status", () => status());
+  ipcMain.handle("weibo-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
 
   ipcMain.handle("weibo-drama:accounts:list", async () => {
     const { fetchWeiboDramaAccounts } = await importWeiboDramaRuntimePackage();
@@ -739,12 +739,12 @@ export function registerWeiboDramaPlatformHandlers() {
   });
   ipcMain.handle("weibo-drama:service:start", async (_event, selectedAccountIds: unknown) => {
     assertGlobalDirectoriesConfigured();
-    const runtime = runtimeController.current;
-    if (runtime && !runtime.getStatus().running) {
-      await runtimeController.stop();
+    const factory = () => startRuntime(selectedAccountIds);
+    if (runtimeController.current && !runtimeController.current.getStatus().running) {
+      await runtimeController.replace(factory);
+    } else {
+      await runtimeController.start(factory);
     }
-
-    await runtimeController.start(() => startRuntime(selectedAccountIds));
     return status();
   });
 

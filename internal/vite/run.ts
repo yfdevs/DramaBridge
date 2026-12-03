@@ -105,6 +105,12 @@ export const runConfig = {
       input: packageBuildInputs("ai"),
       output: ["packages/ai/dist/**"],
     },
+    "pkg:ai-utils:build": {
+      command: "vp pack",
+      cwd: "packages/ai-utils",
+      input: packageBuildInputs("ai-utils"),
+      output: ["packages/ai-utils/dist/**"],
+    },
     "pkg:drama-script-ai:build": {
       command: "vp pack",
       cwd: "packages/drama-script-ai",
@@ -163,7 +169,7 @@ export const runConfig = {
     "pkg:tencent-huolong:build": {
       command: "vp pack",
       cwd: "packages/tencent-huolong-drama-automation",
-      dependsOn: ["pkg:browser-window:build", "pkg:ai:build", "pkg:logging:build"],
+      dependsOn: ["pkg:browser-window:build", "pkg:ai:build", "pkg:ai-utils:build", "pkg:logging:build"],
       input: packageBuildInputs("tencent-huolong-drama-automation"),
       output: ["packages/tencent-huolong-drama-automation/dist/**"],
     },

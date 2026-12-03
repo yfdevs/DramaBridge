@@ -1,5 +1,6 @@
 import type { TaskWatchdog } from "@dramabridge/automation-logging";
 import type { KuaishouExecutionStore, KuaishouSubmitCheckpoint } from "./task-execution.js";
+import { kuaishouDramaCategoryRenames, kuaishouDramaPlotRenames } from "./content-labels.js";
 import { z } from "zod";
 import type { DramaAiClient } from "@dramabridge/ai";
 
@@ -22,6 +23,7 @@ export const kuaishouDramaCategoryValues = [
   "校园",
   "搞笑",
   "都市",
+  ...Object.values(kuaishouDramaCategoryRenames),
 ] as const;
 export const kuaishouDramaPlotValues = [
   "豪门赘婿",
@@ -73,6 +75,7 @@ export const kuaishouDramaPlotValues = [
   "警匪探案",
   "豪门儿媳",
   "其他",
+  ...Object.values(kuaishouDramaPlotRenames),
 ] as const;
 export const kuaishouDramaContentTypeValues = ["短剧", "漫剧"] as const;
 export const kuaishouDramaProductionMethodValues = [
@@ -423,12 +426,14 @@ export type KuaishouDramaRuntimeStatus = {
 };
 
 export type KuaishouDramaRuntimeOptions = {
+  signal?: AbortSignal;
   canClaimTask?: () => boolean;
   taskWatchdog?: TaskWatchdog;
   watchedTaskId?: number;
   workerId?: string;
   executionStore?: KuaishouExecutionStore;
   onSubmitCheckpoint?: (checkpoint: KuaishouSubmitCheckpoint) => void;
+  beginSubmitVerification?: () => () => void;
   config?: KuaishouDramaConfig;
   userDataDir?: string;
   accountProfileName?: string;
@@ -464,6 +469,7 @@ export type KuaishouDramaRuntimeOptions = {
     },
   ) => Promise<void>;
   ensureBaiduNetdiskResource?: (request: {
+    signal?: AbortSignal;
     onStableEpisodeFiles?: (files: Array<{ index: number; size: number; file: string; modifiedAtMs: number }>) => void;
     shareText: string;
     resourceName: string;

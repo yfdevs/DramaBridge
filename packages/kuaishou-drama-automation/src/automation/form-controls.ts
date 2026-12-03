@@ -1,3 +1,4 @@
+import { kuaishouDramaCategoryRenames, kuaishouDramaPlotRenames } from "../shared/content-labels.js";
 import type { Locator, Page } from "playwright";
 
 type ParsedDate = {
@@ -258,196 +259,10 @@ export async function fileInputByLabel(page: Page, labelText: string) {
   return input;
 }
 
-async function stableSelectRootByPopperId(page: Page, popperId: string) {
-  const selectRoot = page
-    .locator(`.ks-select:has(.select-trigger[aria-describedby="${escapeCssAttributeValue(popperId)}"])`)
-    .first();
-  await selectRoot.waitFor({ state: "attached", timeout: 30_000 });
-  return selectRoot;
-}
-
-async function selectRootFromInput(page: Page, input: Locator) {
-  const selectRoot = input
-    .locator("xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' ks-select ')][1]")
-    .first();
-  await selectRoot.waitFor({ state: "attached", timeout: 30_000 });
-
-  const popperId = await selectRoot
-    .locator(".select-trigger")
-    .first()
-    .getAttribute("aria-describedby")
-    .catch(() => null);
-
-  if (popperId) {
-    return stableSelectRootByPopperId(page, popperId);
-  }
-
-  return selectRoot;
-}
-
-async function popperByTrigger(page: Page, trigger: Locator) {
-  const popperId = await trigger.getAttribute("aria-describedby");
-  if (!popperId) {
-    return null;
-  }
-
-  return page.locator(`[id="${escapeCssAttributeValue(popperId)}"]`).first();
-}
-
-async function openSelectFromRoot(
-  page: Page,
-  selectRoot: Locator,
-  options: { scrollIntoView?: boolean } = {},
-) {
-  if (options.scrollIntoView !== false) {
-    await scrollLocatorIntoView(page, selectRoot);
-  }
-
-  const trigger = selectRoot.locator(".select-trigger").first();
-  const visiblePopper = await popperByTrigger(page, trigger);
-  if (visiblePopper && await visiblePopper.isVisible().catch(() => false)) {
-    return visiblePopper;
-  }
-
-  await trigger.click({ timeout: 30_000 });
-  const popper = await popperByTrigger(page, trigger);
-  if (!popper) {
-    throw new Error("KUAISHOU_DRAMA_SELECT_POPPER_ID_NOT_FOUND");
-  }
-  await popper.waitFor({ state: "visible", timeout: 30_000 });
-  return popper;
-}
-
-async function scrollOptionIntoPopper(popper: Locator, value: string) {
-  await popper.evaluate((node, targetText) => {
-    const normalize = (text: string | null | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";
-    const options = Array.from(
-      node.querySelectorAll<HTMLElement>(".ks-select-dropdown__item, [role='option']"),
-    );
-    const option = options.find((item) => normalize(item.textContent) === targetText);
-
-    if (!option) {
-      return;
-    }
-
-    let parent = option.parentElement;
-    while (parent && parent !== node) {
-      const style = window.getComputedStyle(parent);
-      const canScroll =
-        /(auto|scroll)/.test(style.overflowY) &&
-        parent.scrollHeight > parent.clientHeight + 4;
-
-      if (canScroll) {
-        const optionRect = option.getBoundingClientRect();
-        const parentRect = parent.getBoundingClientRect();
-        if (optionRect.top < parentRect.top) {
-          parent.scrollTop -= parentRect.top - optionRect.top;
-        } else if (optionRect.bottom > parentRect.bottom) {
-          parent.scrollTop += optionRect.bottom - parentRect.bottom;
-        }
-        return;
-      }
-
-      parent = parent.parentElement;
-    }
-  }, value).catch(() => undefined);
-}
-
-async function optionInPopper(popper: Locator, value: string) {
-  const option = popper
-    .locator(".ks-select-dropdown__item, [role='option']")
-    .filter({ hasText: exactTextPattern(value) })
-    .first();
-
-  if (await option.isVisible({ timeout: 1_000 }).catch(() => false)) {
-    return option;
-  }
-
-  const visibleOptions = (await popper
-    .locator(".ks-select-dropdown__item, [role='option']")
-    .allInnerTexts()
-    .catch(() => []))
-    .map((text) => text.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-  throw new Error(
-    `KUAISHOU_DRAMA_SELECT_OPTION_NOT_FOUND: ${value}; options=${visibleOptions.join(",")}`,
-  );
-}
-
-async function visibleOptionTexts(popper: Locator) {
-  return (await popper
-    .locator(".ks-select-dropdown__item, [role='option']")
-    .allInnerTexts()
-    .catch(() => []))
-    .map((text) => text.replace(/\s+/g, " ").trim())
-    .filter(Boolean);
-}
-
-async function dispatchOptionClickInPopper(popper: Locator, value: string) {
-  return popper.evaluate((node, targetText) => {
-    const normalize = (text: string | null | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";
-    const options = Array.from(
-      node.querySelectorAll<HTMLElement>(".ks-select-dropdown__item, [role='option']"),
-    );
-    const option = options.find((item) => normalize(item.textContent) === targetText);
-
-    if (!option) {
-      return false;
-    }
-
-    const eventInit = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-    };
-    option.dispatchEvent(new PointerEvent("pointerdown", eventInit));
-    option.dispatchEvent(new MouseEvent("mousedown", eventInit));
-    option.dispatchEvent(new PointerEvent("pointerup", eventInit));
-    option.dispatchEvent(new MouseEvent("mouseup", eventInit));
-    option.click();
-    return true;
-  }, value);
-}
-
-async function clickOption(page: Page, popper: Locator, value: string) {
-  await scrollOptionIntoPopper(popper, value);
-  const clicked = await dispatchOptionClickInPopper(popper, value);
-  if (!clicked) {
-    await optionInPopper(popper, value);
-    throw new Error(
-      `KUAISHOU_DRAMA_SELECT_OPTION_NOT_CLICKED: ${value}; options=${(await visibleOptionTexts(popper)).join(",")}`,
-    );
-  }
-  await page.waitForTimeout(selectChangeSettleMs);
-}
-
 async function inputByPlaceholder(page: Page, placeholderText: string) {
   const input = page.locator(`input[placeholder="${escapeCssAttributeValue(placeholderText)}"]`).first();
   await input.waitFor({ state: "attached", timeout: 30_000 });
   return input;
-}
-
-async function selectRootByPlaceholder(page: Page, placeholderText: string) {
-  return selectRootFromInput(page, await inputByPlaceholder(page, placeholderText));
-}
-
-async function selectRootByOptionText(page: Page, optionText: string) {
-  const popperId = await page.evaluate((targetText) => {
-    const normalize = (text: string | null | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";
-    const popper = Array.from(document.querySelectorAll<HTMLElement>(".ks-select__popper"))
-      .find((candidate) => (
-        Array.from(candidate.querySelectorAll<HTMLElement>(".ks-select-dropdown__item"))
-          .some((item) => normalize(item.textContent) === targetText)
-      ));
-
-    return popper?.id ?? null;
-  }, optionText);
-
-  if (!popperId) {
-    throw new Error(`KUAISHOU_DRAMA_SELECT_ROOT_BY_OPTION_NOT_FOUND: ${optionText}`);
-  }
-
-  return stableSelectRootByPopperId(page, popperId);
 }
 
 async function selectRootByLabel(
@@ -461,16 +276,6 @@ async function selectRootByLabel(
   }
   const selectRoot = formItem.locator(".ks-select").first();
   await selectRoot.waitFor({ state: "attached", timeout: 30_000 });
-
-  const popperId = await selectRoot
-    .locator(".select-trigger")
-    .first()
-    .getAttribute("aria-describedby")
-    .catch(() => null);
-
-  if (popperId) {
-    return stableSelectRootByPopperId(page, popperId);
-  }
 
   return selectRoot;
 }
@@ -800,95 +605,6 @@ async function restoreScrollSnapshot(
   }, scrollSnapshot).catch(() => undefined);
 }
 
-async function openSingleSelectNoScroll(selectRoot: Locator) {
-  return selectRoot.evaluate((node) => {
-    const root = node as HTMLElement;
-    const input = root.querySelector<HTMLInputElement>("input.ks-input__inner");
-    const trigger = root.querySelector<HTMLElement>(".select-trigger") ?? root;
-    const popperId = trigger.getAttribute("aria-describedby") ?? input?.getAttribute("aria-describedby") ?? null;
-    const popper = popperId ? document.getElementById(popperId) : null;
-    const isVisible = (element: HTMLElement | null) => {
-      if (!element) {
-        return false;
-      }
-
-      const rect = element.getBoundingClientRect();
-      const style = window.getComputedStyle(element);
-      return (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        style.display !== "none" &&
-        style.visibility !== "hidden"
-      );
-    };
-
-    if (!isVisible(popper)) {
-      const eventInit = {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-      };
-      trigger.dispatchEvent(new PointerEvent("pointerdown", eventInit));
-      trigger.dispatchEvent(new MouseEvent("mousedown", eventInit));
-      trigger.dispatchEvent(new PointerEvent("pointerup", eventInit));
-      trigger.dispatchEvent(new MouseEvent("mouseup", eventInit));
-      trigger.click();
-    }
-
-    input?.focus({ preventScroll: true });
-    return popperId ?? trigger.getAttribute("aria-describedby") ?? input?.getAttribute("aria-describedby") ?? null;
-  });
-}
-
-async function closeSingleSelectNoScroll(selectRoot: Locator, popperId: string | null) {
-  await selectRoot.evaluate((node, targetPopperId) => {
-    const input = node.querySelector<HTMLInputElement>("input.ks-input__inner");
-    const eventInit = {
-      bubbles: true,
-      cancelable: true,
-      key: "Escape",
-      code: "Escape",
-    };
-
-    input?.dispatchEvent(new KeyboardEvent("keydown", eventInit));
-    input?.dispatchEvent(new KeyboardEvent("keyup", eventInit));
-    input?.blur();
-    document.dispatchEvent(new KeyboardEvent("keydown", eventInit));
-    document.dispatchEvent(new KeyboardEvent("keyup", eventInit));
-
-    const popper = targetPopperId ? document.getElementById(targetPopperId) : null;
-    popper?.dispatchEvent(new KeyboardEvent("keydown", eventInit));
-    popper?.dispatchEvent(new KeyboardEvent("keyup", eventInit));
-  }, popperId).catch(() => undefined);
-}
-
-async function readSingleSelectValue(selectRoot: Locator) {
-  return selectRoot
-    .locator("input.ks-input__inner")
-    .first()
-    .inputValue()
-    .catch(() => "");
-}
-
-async function trySelectSingleNoScroll(page: Page, selectRoot: Locator, value: string) {
-  const scrollSnapshot = await captureScrollSnapshot(page);
-  const popperId = await openSingleSelectNoScroll(selectRoot).catch(() => null);
-  await page.waitForTimeout(selectOpenSettleMs);
-
-  const result = await dispatchVisibleOptionClickNoScroll(page, value, popperId);
-  await page.waitForTimeout(selectChangeSettleMs);
-  await closeSingleSelectNoScroll(selectRoot, popperId);
-  await restoreScrollSnapshot(page, scrollSnapshot);
-
-  if (!result.clicked) {
-    throw new Error(
-      `KUAISHOU_DRAMA_SELECT_OPTION_NOT_FOUND: ${value}; options=${result.options.join(",")}`,
-    );
-  }
-
-  return (await readSingleSelectValue(selectRoot)) === value;
-}
-
 async function trySelectMultipleNoScroll(page: Page, selectRoot: Locator, value: string) {
   const scrollSnapshot = await captureScrollSnapshot(page);
   const popperId = await openAndFilterMultiSelectNoScroll(selectRoot, value).catch(() => null);
@@ -933,22 +649,47 @@ async function trySelectMultipleNoScroll(page: Page, selectRoot: Locator, value:
   );
 }
 
-async function selectSingleFromRoot(page: Page, selectRoot: Locator, value: string) {
-  const currentValue = await readSingleSelectValue(selectRoot);
-  if (currentValue === value) {
-    return;
-  }
+async function selectSingleFromRoot(page: Page, selectRoot: Locator, value: string, field: string) {
+  const input = selectRoot.locator("input.ks-input__inner").first();
+  const trigger = selectRoot.locator(".select-trigger");
+  let options: string[] = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await input.inputValue() === value) return;
+    // A previous fast-fill attempt can leave this field open.
+    if (!await trigger.locator(".ks-select__caret.is-reverse").count()) {
+      await trigger.click();
+    }
 
-  if (await trySelectSingleNoScroll(page, selectRoot, value).catch(() => false)) {
-    return;
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      // Vue may replace the popup after opening. Read its current association from this field.
+      const state = await trigger.evaluate((node, expected) => {
+        const id = node.getAttribute("aria-describedby");
+        if (!id) return { clicked: false, options: [] };
+        const popups = Array.from(document.querySelectorAll<HTMLElement>(`[id="${CSS.escape(id)}"]:not([aria-hidden="true"])`))
+          .filter(popup => popup.getBoundingClientRect().width && getComputedStyle(popup).visibility !== "hidden");
+        if (popups.length !== 1) return { clicked: false, options: [] };
+        const items = Array.from(popups[0].querySelectorAll<HTMLElement>(".ks-select-dropdown__item, [role='option']"))
+          .filter(item => item.getBoundingClientRect().width && !item.matches(".is-disabled, [aria-disabled='true']"));
+        const labels = items.map(item => item.textContent?.trim() ?? "");
+        const option = items[labels.indexOf(expected)];
+        option?.click();
+        return { clicked: Boolean(option), options: labels };
+      }, value);
+      options = state.options;
+      if (state.clicked) {
+        const updateDeadline = Date.now() + 2_000;
+        do {
+          if (await input.inputValue() === value) return;
+          await page.waitForTimeout(80);
+        } while (Date.now() < updateDeadline);
+        break;
+      }
+      await page.waitForTimeout(80);
+    }
+    await input.press("Escape");
   }
-
-  const popper = await openSelectFromRoot(page, selectRoot);
-  await clickOption(page, popper, value);
-
-  if ((await readSingleSelectValue(selectRoot)) !== value) {
-    throw new Error(`KUAISHOU_DRAMA_SELECT_FAILED: ${value}`);
-  }
+  throw new Error(`KUAISHOU_DRAMA_SELECT_OPTION_NOT_FOUND: ${value}; field=${field}; options=${options.join(",")}`);
 }
 
 async function selectMultipleFromRoot(page: Page, selectRoot: Locator, values: string[]) {
@@ -995,17 +736,61 @@ export async function selectSingleByPlaceholder(
   placeholderText: string,
   value: string,
 ) {
-  await selectSingleFromRoot(page, await selectRootByPlaceholder(page, placeholderText), value);
+  const input = await inputByPlaceholder(page, placeholderText);
+  const root = input.locator("xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' ks-select ')][1]");
+  await selectSingleFromRoot(page, root, value, placeholderText);
 }
 
 export async function selectMultipleByPlaceholder(
   page: Page,
-  placeholderText: string,
+  field: "请选择短剧分类" | "请选择短剧情节",
   values: string[],
 ) {
-  const selectRoot = await selectRootByPlaceholder(page, placeholderText)
-    .catch(() => selectRootByOptionText(page, values[0]));
-  await selectMultipleFromRoot(page, selectRoot, values);
+  const isCategory = field === "请选择短剧分类";
+  const renames = Object.entries(isCategory ? kuaishouDramaCategoryRenames : kuaishouDramaPlotRenames);
+  // Kuaishou clears the placeholder after selection, including when reopening a draft.
+  const fields = page.locator(".dramaContent__wrapper .ks-select");
+  const root = fields.nth(isCategory ? 1 : 2);
+  const trigger = root.locator(".select-trigger");
+  await root.waitFor({ state: "visible" });
+  const placeholder = await root.locator("input.ks-input__inner").getAttribute("placeholder");
+  if (placeholder && placeholder !== field) {
+    throw new Error(`KUAISHOU_DRAMA_SELECT_FAILED: ${field}; placeholder=${placeholder}`);
+  }
+
+  await clearMultiSelectTags(page, root);
+  const chosen = new Set<string>();
+  const selectedItemSelector = ".ks-select-dropdown__item.selected, .ks-select-dropdown__item.is-selected, [aria-selected='true']";
+  for (const value of values) {
+    const id = await trigger.getAttribute("aria-describedby");
+    if (!id) throw new Error(`KUAISHOU_DRAMA_SELECT_POPPER_ID_NOT_FOUND: ${field}`);
+    const popup = page.locator(`[id="${escapeCssAttributeValue(id)}"]:not([aria-hidden="true"])`).filter({ visible: true });
+    if (!await popup.count()) await trigger.click();
+    await popup.waitFor({ state: "visible", timeout: 5_000 });
+    const options = popup.locator(".ks-select-dropdown__item, [role='option']").filter({ visible: true });
+    await options.first().waitFor({ timeout: 5_000 });
+    const available = (await options.allTextContents()).map(text => text.trim());
+    const pair = renames.find(([oldLabel, newLabel]) => oldLabel === value || newLabel === value);
+    const label = [value, ...(pair ?? [])].find(candidate => available.includes(candidate));
+    if (!label) {
+      throw new Error(`KUAISHOU_DRAMA_MULTI_SELECT_OPTION_NOT_FOUND: ${value}; field=${field}; options=${available.join(",")}`);
+    }
+    if (chosen.has(label)) continue;
+    const item = options.filter({ hasText: exactTextPattern(label) });
+    await item.click();
+    // The control collapses additional selections into a "+ N" badge.
+    await page.locator(`[id="${escapeCssAttributeValue(id)}"]`)
+      .locator(selectedItemSelector)
+      .filter({ hasText: exactTextPattern(label) }).waitFor({ state: "attached", timeout: 5_000 });
+    chosen.add(label);
+  }
+  const id = await trigger.getAttribute("aria-describedby");
+  const selected = (await page.locator(`[id="${escapeCssAttributeValue(id ?? "")}"]`)
+    .locator(selectedItemSelector).allTextContents()).map(text => text.trim());
+  await root.locator("input.ks-select__input").press("Escape");
+  if (selected.length !== chosen.size || selected.some(text => !chosen.has(text))) {
+    throw new Error(`KUAISHOU_DRAMA_MULTI_SELECT_FAILED: ${field}; selected=${selected.join(",")}`);
+  }
 }
 
 export async function selectSingleByLabel(page: Page, labelText: string, value: string) {
@@ -1018,7 +803,7 @@ export async function selectSingleByLabelAt(
   value: string,
   index = 0,
 ) {
-  await selectSingleFromRoot(page, await selectRootByLabel(page, labelText, { index }), value);
+  await selectSingleFromRoot(page, await selectRootByLabel(page, labelText, { index }), value, labelText);
 }
 
 export async function selectMultipleByLabel(page: Page, labelText: string, values: string[]) {

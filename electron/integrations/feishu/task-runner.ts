@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FeishuTables, TableSnapshot } from "@dramabridge/feishu";
+import type { TableSnapshot as FeishuSnapshot } from "@dramabridge/feishu";
 import type {
   RecreationInput,
   RecreationTask,
@@ -7,8 +7,21 @@ import type {
 } from "../../../src/platforms/feishu/task-types";
 import { normalizeRecreationTitle, validateRecreationInput } from "./task-validation";
 
+type TableSnapshot = Omit<FeishuSnapshot, "sheet" | "rows"> & {
+  sheet: { sheet_id: string };
+  rows: { number: number; id?: number; values: string[] }[];
+};
+
+type TaskTables<T extends TableSnapshot> = {
+  read(url: string, sheet: string): Promise<T>;
+  writeCells(table: T, row: number, cells: { column: number; value: string }[]): Promise<unknown>;
+  markError?(table: T, row: number, column: number, failed: boolean): Promise<unknown>;
+};
+
 export type TaskTableOptions = {
   resultColumn?: string;
+  noteColumn?: string;
+  statusColumn?: string;
   includeVersions?: boolean;
   episodeRatio?: number;
   label?: string;
@@ -19,7 +32,7 @@ export type TaskTableOptions = {
 export function tableColumns(table: TableSnapshot, options: TaskTableOptions = {}) {
   const resultColumn = options.resultColumn ?? "二创百度链接";
   const headers = table.headers.map((value) => value.trim());
-  for (const name of ["剧名", "集数", "原百度链接", resultColumn, "备注"]) {
+  for (const name of ["剧名", "集数", "原百度链接", resultColumn, options.noteColumn ?? "备注", ...(options.statusColumn ? [options.statusColumn] : [])]) {
     if (headers.filter((header) => header === name).length !== 1)
       throw new Error(`${options.label ?? "任务工作表"}需要唯一的“${name}”列`);
   }
@@ -34,7 +47,8 @@ export function tableColumns(table: TableSnapshot, options: TaskTableOptions = {
     count: headers.indexOf("集数"),
     source: headers.indexOf("原百度链接"),
     result: headers.indexOf(resultColumn),
-    note: headers.indexOf("备注"),
+    note: headers.indexOf(options.noteColumn ?? "备注"),
+    status: options.statusColumn ? headers.indexOf(options.statusColumn) : -1,
     versions,
   };
 }
@@ -72,12 +86,12 @@ export type FeishuTaskTransfer = (input: {
   onProgress: (progress: { stage: string; completed: number; total?: number }) => void;
 }) => Promise<{ path: string; shareUrl: string; versionCovers?: Array<{ name: string; coverUrl: string }> }>;
 
-export class FeishuTaskRunner {
+export class FeishuTaskRunner<T extends TableSnapshot = FeishuSnapshot> {
   private state: FeishuRunnerState = {
     running: false,
     stopping: false,
     phase: "idle",
-    message: "点击开始处理，读取飞书中的待处理剧目",
+    message: "点击开始处理，读取表格中的待处理剧目",
     completed: 0,
     failed: 0,
   };
@@ -85,7 +99,7 @@ export class FeishuTaskRunner {
   private cycle?: Promise<void>;
   constructor(
     private options: TaskTableOptions & {
-      tables: FeishuTables;
+      tables: TaskTables<T>;
       url: string;
       sheet: string;
       pollSeconds: number;
@@ -131,22 +145,36 @@ export class FeishuTaskRunner {
         }
       });
   }
+  private rowKey(table: T, row: T["rows"][number]) {
+    const key = sourceKey(table, row.values, this.options);
+    return row.id === undefined ? key : `${key}:${row.id}`;
+  }
   private async currentRow(key: string, occurrence = 0) {
     const table = await this.options.tables.read(this.options.url, this.options.sheet);
     const matches = table.rows
-      .filter((row) => sourceKey(table, row.values, this.options) === key)
+      .filter((row) => this.rowKey(table, row) === key)
       .sort((a, b) => a.number - b.number);
     if (!matches[occurrence])
       throw new Error("来源行已被修改或删除，已停止本次回写，请恢复原始任务行");
     return { table, row: matches[occurrence], columns: tableColumns(table, this.options) };
   }
   private async writeBack(key: string, link: string | undefined, failure?: string, occurrence = 0) {
-    const { table, row, columns } = await this.currentRow(key, occurrence);
-    if (row.values[columns.result]) return; // Never overwrite a human or another worker's result.
-    await this.options.tables.markError(table, row.number, columns.note, !!failure);
-    // Re-resolve after styling, rather than assuming the row stayed in the same position.
-    const fresh = await this.currentRow(key, occurrence);
+    let fresh = await this.currentRow(key, occurrence);
     if (fresh.row.values[fresh.columns.result]) return;
+    if (this.options.tables.markError) {
+      await this.options.tables.markError(fresh.table, fresh.row.number, fresh.columns.note, !!failure);
+      fresh = await this.currentRow(key, occurrence);
+    }
+    if (fresh.columns.status >= 0) {
+      const { row, columns, table } = fresh;
+      if (!["待处理", "处理中"].includes(row.values[columns.status]) || row.values[columns.result]) return;
+      const cells = [{ column: columns.status, value: failure ? "失败" : "已完成" }];
+      if (failure) cells.push({ column: columns.note, value: [row.values[columns.note], `失败：${failure}`].filter(Boolean).join("\n") });
+      if (link !== undefined) cells.push({ column: columns.result, value: link });
+      await this.options.tables.writeCells(table, row.number, cells);
+      return;
+    }
+    if (fresh.row.values[fresh.columns.result] || (fresh.row.id !== undefined && fresh.row.values[fresh.columns.note])) return;
     await this.options.tables.writeCells(fresh.table, fresh.row.number, [
       ...(link === undefined ? [] : [{ column: fresh.columns.result, value: link }]),
       { column: fresh.columns.note, value: failure ? `失败：${failure}` : "" },
@@ -167,10 +195,12 @@ export class FeishuTaskRunner {
     // checkpoint owner; later occurrences only receive a duplicate error.
     for (const row of [...table.rows].sort((a, b) => a.number - b.number)) {
       if (!this.state.running) break;
-      const key = sourceKey(table, row.values, this.options);
+      const key = this.rowKey(table, row);
       const occurrence = occurrences.get(key) ?? 0;
       occurrences.set(key, occurrence + 1);
       if (!row.values.some(Boolean) || row.values[columns.result]) continue;
+      if (columns.status >= 0 && !["待处理", "处理中"].includes(row.values[columns.status])) continue;
+      if (columns.status < 0 && row.id !== undefined && row.values[columns.note]) continue;
       // A row may be observed while the user is still entering it cell by cell.
       if (
         [columns.title, columns.count, columns.source].some((index) => !row.values[index]?.trim())
@@ -208,16 +238,21 @@ export class FeishuTaskRunner {
       ) {
         this.update({ phase: "writing", current: task, message: "补写已完成任务的分享链接" });
         await this.writeBack(key, this.links(task));
-        task.message = "链接已回写飞书";
+        task.message = "转存已完成";
         this.options.journal.save(task);
         this.update({ current: task });
         this.update({ completed: this.state.completed + 1 });
         continue;
       }
-      if (row.values[columns.note]) continue; // Clearing a failure note explicitly opts into retry.
+      if (columns.status < 0 && row.values[columns.note]) continue; // Clearing a failure note explicitly opts into retry.
       const latest = await this.currentRow(key);
-      if (latest.row.values[latest.columns.result] || latest.row.values[latest.columns.note])
+      if (latest.row.values[latest.columns.result] || (columns.status < 0 && latest.row.values[latest.columns.note]))
         continue;
+      if (latest.columns.status >= 0) {
+        const status = latest.row.values[latest.columns.status];
+        if (!["待处理", "处理中"].includes(status)) continue;
+        if (status === "待处理") await this.options.tables.writeCells(latest.table, latest.row.number, [{ column: latest.columns.status, value: "处理中" }]);
+      }
       if (!task) {
         const now = new Date().toISOString();
         task = {
@@ -282,7 +317,7 @@ export class FeishuTaskRunner {
           save();
         }
         task.state = "completed";
-        task.message = "转存完成，准备回写飞书";
+        task.message = "转存完成，准备回写表格";
         save();
       } catch (error) {
         task.state = "failed";
@@ -296,9 +331,9 @@ export class FeishuTaskRunner {
         this.update({ failed: this.state.failed + 1 });
         continue;
       }
-      this.update({ phase: "writing", message: "正在回写二创百度链接" });
+      this.update({ phase: "writing", message: `正在回写${this.options.resultColumn ?? "二创百度链接"}` });
       await this.writeBack(key, this.links(task)); // Deliberately outside transfer catch: retry writes, never transfer.
-      task.message = "链接已回写飞书";
+      task.message = "转存已完成";
       save();
       this.update({ completed: this.state.completed + 1 });
     }

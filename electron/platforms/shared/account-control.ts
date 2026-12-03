@@ -25,8 +25,7 @@ export function registerAccountControl<T extends Runtime>({
   ipcMain.handle(`${platform}:account:start`, async (_event, value: unknown) => {
     const [id] = accountIds([value]);
     assertGlobalDirectoriesConfigured();
-    const runtime = await controller.resolveStarting();
-    const active = runtime ?? (await controller.start(() => start([id!])));
+    const active = await controller.start(() => start([id!]));
     // A second account request may join an in-flight service start. Always
     // ensure its own account is present after the shared start completes.
     await (active as T & AccountControl).addAccount(id!);

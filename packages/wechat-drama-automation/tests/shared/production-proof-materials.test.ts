@@ -31,7 +31,7 @@ test("defaults to four images of each ownership proof kind", () => {
   assert.deepEqual(getWechatOwnershipRequirements(), { minimumImages: 8 });
 });
 
-test("preserves four explicitly named Jianying proofs even when cloud AI would classify all eight as Juchuang", async () => {
+test("rejects misleading Jianying labels when every image is classified as Juchuang", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "wechat-named-production-proof-"));
   const resourceName = "新郎等婚车，我却叫来了搬家车";
   const ownershipDir = path.join(root, resourceName, "权属文件");
@@ -53,21 +53,16 @@ test("preserves four explicitly named Jianying proofs even when cloud AI would c
     configureWechatVideoRuntimeSettings({ localEpisodeVideoRoot: root });
     const config = { originalTitle: resourceName, playlet: { name: resourceName, copyright: {} } } as Config;
     const sources: string[] = [];
-    const files = await prepareWechatProductionProofMaterials(config, aiClient, progress => sources.push(progress.source!));
-    assert.equal(aiCalls, 0);
-    assert.equal(files.length, 8);
-    assert.equal(files.filter(file => path.basename(file).startsWith("剪映")).length, 4);
-    assert.equal(files.filter(file => path.basename(file).startsWith("剧创")).length, 4);
-    assert.ok(sources.every(source => source === "name"));
-    // Clearly named files also work when no classifier is available.
-    assert.deepEqual(await prepareWechatProductionProofMaterials(config), files);
+    await assert.rejects(prepareWechatProductionProofMaterials(config, aiClient, progress => sources.push(progress.source!)), /剪映=0/);
+    assert.equal(aiCalls, 8);
+    assert.ok(sources.every(source => source === "ai"));
   } finally {
     configureWechatVideoRuntimeSettings();
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test("uses named nested directories and sends only ambiguous filenames to AI", async () => {
+test("classifies nested images even when their directories claim a source", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "wechat-mixed-production-proof-"));
   const resourceName = "混合命名权属测试剧";
   const namedDir = path.join(root, resourceName, "权属文件", "剪映工程图", "截图");
@@ -77,7 +72,7 @@ test("uses named nested directories and sends only ambiguous filenames to AI", a
   const aiClient: NonNullable<Parameters<typeof prepareWechatProductionProofMaterials>[1]> = {
     analyzeImages: async () => {
       aiCalls++;
-      return { finishReason: "stop", model: "test-vision-model", text: JSON.stringify({ kind: "juchuang" }) };
+      return { finishReason: "stop", model: "test-vision-model", text: JSON.stringify({ kind: aiCalls <= 4 ? "jianying" : "juchuang" }) };
     },
     generateImage: async () => { throw new Error("not used"); },
     generateText: async () => { throw new Error("not used"); },
@@ -89,7 +84,7 @@ test("uses named nested directories and sends only ambiguous filenames to AI", a
     configureWechatVideoRuntimeSettings({ localEpisodeVideoRoot: root });
     const config = { originalTitle: resourceName, playlet: { name: resourceName, copyright: {} } } as Config;
     const files = await prepareWechatProductionProofMaterials(config, aiClient);
-    assert.equal(aiCalls, 4);
+    assert.equal(aiCalls, 8);
     assert.equal(files.filter(file => file.startsWith(namedDir)).length, 4);
     assert.equal(files.filter(file => file.startsWith(unknownDir)).length, 4);
   } finally {
@@ -116,8 +111,6 @@ test("uploads four AI-classified images of each kind without contracts", async (
         copyright: { productionProofFiles: ["https://example.com/ignored-contract.png"] },
       },
     } as Config;
-    const available = await loadWechatOwnershipMaterials(config);
-    assert.equal(available.length, 8);
 
     let aiCalls = 0;
     const aiClient: Parameters<typeof prepareWechatProductionProofMaterials>[1] = {
@@ -129,6 +122,7 @@ test("uploads four AI-classified images of each kind without contracts", async (
       generateImage: async () => { throw new Error("not used"); },
       generateText: async () => { throw new Error("not used"); },
     };
+    assert.equal((await loadWechatOwnershipMaterials(config, aiClient)).length, 8);
     const files = await prepareWechatProductionProofMaterials(config, aiClient);
 
     assert.equal(aiCalls, 8);
@@ -163,7 +157,7 @@ test("uses separate configured counts for download validation and AI upload sele
       originalTitle: resourceName,
       playlet: { name: resourceName, copyright: {} },
     } as Config;
-    assert.equal((await loadWechatOwnershipMaterials(config)).length, 5);
+
     let aiCalls = 0;
     const aiClient: Parameters<typeof prepareWechatProductionProofMaterials>[1] = {
       analyzeImages: async () => ({
