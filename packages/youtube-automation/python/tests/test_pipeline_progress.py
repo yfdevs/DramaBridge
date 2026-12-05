@@ -226,6 +226,18 @@ class PipelineProgressTests(unittest.TestCase):
             event = {'stage': stage, 'message': 'resuming task', 'percent': None}
             self.assertEqual(parse_line('DRAMAVOX_EVENT ' + json.dumps(event)), event)
 
+    def test_upload_backoff_is_kept_separate_from_work_time(self):
+        from task_timings import update_timings
+        timings = {}
+        def record(second, **values):
+            update_timings(timings, values, f'2026-01-01T00:00:{second:02}+00:00')
+        record(0, status='uploading', progress={'stage':'uploading'})
+        record(5, status='waiting', progress={'stage':'waiting_upload_retry'})
+        record(25, status='uploading', progress={'stage':'uploading'})
+        record(30, progress={'stage':'uploading', 'timing':'finish', 'elapsedSeconds':30})
+        self.assertEqual(timings['stages']['uploading']['elapsedSeconds'], 10)
+        self.assertEqual(timings['stages']['waiting_upload_retry']['elapsedSeconds'], 20)
+
     def test_task_database_connections_close_and_rollback(self):
         from web_service import Store
         with tempfile.TemporaryDirectory() as directory:

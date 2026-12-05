@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import type {
@@ -179,6 +180,7 @@ export async function reportMeituanAccountTaskApi(options: {
     ? options.report
     : {
         ...options.report,
+        resultJson: await withAiFailureMaterials(options.report.errorMessage, options.report.resultJson),
         errorMessage: formatAutomationErrorReport(options.report.errorMessage, {
           fallbackMessage: "美团任务提交失败，未获取到具体错误原因",
         }),

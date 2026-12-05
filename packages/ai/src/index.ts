@@ -10,7 +10,7 @@ export {
   OpenAiCompatibleClient,
 } from "./openai-compatible-client.js";
 export { resolveImageDataUrl } from "./image-input.js";
-export { readAiImageSource, writeAiImageSource, copyAiImageSource } from "./request-diagnostics.js";
+export { snapshotAiFailureMaterials, readAiImageSource, writeAiImageSource, copyAiImageSource } from "./request-diagnostics.js";
 export {
   analyzeImagesAsJson,
   parseAiJsonObject,

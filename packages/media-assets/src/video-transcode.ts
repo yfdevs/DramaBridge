@@ -13,6 +13,7 @@ export type VideoSizePolicy = {
   maxFileBytes: number;
   targetFileBytes: number;
   audioBitrateKbps?: number;
+  minimumShortEdge?: number;
   minimumVideoBitrateKbps?: number;
   targetVideoBitrateKbps?: number;
   preset?: "ultrafast" | "superfast" | "veryfast" | "faster" | "fast" | "medium" | "slow";
@@ -102,6 +103,9 @@ const videoStreamPattern = /^\s*Stream[^\r\n]*Video:[^\r\n]*$/gimu;
 const streamBitratePattern = /\b(\d+(?:\.\d+)?)\s*kb\/s\b/iu;
 
 function assertPolicy(policy: VideoSizePolicy) {
+  if (policy.minimumShortEdge !== undefined && (!Number.isSafeInteger(policy.minimumShortEdge) || policy.minimumShortEdge <= 0 || policy.minimumShortEdge % 2 !== 0)) {
+    throw new Error("minimumShortEdge must be a positive even integer.");
+  }
   if (!Number.isFinite(policy.maxFileBytes) || policy.maxFileBytes <= 0) {
     throw new Error("maxFileBytes must be a positive number.");
   }
@@ -762,6 +766,7 @@ async function cacheKeyFor(inputFile: string, policy: VideoSizePolicy) {
     targetVideoBitrateKbps: policy.targetVideoBitrateKbps ?? 0,
     preset: policy.preset ?? "medium",
     threadsPerJob: policy.threadsPerJob ?? 2,
+    minimumShortEdge: policy.minimumShortEdge,
     version: 3,
   });
   return {
@@ -833,6 +838,7 @@ async function transcodeAttempt(options: {
   passLogFile: string;
   durationSeconds: number;
   targetFileBytes: number;
+  upscaleShortEdge?: number;
   videoBitrateOverrideKbps?: number;
   policy: VideoSizePolicy;
   signal?: AbortSignal;
@@ -853,6 +859,10 @@ async function transcodeAttempt(options: {
     "-threads", String(Math.max(1, options.policy.threadsPerJob ?? 2)),
     "-passlogfile", options.passLogFile,
   ];
+  if (options.upscaleShortEdge) {
+    const edge = options.upscaleShortEdge;
+    commonVideoArgs.push("-vf", `scale='if(lte(iw,ih),${edge},-2)':'if(lte(iw,ih),-2,${edge})'`, "-pix_fmt", "yuv420p");
+  }
   if (options.videoBitrateOverrideKbps) {
     commonVideoArgs.push(
       "-minrate", `${videoBitrateKbps}k`,
@@ -914,12 +924,14 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
     throw new Error(`[video-transcode-failed] 视频文件不存在或为空: ${request.inputFile}`);
   }
   const minimumRequiredBitrate = request.policy.minimumVideoBitrateKbps ?? 0;
-  const sourceMetadata = minimumRequiredBitrate > 0
+  const minimumShortEdge = request.policy.minimumShortEdge ?? 0;
+  const sourceMetadata = minimumRequiredBitrate > 0 || minimumShortEdge > 0
     ? await readVideoStreamMetadata(request.inputFile, request.signal)
     : undefined;
   const bitrateTooLow = Boolean(
     sourceMetadata && sourceMetadata.videoBitrateKbps < minimumRequiredBitrate,
   );
+  const needsUpscale = Boolean(sourceMetadata && Math.min(sourceMetadata.width, sourceMetadata.height) < minimumShortEdge);
   if (sourceMetadata) {
     request.onLog?.(
       `[video-bitrate-check] file=${request.inputFile} `
@@ -927,7 +939,7 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
         + `minimum=${minimumRequiredBitrate}k source=${sourceMetadata.bitrateSource}`,
     );
   }
-  if (fileStat.size <= request.policy.maxFileBytes && !bitrateTooLow) {
+  if (fileStat.size <= request.policy.maxFileBytes && !bitrateTooLow && !needsUpscale) {
     return {
       sourceFile: request.inputFile,
       file: request.inputFile,
@@ -983,8 +995,9 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
     minimumRequiredBitrate,
     request.policy.targetVideoBitrateKbps ?? minimumRequiredBitrate,
   );
-  const bitrateAttempts = bitrateTooLow ? [targetBitrate, targetBitrate + 300] : [];
-  const attemptTargets = bitrateTooLow
+  const useTargetBitrate = bitrateTooLow || (needsUpscale && targetBitrate > 0);
+  const bitrateAttempts = useTargetBitrate ? [targetBitrate, targetBitrate + 300] : [];
+  const attemptTargets = useTargetBitrate
     ? bitrateAttempts.map((videoBitrate) => Math.ceil(
         durationSeconds
           * (videoBitrate + (request.policy.audioBitrateKbps ?? defaultAudioBitrateKbps) + 32)
@@ -1003,14 +1016,15 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
         passLogFile,
         durationSeconds,
         targetFileBytes: attemptTargets[attempt],
-        videoBitrateOverrideKbps: bitrateTooLow ? bitrateAttempts[attempt] : undefined,
+        upscaleShortEdge: needsUpscale ? minimumShortEdge : undefined,
+        videoBitrateOverrideKbps: useTargetBitrate ? bitrateAttempts[attempt] : undefined,
         policy: request.policy,
         signal: request.signal,
         onLog: request.onLog,
       });
       const outputStat = await stat(temporaryOutput);
       if (outputStat.size > 0 && outputStat.size < request.policy.maxFileBytes) {
-        const outputMetadata = bitrateTooLow
+        const outputMetadata = minimumShortEdge > 0 || bitrateTooLow
           ? await readVideoStreamMetadata(temporaryOutput, request.signal)
           : undefined;
         const outputDurationSeconds = outputMetadata?.durationSeconds
@@ -1024,6 +1038,9 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
           continue;
         }
         if (outputMetadata) {
+          if (Math.min(outputMetadata.width, outputMetadata.height) < minimumShortEdge) {
+            throw new Error(`[video-transcode-failed] 转码后分辨率 ${outputMetadata.width}x${outputMetadata.height}，短边低于 ${minimumShortEdge} 像素`);
+          }
           if (outputMetadata.videoBitrateKbps < minimumRequiredBitrate) {
             request.onLog?.(
               `[video-transcode-retry] output bitrate ${outputMetadata.videoBitrateKbps}k `

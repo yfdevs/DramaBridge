@@ -18,6 +18,10 @@ export const youtubeStageLabels: Record<string, string> = {
   downloading: "下载素材",
   preparing: "准备处理",
   waiting_resources: "等待处理",
+  waiting_download: "等待下载",
+  waiting_upload: "等待上传",
+  waiting_upload_retry: "等待重试上传",
+  waiting: "等待网盘恢复",
   scanning: "扫描素材",
   probing: "分析素材",
   normalizing: "处理片段",
@@ -67,7 +71,7 @@ export function YoutubeTaskProgress({
   const showDetails = active || task.status === "paused" || task.status === "failed";
   const percent = youtubeTaskPercent(task);
   const overall = youtubeOverallProgress(task);
-  const elapsed = running?youtubeTaskElapsed(task):task.progress?.elapsedSeconds;
+  const elapsed = youtubeTaskElapsed(task, running);
   const showProgress = showDetails;
   const transfer =
     typeof progress?.transferredBytes === "number" &&

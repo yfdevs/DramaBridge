@@ -504,10 +504,15 @@ export class YoutubeBrowserSessions {
   }
 
   async check(accountId: string, assertActive?: () => Promise<void>) {
-    if (assertActive)
-      return this.taskOperation(accountId, assertActive, () =>
-        this.checkSession(accountId, assertActive,true),
-      );
+    if (assertActive) {
+      await assertActive();
+      const credential = this.credential(accountId);
+      const status = this.status(accountId);
+      // Another task can prepare media while this login is in use. withUpload
+      // always verifies the live channel again before it accepts a file.
+      if (status.busy && !credential.needsLogin && ![...this.pending.values()].includes(this.profile(accountId))) return status;
+      return this.exclusive(accountId, () => this.checkSession(accountId, assertActive,true));
+    }
     return this.exclusive(accountId, () => this.checkSession(accountId, async () => {}));
   }
 

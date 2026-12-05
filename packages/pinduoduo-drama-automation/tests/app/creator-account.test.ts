@@ -76,3 +76,26 @@ test("validates institution and creator when user_name is a nickname; rejects a 
     assert.equal(context.pages().length, 0);
   } finally { await browser.close(); }
 });
+
+test("first-page business errors retain the platform code and retry only transient system errors", async () => {
+  const browser = await chromium.launch({channel:"chromium",headless:true});
+  try {
+    const context = await browser.newContext();
+    let calls = 0;
+    let code = 1050001;
+    await context.route("https://mcn.pinduoduo.com/**", async route => {
+      if(route.request().method()==="GET") {
+        await route.fulfill({contentType:"text/html",body:"<script>fetch('/api/cafe/anchor/list_signed_anchors',{method:'POST'})</script>"});
+        return;
+      }
+      calls++;
+      await route.fulfill({json: {success:false,error_code:code,error_msg:"平台测试错误"}});
+    });
+    await assert.rejects(resolvePinduoduoCreator(context,{}),/签约达人列表.*1050001/);
+    assert.equal(calls,3);
+    code=40001;
+    await assert.rejects(resolvePinduoduoCreator(context,{}),/签约达人列表.*平台测试错误.*40001/);
+    assert.equal(calls,4);
+    assert.equal(context.pages().length,0);
+  } finally {await browser.close();}
+});

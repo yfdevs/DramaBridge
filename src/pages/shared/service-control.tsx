@@ -143,6 +143,7 @@ export function ServiceControlButtonPage({
   running,
   startLabel = "启动服务",
   stopLabel = "停止服务",
+  toolbarAction,
   additionalAction,
   startDisabled = false,
   beforeBrowserInstances,
@@ -154,6 +155,7 @@ export function ServiceControlButtonPage({
   running: boolean;
   startLabel?: string;
   stopLabel?: string;
+  toolbarAction?: ReactNode;
   additionalAction?: ReactNode;
   startDisabled?: boolean;
   beforeBrowserInstances?: ReactNode;
@@ -185,6 +187,7 @@ export function ServiceControlButtonPage({
         >
           <span>{label}</span>
         </Button>
+        {toolbarAction}
         {pendingAction === "stop" && (
           <Button size="sm" variant="outline" disabled={!connected || startDisabled} onClick={onToggle}>
             停止后重新启动

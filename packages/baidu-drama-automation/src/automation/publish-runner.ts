@@ -6,7 +6,7 @@ import {
 } from "@dramabridge/media-assets";
 import type { Page } from "playwright";
 import type { BaiduDramaRuntimeOptions, ClaimedBaiduDramaTask } from "../shared/types.js";
-import { baiduDramaLocalRoot, baiduDramaResourceName } from "../shared/resources.js";
+import { baiduDramaLocalRoot, baiduDramaResourceName, withBaiduEpisodeDirectoryRecovery } from "../shared/resources.js";
 import { BAIDU_DRAMA_CREATE_URL, BAIDU_EPISODE_COVER_VALIDATION_MESSAGE } from "../shared/constants.js";
 import { errorLog, log } from "../shared/logger.js";
 import { waitForBaiduDramaCreatePageReady } from "./browser-session.js";
@@ -22,7 +22,7 @@ import {
   fillByPlaceholder,
   fillTagValues,
   selectFormItem,
-  selectDropdownOption,
+  selectBaiduSecondaryCategory,
   selectRadio,
   uploadCoverSlot,
   uploadFormFiles,
@@ -204,21 +204,8 @@ async function fillDramaInformation(
     fillByPlaceholder(page, "请输入简介，优质简介有助于获得更多曝光", data.summary));
   await runAction(`选择剧情分类一级=${logValue(data.audienceType)}`, () =>
     selectFormItem(page, "剧情分类", data.audienceType));
-  const categoryItems = page.locator(".cheetah-form-item").filter({
-    has: page.getByText("剧情分类", { exact: true }),
-  });
-  await runAction(`选择剧情分类二级=${logValue(data.secondaryCategory)}`, async () => {
-    const categoryComboboxes = categoryItems.locator('[role="combobox"]');
-    const categorySelects = (await categoryComboboxes.count()) >= 2
-      ? categoryComboboxes
-      : categoryItems.locator(".cheetah-select");
-    if ((await categorySelects.count()) > 1) {
-      await selectDropdownOption(page, categorySelects.nth(1), data.secondaryCategory);
-    } else {
-      const visibleSelects = page.locator('[role="combobox"]:visible');
-      await selectDropdownOption(page, visibleSelects.nth(1), data.secondaryCategory);
-    }
-  });
+  await runAction(`选择剧情分类二级=${logValue(data.secondaryCategory)}`, () =>
+    selectBaiduSecondaryCategory(page, data.secondaryCategory));
   await runAction(`填写全剧集数=${data.episodeCount}`, () =>
     fillByPlaceholder(page, "请输入全剧剧集数量(1-300)", String(data.episodeCount)));
   await runAction(`选择更新状态=${logValue(data.updateStatus)}`, () =>
@@ -294,12 +281,12 @@ async function withUploadedEpisodes(
   const uploadRootDir = options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets");
   await mkdir(uploadRootDir, { recursive: true });
   const prepared = await runAction(`准备剧集视频=${task.playlet.episodeCount}集`, () =>
-    prepareEpisodeUploadFiles({
+    withBaiduEpisodeDirectoryRecovery(task, options, () => prepareEpisodeUploadFiles({
       localEpisodeVideoRoot: baiduDramaLocalRoot(options),
       resourceName: baiduDramaResourceName(task),
       uploadRootDir,
       uploadBaseName: task.playlet.title,
-    }));
+    })));
   try {
     const uploadPanel = await runAction("点击上传短剧并等待本地上传面板", async () => {
       const uploadButton = page

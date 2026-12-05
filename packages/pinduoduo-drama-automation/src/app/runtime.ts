@@ -13,7 +13,7 @@ import type {
 } from "../shared/types.js";
 import { pinduoduoTaskPollIntervalMs } from "../shared/polling.js";
 import {
-  launchPinduoduoBrowserContext,
+  acquirePinduoduoAccountBrowser,
   pinduoduoDramaLoginStateFromUrl,
   saveCredentialState,
 } from "./browser-session.js";
@@ -74,21 +74,21 @@ export async function startPinduoduoDramaRuntime(
     userDataDir,
     accountProfileName: options.accountProfileName,
   });
-  context = await launchPinduoduoBrowserContext(userDataDir, options);
+  const browser = await acquirePinduoduoAccountBrowser(userDataDir, options);
+  context = browser.context;
 
-  context.on("close", () => {
-    running = false;
-  });
+  const onClose = () => { running = false; stopTaskLoopWait(); };
+  context.once("close", onClose);
   const labelPage = (target: Page) => {
     target.on("domcontentloaded", () => {
       void target.evaluate((name) => { document.title = `${name} · ${document.title}`; }, options.accountProfileName ?? "拼多多")
         .catch(() => undefined);
     });
   };
+  try { page = await context.newPage(); }
+  catch (error) { context.off("close", onClose); await browser.release(); throw error; }
+  labelPage(page);
   context.on("page", labelPage);
-  context.pages().forEach(labelPage);
-
-  page = context.pages()[0] ?? (await context.newPage());
   if (context && page) {
     const cyclePage = page;
     const cycleContext = context;
@@ -159,7 +159,9 @@ export async function startPinduoduoDramaRuntime(
       if (context) {
         await saveCredentialState(context, options).catch(() => undefined);
       }
-      await context?.close();
+      context?.off("close", onClose);
+      context?.off("page", labelPage);
+      try { await page?.close(); } finally { await browser.release(); }
       await taskLoopPromise?.catch(() => undefined);
       log(options, "info", "runtime", "runtime stopped");
     },

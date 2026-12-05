@@ -1,6 +1,7 @@
 import { runWithTaobaoPageRecovery } from "./page-recovery.js";
 import type { Page } from "playwright";
 import { captureAutomationFailureDiagnostics, formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { verifyTaobaoCollectionSession } from "../api/collection-list.js";
 import { claimNextTaobaoDramaTaskApi, TaobaoApiBusinessError } from "../api/task.js";
 import {
   TAOBAO_DRAMA_BATCH_PUBLISH_URL,
@@ -26,6 +27,8 @@ import {
 import { executeTaobaoClaimedTask, flushPendingTaobaoReports, recoverTaobaoExecutions } from "./task-execution.js";
 import { runTaobaoPublishTask } from "../automation/publish-runner.js";
 
+const sessionPauseReason = "淘宝合集会话复核失败，已暂停领单。请检查本账号登录状态，合集查询恢复后自动继续领单";
+
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
 export function taobaoDownloadInfrastructurePauseReason(error: unknown): string | undefined {
@@ -38,7 +41,7 @@ export function taobaoDownloadInfrastructurePauseReason(error: unknown): string 
 export function classifyTaobaoDramaFailStage(error: unknown): TaobaoDramaTaskFailStage {
   const message = errorMessage(error);
   if (/TAOBAO_DRAMA_CONTENT_TAG_|TAOBAO_DRAMA_VIDEO_DESCRIPTION_/.test(message)) return "FILL_FORM";
-  if (/LOGIN|登录|校验/i.test(message)) return "LOGIN";
+  if (/TAOBAO_COLLECTION_SESSION_RECOVERY_FAILED|FAIL_SYS_SESSION_EXPIRED|LOGIN|登录|校验/i.test(message)) return "LOGIN";
   if (/FIELD|TEXTBOX|SELECT|COLLECTION_FORM|CONTENT_TAG|字段|表单|内容标签/i.test(message)) return "FILL_FORM";
   // The task API has no DOWNLOAD stage. Treat source downloads as file preparation/upload failures.
   if (/网盘|下载|DOWNLOAD/i.test(message)) return "UPLOAD_FILE";
@@ -77,7 +80,10 @@ async function runTask(page: Page, task: ClaimedTaobaoDramaTask, options: Taobao
     },
     resultJson: () => ({ activeUrl: activePage.url(), accountId: task.accountId, accountName: task.accountName }),
     async failure(error) {
-      const pauseReason = taobaoDownloadInfrastructurePauseReason(error);
+      const pauseReason = errorMessage(error).includes("TAOBAO_DRAMA_COST_MATERIAL_SESSION_EXPIRED")
+        ? "成本材料上传签名会话未恢复，已暂停本账号领单。请确认淘宝账号登录后重启该账号服务"
+        : errorMessage(error).includes("TAOBAO_COLLECTION_SESSION_RECOVERY_FAILED")
+        ? sessionPauseReason : taobaoDownloadInfrastructurePauseReason(error);
       if (pauseReason) pauseClaims(pauseReason);
       const message = formatAutomationErrorReport(error, { fallbackMessage: "淘宝短剧任务提交失败，未获取到具体错误原因" });
       const stage = classifyTaobaoDramaFailStage(error);
@@ -150,6 +156,11 @@ export async function startTaobaoDramaRuntime(options: TaobaoDramaRuntimeOptions
       try {
         await flushPendingTaobaoReports({ store: executionStore, apiBaseUrl: options.apiConfig!.baseUrl, accountId: account.accountId,
           onError: (message) => errorLog(options, `[taobao-drama] ${message}`) });
+        if (claimPausedReason === sessionPauseReason) {
+          await verifyTaobaoCollectionSession(context);
+          claimPausedReason = undefined;
+          log(options, "[taobao-drama] 原合集查询复核成功，恢复本账号领单");
+        }
         if (claimPausedReason) { await waitPoll(); continue; }
         const task = options.canClaimTask?.() === false ? null : await claimNextTaobaoDramaTaskApi({ apiBaseUrl: options.apiConfig!.baseUrl, account,
           workerId: options.workerId!, executionStore, runtimeOptions: options });

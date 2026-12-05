@@ -113,6 +113,11 @@ test("requests history pages directly in the logged-in page, with no pagination 
     requested.length = 0;
     await assert.rejects(scanPinduoduoRejectedPage(page, {uid: "123", name: "创作者"}, "明星说", {...options, onPage: async () => {throw new Error("Folio conflict");}}), /Folio conflict/);
     assert.deepEqual(requested, [3]);
+    requested.length = 0;
+    await scanPinduoduoRejectedPage(page, {uid: "123", name: "创作者"}, "明星说", {
+      ...options, onPage: async () => true,
+    });
+    assert.deepEqual(requested, [3], "单条任务完成后不能继续翻页");
   } finally {await browser.close();}
 });
 
@@ -156,4 +161,32 @@ test("loads further drama catalog pages with the last topic cursor without scrol
     finally {await catalog.close();}
     assert.deepEqual(cursors, [null, "next-topic"]);
   } finally {await browser.close();}
+});
+
+test("refreshes only the exact video ID and closes the lookup tab", async () => {
+  const { readRepairPlayback } = await import("../src/repair/collector.js");
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const context = await browser.newContext();
+    const match = "7059142404476881848";
+    const fresh = "https://media.pddugc.com/fresh.mp4";
+    await context.route("https://mcn.pinduoduo.com/**", async route => {
+      if (route.request().method() === "GET") {
+        await route.fulfill({ contentType: "text/html; charset=utf-8", body: "<button>未通过</button>" });
+        return;
+      }
+      const body = route.request().postDataJSON();
+      assert.equal(body.uid, "123");
+      assert.equal(body.status, undefined);
+      assert.equal(body.startTime, Date.parse("2026-11-29T00:00:00+08:00"));
+      const feeds = ["7059142404476881847", match].map(feedId => ({
+        feedId, desc: "同名剧 - 第28集", publishTime: 1795967689986, status: 1,
+        mediaUrl: feedId === match ? fresh : "https://media.pddugc.com/other.mp4",
+      }));
+      await route.fulfill({ json: { success: true, result: { total: feeds.length, feeds } } });
+    });
+    const serial = String((1795967689986 + 28800000) / 86400000 + 25569);
+    assert.equal(await readRepairPlayback(context, "123", match, serial, new AbortController().signal), fresh);
+    assert.deepEqual(context.pages(), []);
+  } finally { await browser.close(); }
 });

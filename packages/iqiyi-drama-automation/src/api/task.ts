@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 
@@ -275,7 +276,7 @@ async function reportIqiyiDramaTask(
       success: options.success,
       failStage: options.failStage,
       errorMessage: options.errorMessage,
-      resultJson: options.resultJson,
+      resultJson: await withAiFailureMaterials(options.errorMessage, options.resultJson),
     }),
   );
   assertApiSuccess(payload, "IQIYI_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

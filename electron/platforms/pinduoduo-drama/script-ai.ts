@@ -1,15 +1,24 @@
-import { app, safeStorage, shell } from "electron";
+import { createAutomationLogger, formatDateKey } from "@dramabridge/automation-logging";
+import { app, dialog, safeStorage, shell } from "electron";
+import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
+import type { VisitRepairVideo } from "./repair";
+import { canEditRepair, editRepairRecordVideo } from "./repair-editor";
+import { canClaimRepair, processRepairQueue, RepairVideoError, type RepairQueueState } from "./repair-queue";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { runScriptAi, normalizeBaseUrl, createWorkbuddyFetch, type ScriptAiConfig } from "@dramabridge/drama-script-ai";
 import { emitIpcEvent, trpcIpc } from "../../ipc/registry";
 import { createValidatedStore } from "../../core/config-store";
-import { reviewPinduoduoDramaVideo, PINDUODUO_REVIEW_TEMPLATES, type PinduoduoReviewState } from "@dramabridge/pinduoduo-drama-automation";
+import { RepairPlaybackUnavailable, reviewPinduoduoDramaVideo, PINDUODUO_REVIEW_TEMPLATES, type PinduoduoReviewState } from "@dramabridge/pinduoduo-drama-automation";
 import { transcribeJianyingVideo } from "../jianying/transcription";
 import { readWorkbuddyCatalog } from "./workbuddy-catalog";
+import { getPinduoduoRepairTable, getRepairRuleTable } from "./repair-folio";
+import { repairRows, upsertRepairVideos } from "./repair-table";
+import { buildRepairInstructions } from "./repair-rules";
 
 const configSchema = z.object({
   source: z.enum(["workbuddy", "custom"]),
@@ -34,7 +43,33 @@ async function workbuddyModels() {
   }
 }
 
-export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materialRoot: string; outputRoot: string }) {
+function repairVideoUrl(raw?: string) {
+  let url: URL;
+  try { url = new URL(raw || ""); } catch { throw new RepairVideoError("视频链接缺失或无效，请重新采集"); }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || !/(^|\.)(pddpic\.com|pddugc\.com)$/.test(url.hostname)) throw new RepairVideoError("请重新采集有效的拼多多视频地址");
+  url.protocol = "https:";
+  return url.href;
+}
+
+export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materialRoot: string; outputRoot: string },
+  refreshPlayback: (fields: Record<string, string>, signal: AbortSignal) => Promise<string>,
+  discover: (ids: string[], signal: AbortSignal, visit: VisitRepairVideo, progress: (message: string) => void) => Promise<void>) {
+  async function freshUrl(fields: Record<string, string>, signal: AbortSignal) {
+    const url = repairVideoUrl(await refreshPlayback(fields, signal));
+    const table = await getPinduoduoRepairTable();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      signal.throwIfAborted();
+      const snapshot = await table.read();
+      const row = repairRows(snapshot).find(record => record.fields["视频ID"] === fields["视频ID"]);
+      if (!row) throw new Error("刷新地址时记录已移除");
+      if (row.fields["视频链接"] === url) return url;
+      if (row.fields["视频链接"] !== fields["视频链接"]) throw new Error("视频地址已被其他操作更新，请重试");
+      const result = await table.client.updateRecords(table.worksheetId, [{ rowNumber: row.number, values: { 视频链接: url } }],
+        { expectedWorksheetRevision: snapshot.revision });
+      if (!result.conflicts.length) return url;
+    }
+    throw new Error("Folio 正在被编辑，刷新地址失败，请重试");
+  }
   const store = createValidatedStore({ name: "pinduoduo-drama-script-ai", defaults: {
     source: "workbuddy", model: "minimax-m3.1-flash", baseUrl: "", api: "openai-completions", maxTokens: 4096, timeoutMs: 50000, encryptedApiKey: "", reviewPrompt: String(PINDUODUO_REVIEW_TEMPLATES[0].prompt),
   } });
@@ -99,16 +134,19 @@ export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materi
   });
   trpcIpc.handle("pinduoduo-drama:script-ai:review:templates", () => PINDUODUO_REVIEW_TEMPLATES);
   trpcIpc.handle("pinduoduo-drama:script-ai:review:state", () => reviewState);
-  trpcIpc.handle("pinduoduo-drama:script-ai:review:start", (_event, input: unknown) => {
+  const startReview = (request: { url: string; instructions?: string }, repairKey?: string, localVideo?: string) => {
     if (active) throw new Error("已有 AI 任务正在运行，请等待结束或先取消");
-    const request = z.object({ url: z.string().trim().url().max(12000), instructions: z.string().max(12000).optional() }).parse(input);
+    if (repairKey && store.get("source") !== "workbuddy") throw new Error("请在视频分析的模型设置中选择并保存 WorkBuddy 内置模型");
     const ai = modelConfig();
     const config = configSchema.parse(publicConfig());
     const outputRoot = getDirectories().outputRoot;
     if (!outputRoot || !path.isAbsolute(outputRoot)) throw new Error("请先在文件存储中设置运行数据目录");
     const controller = new AbortController(); active = controller;
     reviewState = { id: randomUUID(), status: "running", startedAt: Date.now(), steps: [] }; publishReview();
-    void reviewPinduoduoDramaVideo({ ...request, promptTemplate: config.reviewPrompt }, { outputRoot, ai, signal: controller.signal,
+    void reviewPinduoduoDramaVideo({ ...request, promptTemplate: repairKey ? undefined : config.reviewPrompt }, {
+      outputRoot: repairKey ? path.join(outputRoot, "改剧分析", repairKey) : outputRoot, ai, signal: controller.signal,
+      evidenceOnly: !!repairKey,
+      localVideo,
       transcribe: transcribeJianyingVideo,
       onStep: step => {
         reviewState = { ...reviewState, steps: [...reviewState.steps.filter(item => item.id !== step.id), step] };
@@ -121,6 +159,31 @@ export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materi
       publishReview();
     }).finally(() => { if (active === controller) active = undefined; });
     return reviewState;
+  };
+  trpcIpc.handle("pinduoduo-drama:script-ai:review:start", (_event, input: unknown) =>
+    startReview(z.object({ url: z.string().trim().url().max(12000), instructions: z.string().max(12000).optional() }).parse(input)));
+  trpcIpc.handle("pinduoduo-drama:repair:analyze", async (_event, input: unknown) => {
+    const { key, local } = z.object({ key: z.string().regex(/^\d+$/), local: z.boolean() }).parse(input);
+    const table = await getPinduoduoRepairTable();
+    const record = repairRows(await table.read()).find(row => row.fields["视频ID"] === key);
+    if (!record) throw new Error("未找到此视频，请核对改剧表");
+    let localVideo: string | undefined;
+    let reviewUrl: string;
+    if (local) {
+      const picked = await dialog.showOpenDialog({ title: `选择原片 · ${record.fields["视频标题"] || key}`, properties: ["openFile"], filters: [{ name: "视频", extensions: ["mp4", "mov", "mkv", "webm"] }] });
+      if (picked.canceled || !picked.filePaths[0]) return null;
+      localVideo = picked.filePaths[0];
+      reviewUrl = pathToFileURL(localVideo).href;
+    } else {
+      if (active) throw new Error("已有 AI 任务正在运行");
+      const controller = new AbortController();
+      active = controller;
+      try { reviewUrl = await freshUrl(record.fields, controller.signal); }
+      finally { if (active === controller) active = undefined; }
+    }
+    const rules = await (await getRepairRuleTable()).read();
+    startReview({ url: reviewUrl, instructions: buildRepairInstructions(rules, record.fields) }, key, localVideo);
+    return { reviewUrl };
   });
   trpcIpc.handle("pinduoduo-drama:script-ai:review:open-output", async () => {
     if (!reviewState.result) throw new Error("暂无分析结果");
@@ -132,6 +195,117 @@ export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materi
     if (!evidence) throw new Error("未找到该证据图");
     const error = await shell.openPath(evidence.file);
     if (error) throw new Error("无法打开证据图");
+  });
+  trpcIpc.handle("pinduoduo-drama:repair:edit-video", async (_event, input: unknown) => {
+    const key = z.string().regex(/^\d+$/).parse(input);
+    if (active) throw new Error("已有 AI 任务正在运行");
+    const ai = modelConfig();
+    if (ai.source !== "workbuddy") throw new Error("请先选择 WorkBuddy 内置模型");
+    const controller = new AbortController();
+    active = controller;
+    try {
+      if (!await editRepairRecordVideo(await getPinduoduoRepairTable(), key, getDirectories().outputRoot, ai, controller.signal))
+        throw new Error("此集已被领取或不在待修改状态");
+    } finally { if (active === controller) active = undefined; }
+  });
+  let queue: RepairQueueState = { running: false, message: "", completed: 0, failed: 0 };
+  let queueController: AbortController | undefined;
+  trpcIpc.handle("pinduoduo-drama:repair:queue-state", () => queue);
+  trpcIpc.handle("pinduoduo-drama:repair:queue-stop", () => {
+    if (queueController) { queue.message = "正在停止改剧"; queueController.abort(); }
+    return queue;
+  });
+  trpcIpc.handle("pinduoduo-drama:repair:queue-start", (_event, input: unknown) => {
+    const { once, accountIds } = z.object({ accountIds: z.array(z.string().min(1)).min(1, "请先勾选改剧账号"), once: z.boolean().default(false) }).parse(input ?? {});
+    if (queueController) return queue;
+    if (active) throw new Error("已有 AI 任务正在运行");
+    const ai = modelConfig();
+    if (ai.source !== "workbuddy") throw new Error("请先在视频分析中选择并保存 WorkBuddy 内置模型");
+    const { outputRoot } = getDirectories();
+    if (!path.isAbsolute(outputRoot)) throw new Error("请先设置运行数据目录");
+    const controller = new AbortController();
+    active = queueController = controller;
+    queue = { running: true, message: "正在读取改剧表", completed: 0, failed: 0 };
+    const logger = createAutomationLogger({ platform: "pinduoduo-drama", scope: "repair", logFilePath: path.join(path.dirname(outputRoot), "logs", `app-${formatDateKey()}.json`) });
+    logger.info("启动改剧分析", { once });
+    const run = async () => {
+      const table = await getPinduoduoRepairTable();
+      const rules = await getRepairRuleTable();
+      do {
+        const known = new Map(repairRows(await table.read()).map(row => [row.fields["视频ID"], row.fields]));
+        await discover(accountIds, controller.signal, async (work, refresh) => {
+          const old = known.get(work.feedId);
+          const edit = async () => {
+            queue.message = (work.desc || work.feedId) + " · WorkBuddy 正在本地剪辑";
+            return editRepairRecordVideo(table, work.feedId, outputRoot, { ...ai, onEvent: event => {
+              if (event.type === "tool-start" || event.type === "tool-end") logger.info("本地剪辑工具", {
+                videoId: work.feedId, tool: event.name, event: event.type, isError: event.isError,
+              });
+            } }, controller.signal);
+          };
+          if (old && canEditRepair(old)) {
+            const edited = await edit();
+            if (edited) known.set(work.feedId, { 处理状态: "已处理" });
+            return once && edited;
+          }
+          if (old && !canClaimRepair(old)) return false;
+          await upsertRepairVideos(table, [work]);
+          let committed = false;
+          await processRepairQueue(table, controller.signal, queue, async fields => {
+            const key = fields["视频ID"]!;
+            logger.info("已领取改剧视频", { videoId: key, title: fields["视频标题"], episode: fields["第几集"] });
+            const resolveUrl = async () => {
+              try { return repairVideoUrl(await refresh()); }
+              catch (error) {
+                if (error instanceof RepairPlaybackUnavailable) throw new RepairVideoError(error.message);
+                throw error;
+              }
+            };
+            let url = work.mediaUrl ? repairVideoUrl(work.mediaUrl) : await resolveUrl();
+            const instructions = buildRepairInstructions(await rules.read(), fields);
+            let phase = "";
+            for (let attempt = 0; ; attempt++) try {
+              const result = await reviewPinduoduoDramaVideo({ url, instructions }, {
+                outputRoot: path.join(outputRoot, "改剧分析", key), ai, signal: controller.signal,
+                evidenceOnly: true, transcribe: transcribeJianyingVideo,
+                onStep: step => {
+                  const level = step.status === "failed" ? "error" : step.status === "warning" ? "warn" : "info";
+                  logger[level](step.title, { videoId: key, stage: step.id, status: step.status, elapsedMs: step.elapsedMs, ...(step.detail && (level === "error" || level === "warn") ? { detail: step.detail.replace(/https?:\/\/\S+/gi, "[链接]").slice(0, 500) } : {}) });
+                  if (step.status === "running") { phase = step.id; queue.message = (fields["视频标题"] || key) + " · " + step.title; } },
+              });
+              return result.reportPath;
+            } catch (error) {
+              if (!controller.signal.aborted && phase === "download" && /HTTP (401|403)\b/.test(error instanceof Error ? error.message : "")) {
+                if (attempt === 0) {
+                  logger.warn("作品地址失效，刷新后重试一次", { videoId: key });
+                  url = await resolveUrl();
+                  continue;
+                }
+                throw new Error("拼多多拒绝读取视频，请刷新该集播放链接或使用原片；已暂停队列。");
+              }
+              if (!controller.signal.aborted && ["download", "inspect", "sample", "source"].includes(phase)) throw new RepairVideoError(error instanceof Error ? error.message : String(error));
+              throw error;
+            }
+          }, { once: true, key: work.feedId, onCommit: (videoId, outcome) => {
+            committed = true;
+            known.set(videoId, { 处理状态: outcome.status });
+            logger.info("改剧表已回写", { videoId, ...outcome });
+          } });
+          if (committed && known.get(work.feedId)?.["处理状态"] === "待修改") {
+            await edit();
+            known.set(work.feedId, { 处理状态: "已处理" });
+          }
+          return once && committed;
+        }, message => { queue.message = message; });
+        if (once) return;
+        queue.message = "本轮已完成，等待新作品";
+        await delay(60000, undefined, { signal: controller.signal });
+      } while (!controller.signal.aborted);
+    };
+    void run().then(() => { queue.message = "已停止改剧"; }).catch(error => {
+      queue.message = controller.signal.aborted ? "已停止改剧" : `改剧已停止：${error instanceof Error ? error.message : String(error)}`;
+    }).finally(() => { logger.info(queue.message, { completed: queue.completed, failed: queue.failed }); queue.running = false; active = queueController = undefined; });
+    return queue;
   });
   trpcIpc.handle("pinduoduo-drama:script-ai:cancel", () => { active?.abort(); });
 }

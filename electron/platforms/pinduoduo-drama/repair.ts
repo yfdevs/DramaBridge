@@ -9,7 +9,7 @@ import type { PinduoduoDramaRuntimeOptions } from "@dramabridge/pinduoduo-drama-
 import type { RepairSettings, RepairState } from "../../../src/platforms/pinduoduo-drama/repair-service";
 import { trpcIpc } from "../../ipc";
 import { getPinduoduoRepairTable, pinduoduoRepairTableUrl } from "./repair-folio";
-import { editRepairRecord, repairRows, upsertRepairVideos } from "./repair-table";
+import { editRepairRecord, repairRows } from "./repair-table";
 
 
 const defaults: RepairSettings = { enabled: false, intervalMinutes: 30, accountIds: [], batchPages: 20 };
@@ -17,42 +17,34 @@ type Saved = { settings: RepairSettings; checkpoints: RepairState["checkpoints"]
 let store: Store<Saved>;
 function saved() { return store ??= new Store<Saved>({ name: "pinduoduo-drama-repair", defaults: { settings: defaults, checkpoints: {}, lastSuccessAt: "", catalogs: {} } }); }
 
-// Accounts may collect concurrently, but Folio revisions must be committed in order.
-let folioWriteQueue: Promise<unknown> = Promise.resolve();
-export const collectPinduoduoRepairInBackground: NonNullable<PinduoduoDramaRuntimeOptions["backgroundMaintenance"]> = async (context, options) => {
-  const id = options.accountPhone;
-  if (!id || !options.signal) throw new Error("后台采集缺少账号或服务停止信号");
-  const signal = options.signal;
-  const table = await getPinduoduoRepairTable();
+export async function refreshRepairPlayback(fields: Record<string, string>, signal: AbortSignal,
+  runtimeFor: (phone: string) => PinduoduoDramaRuntimeOptions & { userDataDir: string }) {
+  const catalogs = Object.entries(saved().get("catalogs"));
+  const matches = catalogs.filter(([, catalog]) => catalog.topics.some(topic => topic.title === fields["剧名"]));
+  const candidates = matches.length ? matches : catalogs;
+  if (candidates.length !== 1) throw new Error("无法唯一确定此剧的采集账号，请先更新该剧的采集目录");
+  const [phone, catalog] = candidates[0]!;
+  const runtime = runtimeFor(phone);
+  const { acquirePinduoduoAccountBrowser, readRepairPlayback } = await import("@dramabridge/pinduoduo-drama-automation");
+  signal.throwIfAborted();
+  const browser = await acquirePinduoduoAccountBrowser(runtime.userDataDir, runtime);
+  try { return await readRepairPlayback(browser.context, catalog.creatorUid, fields["视频ID"]!, fields["发布时间"] || "", signal); }
+  finally { await browser.release(); }
+}
+
+type RepairVideo = import("@dramabridge/pinduoduo-drama-automation").PinduoduoRepairVideo;
+export type VisitRepairVideo = (video: RepairVideo, refresh: () => Promise<string>) => Promise<boolean>;
+export async function visitRepairWorks(runtime: PinduoduoDramaRuntimeOptions, signal: AbortSignal,
+  visit: VisitRepairVideo, onProgress: (message: string) => void) {
+  const phone = runtime.accountPhone!;
   const { collectPinduoduoRejectedVideos } = await import("@dramabridge/pinduoduo-drama-automation");
-  for (const pass of ["recent", "backfill"] as const) {
-    signal.throwIfAborted();
-    const previous = saved().get("checkpoints")[id];
-    const checkpoint = previous?.source === "reviewed-dramas" ? previous : undefined;
-    await collectPinduoduoRejectedVideos(options, {
-      startPage: pass === "recent" ? 1 : Math.max(1, (checkpoint?.nextPage ?? 1) - 1),
-      maxPages: pass === "recent" ? 5 : 20, signal,
-      onProgress: () => undefined,
-      catalog: saved().get("catalogs")[id],
-      onCatalog: catalog => saved().set("catalogs", { ...saved().get("catalogs"), [id]: catalog }),
-      onPage: async (videos, progress) => {
-        signal.throwIfAborted();
-        if (pass === "backfill" && progress.page > 1 && checkpoint?.creatorUid && checkpoint.creatorUid !== progress.creatorUid) {
-          saved().set("checkpoints", { ...saved().get("checkpoints"), [id]: { nextPage: 1, creatorUid: progress.creatorUid, updatedAt: new Date().toISOString() } });
-          throw new Error("创作者已变化，历史采集将从首页重新开始");
-        }
-        const write = folioWriteQueue.then(async () => {
-          signal.throwIfAborted();
-          await upsertRepairVideos(table, videos);
-          if (pass === "backfill") saved().set("checkpoints", { ...saved().get("checkpoints"), [id]: { nextPage: progress.nextPage, creatorUid: progress.creatorUid, updatedAt: new Date().toISOString(), source: "reviewed-dramas" } });
-        });
-        folioWriteQueue = write.catch(() => undefined);
-        await write;
-      },
-    }, context);
-  }
-  saved().set("lastSuccessAt", new Date().toISOString());
-};
+  await collectPinduoduoRejectedVideos({ ...runtime, signal }, {
+    signal, startPage: 1, maxPages: Number.MAX_SAFE_INTEGER, onProgress, visit,
+    catalog: saved().get("catalogs")[phone],
+    onCatalog: catalog => saved().set("catalogs", { ...saved().get("catalogs"), [phone]: catalog }),
+    onPage: async () => undefined,
+  });
+}
 
 export function registerPinduoduoRepairHandlers(deps: { outputRoot: () => string }) {
   trpcIpc.handle("pinduoduo-drama:repair:open-table", async () => { await shell.openExternal(await pinduoduoRepairTableUrl()); });

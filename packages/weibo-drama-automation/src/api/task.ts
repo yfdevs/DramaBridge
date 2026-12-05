@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { log } from "../shared/logger.js";
@@ -356,7 +357,7 @@ async function reportWeiboDramaTask(
       platformDramaId: report.platformDramaId,
       failStage: report.failStage,
       errorMessage: report.errorMessage,
-      resultJson: report.resultJson,
+      resultJson: await withAiFailureMaterials(report.errorMessage, report.resultJson),
     }),
   );
   assertApiSuccess(payload, "WEIBO_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

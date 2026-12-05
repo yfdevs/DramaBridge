@@ -40,19 +40,17 @@ async function oneVisible(locator: Locator, description: string) {
     throw new Error(
       `当前视频编辑页未显示唯一的“${description}”选项，请检查频道权限或页面是否已变更`,
     );
-  if (!(await visible.isEnabled()))
-    throw new Error(`“${description}”选项不可用，请先在 YouTube Studio 检查原因`);
   return visible;
 }
 
 type RightsField = (typeof youtubeRightsFields)[number];
 
-function controlFor(page: Page, field: RightsField) {
-  if (field.kind !== "choice") return page.getByRole(field.kind, { name: field.label });
+function controlFor(scope: Page | Locator, field: RightsField) {
+  if (field.kind !== "choice") return scope.getByRole(field.kind, { name: field.label });
   // Studio dropdowns can expose both the floating label and the current value as their name.
   const name = new RegExp(field.label.source.replace(/\$$/, "(?:$|\\s)"), "i");
-  return page.getByRole("combobox", { name }).or(page.getByRole("button", { name }))
-    .or(page.locator("ytcp-dropdown-trigger:not([role])").filter({ has: page.getByText(field.label) }));
+  return scope.getByRole("combobox", { name }).or(scope.getByRole("button", { name }))
+    .or(scope.locator("ytcp-dropdown-trigger:not([role])").filter({ has: ("page" in scope ? scope.page() : scope).getByText(field.label) }));
 }
 
 async function visibleControl(page: Page, field: RightsField) {
@@ -75,7 +73,64 @@ async function choiceMatches(control: Locator, value: RegExp) {
   );
 }
 
-async function verified(page: Page) {
+const assetType = youtubeRightsFields[4];
+const assetTitleLabel = /^(?:(?:剧集|资产|视频)?标题|(?:Episode |Asset |Video )?Title)(?:\s*[（(](?:必填|required)[）)])?$/i;
+
+async function syncAssetTitle(scope: Page | Locator, title: string, verifyOnly = false) {
+  const field = scope.getByRole("textbox", { name: assetTitleLabel }).filter({ visible: true });
+  await field.waitFor({state: "visible", timeout: 15_000});
+  const read = () => field.evaluate(node => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
+    ? node.value : (node as HTMLElement).innerText);
+  if (await read() === title) return;
+  if (!verifyOnly && await field.isEditable()) {
+    await field.fill(title);
+    await field.press("Tab");
+    if (await read() === title) return;
+  }
+  throw new Error(`版权资产标题与预期不符，应为“${title}”`);
+}
+
+async function selectRightsChoice(page: Page, locator: Locator, field: Extract<RightsField, {kind: "choice"}>) {
+  if (!(await locator.isEnabled())) throw new Error(`“${field.description}”当前无法修改，请检查该视频的权利管理页面`);
+  if (await locator.evaluate((node) => node.tagName === "SELECT")) {
+    const options = await locator
+      .locator("option")
+      .evaluateAll(
+        (nodes, pattern) =>
+          nodes
+            .filter((node) =>
+              new RegExp(pattern.source, pattern.flags).test((node.textContent ?? "").trim()),
+            )
+            .map((node) => (node as HTMLOptionElement).value),
+        { source: field.value.source, flags: field.value.flags },
+      );
+    if (options.length !== 1) throw new Error(`找不到唯一的“${field.description}”选项`);
+    await locator.selectOption(options[0]);
+  } else {
+    await locator.click();
+    await (
+      await oneVisible(
+        page
+          .getByRole("option", { name: field.value })
+          .or(page.getByRole("menuitem", { name: field.value })),
+        field.description,
+      )
+    ).click();
+  }
+  if (!(await choiceMatches(locator, field.value))) throw new Error(`未能选中“${field.description}”`);
+}
+
+export async function setUploadAsset(page: Page, dialog: Locator, title?: string) {
+  const matching = controlFor(dialog, youtubeRightsFields[1]).filter({visible:true});
+  if (await matching.count() && !(await matching.isChecked())) await matching.click();
+  const asset = controlFor(dialog, assetType).filter({visible:true});
+  if (!(await asset.count()) && !(await matching.count())) return;
+  await asset.waitFor({state:"visible", timeout:15_000});
+  if (!(await choiceMatches(asset, assetType.value))) await selectRightsChoice(page, asset, assetType);
+  if (title) await syncAssetTitle(dialog, title);
+}
+
+async function verified(page: Page, episodeTitle?: string) {
   for (const field of youtubeRightsFields) {
     const locator = await visibleControl(page, field);
     if (
@@ -85,9 +140,10 @@ async function verified(page: Page) {
     )
       throw new Error(`YouTube 尚未确认保存“${field.description}”，已保留页面，请检查后重试`);
   }
+  if (episodeTitle) await syncAssetTitle(page, episodeTitle, true);
 }
 
-export async function applyYoutubeBrowserRights(page: Page, assertActive: () => Promise<void>) {
+export async function applyYoutubeBrowserRights(page: Page, assertActive: () => Promise<void>, episodeTitle?: string) {
   const target = new URL(page.url());
   if (
     target.origin !== "https://studio.youtube.com" ||
@@ -122,35 +178,12 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
     if (field.kind !== "choice") {
       if (!(await locator.isChecked())) await locator.click();
     } else if (!(await choiceMatches(locator, field.value))) {
-      if (await locator.evaluate((node) => node.tagName === "SELECT")) {
-        const options = await locator
-          .locator("option")
-          .evaluateAll(
-            (nodes, pattern) =>
-              nodes
-                .filter((node) =>
-                  new RegExp(pattern.source, pattern.flags).test((node.textContent ?? "").trim()),
-                )
-                .map((node) => (node as HTMLOptionElement).value),
-            { source: field.value.source, flags: field.value.flags },
-          );
-        if (options.length !== 1) throw new Error(`找不到唯一的“${field.description}”选项`);
-        await locator.selectOption(options[0]);
-      } else {
-        await locator.click();
-        await (
-          await oneVisible(
-            page
-              .getByRole("option", { name: field.value })
-              .or(page.getByRole("menuitem", { name: field.value })),
-            field.description,
-          )
-        ).click();
-      }
+      await selectRightsChoice(page, locator, field);
     }
   }
+  if (episodeTitle) await syncAssetTitle(page, episodeTitle);
   await assertActive();
-  await verified(page);
+  await verified(page, episodeTitle);
   await save.waitFor({ state: "visible", timeout: 30_000 });
   checkVideo();
   if (await save.isEnabled()) {
@@ -170,5 +203,5 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
   await assertActive();
   await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
   await openRights();
-  await verified(page);
+  await verified(page, episodeTitle);
 }

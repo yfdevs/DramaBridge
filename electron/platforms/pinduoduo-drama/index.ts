@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog } from "electron";
 import { readFile } from "node:fs/promises";
 import { PINDUODUO_LOCAL_SOURCE_KEY, preparePinduoduoSourceImport } from "./source-import";
 import { registerPinduoduoScriptAiHandlers } from "./script-ai";
-import { collectPinduoduoRepairInBackground, registerPinduoduoRepairHandlers } from "./repair";
+import { visitRepairWorks, refreshRepairPlayback, registerPinduoduoRepairHandlers } from "./repair";
 import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
@@ -457,7 +457,6 @@ async function startRuntime(selectedAccountIds: unknown): Promise<PinduoduoDrama
           logRetentionDays: Math.max(1, Number.parseInt(config.logRetentionDays, 10) || 3),
           uploadRecords: cloud.forAccount(account),
           shouldRun: () => cloud.available(account),
-          backgroundMaintenance: collectPinduoduoRepairInBackground,
           ensureBaiduNetdiskResource: (request: BaiduNetdiskEnsureDownloadedRequest) => ensureBaiduNetdiskShareDownloaded({ ...request, requesterPlatform: "pinduoduo-drama" }),
           cleanupBaiduNetdiskResourceAfterTaskSuccess: cleanupBaiduNetdiskPlayletAfterTaskSuccess,
           config: {
@@ -536,6 +535,28 @@ export function registerPinduoduoDramaPlatformHandlers() {
   registerPinduoduoScriptAiHandlers(() => {
     const config = readConfig();
     return { materialRoot: config.localEpisodeVideoRoot, outputRoot: config.runDataDir ? path.join(config.runDataDir, "script-ai-output") : "" };
+  }, (fields, signal) => refreshRepairPlayback(fields, signal, phone => {
+    const config = readConfig();
+    return { userDataDir: storagePaths({ ...config, accountProfileName: phone }).userDataDir,
+      config: { browser: { executablePath: config.browserExecutablePath || undefined, headless: config.headless === "true" } } };
+  }), async (ids, signal, visit, progress) => {
+    const all = await getUploadRecordsRepository().accounts();
+    const accounts = all.filter(account => ids.includes(account.phone));
+    if (!accounts.length || accounts.length !== new Set(ids).size) throw new Error("请在启动服务页重新勾选改剧账号");
+    const config = readConfig();
+    for (const account of accounts) {
+      signal.throwIfAborted();
+      const paths = storagePaths({ ...config, accountProfileName: account.phone });
+      let finished = false;
+      await visitRepairWorks({ accountPhone: account.phone, accountProfileName: account.name,
+        userDataDir: paths.userDataDir, credentialStatePath: paths.credentialStatePath,
+        config: { creatorName: account.creatorName, browser: { executablePath: config.browserExecutablePath || undefined, headless: config.headless === "true" } },
+      }, signal, async (video, refresh) => {
+        finished = await visit(video, refresh);
+        return finished;
+      }, progress);
+      if (finished) return;
+    }
   });
   registerRpaTaskFiles("pinduoduo-drama:tasks", configuredRpaBackend, "/pinduoduoDramaRpa/accountTask");
   ipcMain.handle("pinduoduo-drama:accounts:all", () => configuredRpaBackend().request("/pinduoduoDramaRpa/account/list", {}));

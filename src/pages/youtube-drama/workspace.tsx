@@ -356,7 +356,7 @@ export function YoutubeWorkspacePage() {
                 {isYoutubeWeb && <TableHead className="w-28">处理方式</TableHead>}
                 <TableHead className="min-w-64">进度</TableHead>
                 {isYoutubeWeb && <TableHead className="w-28">创建时间</TableHead>}
-                <TableHead className="w-18">耗时</TableHead>
+                <TableHead className="w-18" title="累计实际工作时间，扣除排队、等待资源和暂停时间">工作耗时</TableHead>
                 <TableHead className={`${isYoutubeWeb ? "w-24" : "w-32"} pr-3 text-left`}>操作</TableHead>
               </TableRow>
             </TableHeader>
@@ -369,7 +369,7 @@ export function YoutubeWorkspacePage() {
                     rowClassName="h-9"
                   />
                 : list.items.map((task) => {
-                    const elapsed = status.running?youtubeTaskElapsed(task):task.progress?.elapsedSeconds;
+                    const elapsed = youtubeTaskElapsed(task, status.running);
                     return (
                       <Fragment key={task.id}>
                       <TableRow data-state={isYoutubeWeb && task.id === selectedId ? "selected" : undefined}>

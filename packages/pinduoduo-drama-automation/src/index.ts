@@ -14,3 +14,4 @@ export * from "./video-review/index.js";
 export * from "./repair/records.js";
 export * from "./repair/collector.js";
 export * from "./repair/drama-issues.js";
+export * from "./repair/video-editor.js";

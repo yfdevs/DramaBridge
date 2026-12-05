@@ -5,7 +5,6 @@ import {
   captureAutomationFailureDiagnostics,
   formatAutomationErrorReport,
 } from "@dramabridge/automation-logging";
-import { isNonRetryableBaiduNetdiskResourceError } from "@dramabridge/media-assets";
 import type { Page } from "playwright";
 import {
   claimNextBaiduDramaTaskApi,
@@ -27,8 +26,7 @@ import {
   warn,
 } from "../shared/logger.js";
 import {
-  baiduDramaLocalRoot,
-  baiduDramaResourceName,
+  ensureNetdiskResource,
   prepareBaiduDramaResources,
 } from "../shared/resources.js";
 import type {
@@ -121,39 +119,6 @@ function failStage(error: unknown): BaiduDramaTaskFailStage {
   }
   if (/SUBMIT|CAPTCHA|安全验证|提交/i.test(message)) return "SUBMIT";
   return "OTHER";
-}
-
-async function ensureNetdiskResource(
-  task: ClaimedBaiduDramaTask,
-  options: BaiduDramaRuntimeOptions,
-) {
-  const shareText = task.playlet.baiduPanResourceLink?.trim();
-  if (!shareText) return;
-  if (!options.ensureBaiduNetdiskResource) {
-    throw new Error("任务包含百度网盘链接，但百度短剧运行时未接入网盘下载能力");
-  }
-  const maxAttempts = Math.max(0, options.baiduNetdiskDownloadRetryAttempts ?? 3) + 1;
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      return await options.ensureBaiduNetdiskResource({
-        shareText,
-        resourceName: baiduDramaResourceName(task),
-        localEpisodeVideoRoot: baiduDramaLocalRoot(options),
-        episodeCount: task.playlet.episodeCount,
-        requiredPosterImages: 1,
-        posterFallback: {
-          title: task.playlet.title,
-          summary: task.playlet.summary,
-        },
-      });
-    } catch (error) {
-      lastError = error;
-      if (isNonRetryableBaiduNetdiskResourceError(error) || attempt === maxAttempts) break;
-      await new Promise((resolve) => setTimeout(resolve, 5_000));
-    }
-  }
-  throw lastError;
 }
 
 async function runTask(

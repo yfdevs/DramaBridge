@@ -5,20 +5,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
 import type { DramaAiClient } from "@dramabridge/ai";
+import { reportTencentHuolongDramaTaskErrorApi } from "../../src/api/task.js";
 import { prepareTencentHuolongCovers } from "../../src/shared/covers.js";
 import { createTencentHuolongTaskFixture } from "../fixtures/task-fixture.js";
 
-async function fixture(t: TestContext, rankingReplies: Array<string | Error>, retries = 2) {
+async function fixture(t: TestContext, rankingReplies: Array<string | Error>, retries = 2, landscapeReplies: string[] = []) {
   const root = await mkdtemp(path.join(tmpdir(), "huolong-cover-review-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = fileURLToPath(new URL("../../../media-assets/models/clip-q8/self-test.png", import.meta.url));
   const data = await readFile(source);
   const rankingPrompts: string[] = [];
+  const landscapePrompts: string[] = [];
   const reviewed: string[] = [];
   const aiClient: DramaAiClient = {
     async generateImage(request) {
       assert.equal(request.count, 1);
       if (request.size === "2450x800") rankingPrompts.push(request.prompt);
+      if (request.size === "1920x1080") landscapePrompts.push(request.prompt);
       return { images: [{ data, mimeType: "image/png" }], model: "fixture" };
     },
     async analyzeImages(request) {
@@ -29,6 +32,8 @@ async function fixture(t: TestContext, rankingReplies: Array<string | Error>, re
         await access(image.path);
         reviewed.push(image.path);
         answer = rankingReplies.shift() ?? Error("意外的复核");
+      } else {
+        answer = landscapeReplies.shift() ?? "PASS。";
       }
       if (answer instanceof Error) throw answer;
       return { text: answer, model: "fixture", finishReason: "stop" };
@@ -38,8 +43,23 @@ async function fixture(t: TestContext, rankingReplies: Array<string | Error>, re
   const run = () => prepareTencentHuolongCovers(source, createTencentHuolongTaskFixture(), {
     aiClient, aiImageModel: "fixture", assetDownloadDir: root, aiCoverGenerationRetryAttempts: retries,
   });
-  return { run, rankingPrompts, reviewed };
+  return { run, rankingPrompts, landscapePrompts, reviewed };
 }
+
+test("landscape generation and redraw explicitly typeset the task title", async t => {
+  const title = createTencentHuolongTaskFixture().playlet.title;
+  const f = await fixture(t, ["PASS"], 1, [
+    JSON.stringify({ verdict: "fail", visibleText: "", reason: "缺少目标剧名" }),
+    JSON.stringify({ verdict: "pass", visibleText: title, reason: "剧名完整" }),
+  ]);
+  await f.run();
+  assert.equal(f.landscapePrompts.length, 2);
+  for (const prompt of f.landscapePrompts) {
+    assert.ok(prompt.split("\n")[0]?.includes(`「${title}」内的文字逐字绘入画面`));
+  }
+  assert.match(f.landscapePrompts[1]!, /缺少目标剧名/);
+  assert.match(f.landscapePrompts[1]!, /重绘时先排好标题/);
+});
 
 test("review outage and contradictory verdict keep the same image across a task retry", async t => {
   const f = await fixture(t, [Error("timeout"), '{"verdict":"pass","visibleText":"广告","reason":""}', "pass。"]);
@@ -68,6 +88,24 @@ test("only an evidenced rejection redraws the banner and supplies the correction
 
 test("exhausted image budget reports the observed defect and keeps the rejected image", async t => {
   const f = await fixture(t, ['{"verdict":"fail","visibleText":"ABC","reason":"左上角有字"}'], 0);
-  await assert.rejects(f.run(), /榜单封面校验未通过.*左上角有字.*last-rejected.jpg/);
+  const failure = await f.run().then(() => assert.fail("expected rejection"), error => error as Error);
+  assert.match(failure.message, /榜单封面校验未通过.*左上角有字.*last-rejected.jpg/);
+  let received = false;
+  await reportTencentHuolongDramaTaskErrorApi({
+    accountTaskId: 89, failStage: "OTHER", errorMessage: failure.message,
+    client: { async post<T>(_endpoint: string, body: unknown) {
+      const payload = body as { errorMessage: string; resultJson: { aiFailureMaterials: Array<{ files: Array<{ name: string; dataUrl: string }> }> } };
+      const files = payload.resultJson.aiFailureMaterials[0]!.files;
+      assert.equal(files.length, 2);
+      assert.match(files[0]!.dataUrl, /^data:image\/png;base64,/);
+      assert.equal(files[1]!.name, "last-rejected.jpg");
+      const rejected = path.join(path.dirname(f.reviewed[0]!), files[1]!.name);
+      assert.equal(files[1]!.dataUrl, "data:image/jpeg;base64," + await readFile(rejected, "base64"));
+      assert.doesNotMatch(payload.errorMessage, /base64,/);
+      received = true;
+      return { code: 0, data: true } as T;
+    } },
+  });
+  assert.ok(received);
   assert.equal(f.rankingPrompts.length, 1);
 });

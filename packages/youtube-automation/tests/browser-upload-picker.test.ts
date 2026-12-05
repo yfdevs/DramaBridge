@@ -85,17 +85,26 @@ test("real browser selects a file through the custom component's button", async 
         <ytcp-button id="select-files-button"><button>选择文件</button></ytcp-button>
         <input type="file" name="Filedata" style="display:none">
       </ytcp-uploads-file-picker><section id="metadata" hidden>
-        <div id="title-textarea"><div contenteditable="true"></div></div>
+        <div id="title-textarea"><div contenteditable="true">一张旧票断七年情 第1集 静音版</div></div>
         <div id="description-textarea"><div contenteditable="true">频道默认说明</div></div>
         <tp-yt-paper-radio-button name="VIDEO_MADE_FOR_KIDS_NOT_MFK" role="radio">不，内容不是面向儿童的</tp-yt-paper-radio-button>
-        <a href="https://youtu.be/abcdefghijk">视频链接</a>
+        <a id="video-url">视频链接</a>
         <ytcp-video-upload-progress id="status">正在上传 42%</ytcp-video-upload-progress>
+        <fieldset id="rights" hidden>
+          <select aria-label="资产类型"><option>电视剧集</option><option>网络</option></select>
+          <input aria-label="剧集标题（必填）" value="文件名 静音版">
+        </fieldset>
         <button id="next-button">继续</button>
         <tp-yt-paper-radio-button name="PRIVATE" role="radio" hidden>私享</tp-yt-paper-radio-button>
         <button id="done-button" hidden>保存</button>
       </section></ytcp-uploads-dialog><script>{
       const dialog=document.querySelector('ytcp-uploads-dialog');const input=dialog.querySelector('input');
       dialog.workflowStep='DETAILS';let audience=false;
+      document.querySelector('#title-textarea').oninput=()=>{
+        if(document.querySelector('#title-textarea').innerText==='测试标题'){
+          setTimeout(()=>document.querySelector('#video-url').href='https://www.youtube.com/shorts/abcdefghijk',100);
+        }
+      };
       document.querySelector('#create').onclick=()=>document.querySelector('#upload').hidden=false;
       document.querySelector('#upload').onclick=()=>{dialog.hidden=false;document.querySelector('#upload').hidden=true;};
       document.querySelector('#select-files-button button').onclick=()=>input.click();
@@ -103,7 +112,11 @@ test("real browser selects a file through the custom component's button", async 
       document.querySelector('[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]').onclick=()=>audience=true;
       let step=0;document.querySelector('#next-button').onclick=()=>{
         if(!audience)throw new Error('audience missing');
+        const rights=document.querySelector('#rights');
+        if(!rights.hidden && (rights.querySelector('select').value!=='网络' ||
+            rights.querySelector('input').value!=='测试标题')) throw new Error('版权资产资料错误');
         setTimeout(()=>{dialog.workflowStep=['ELEMENTS','CHECKS','VISIBILITY'][step++];
+          rights.hidden=step!==1;
           if(step===3){document.querySelector('[name="PRIVATE"]').hidden=false;document.querySelector('#done-button').hidden=false;
             setTimeout(()=>document.querySelector('#status').textContent='上传完成',1800);}
         },100);
@@ -118,7 +131,7 @@ test("real browser selects a file through the custom component's button", async 
       };
       }</script>`);
     const checkpoints:YoutubeUploadCheckpoint[]=[];const progress:(number|undefined)[]=[];
-    const result=await uploadYoutubeInBrowser(page,{file,title:'测试标题',description:'',tags:[],privacy:'private',uploadKey:'one'}, {
+    const result=await uploadYoutubeInBrowser(page,{file,title:'测试标题',description:'',tags:[],privacy:'private',uploadKey:'one',rightsManagement:true,episode:true}, {
       assertActive:async()=>{},progress:async(percent)=>{progress.push(percent);},checkpoint:value=>checkpoints.push(value),
     });
     assert.equal(result.videoId,'abcdefghijk');

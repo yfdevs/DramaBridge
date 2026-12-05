@@ -16,6 +16,16 @@ from web_service import validate_task, Store, Worker
 
 
 class EpisodeTests(unittest.TestCase):
+    def test_processing_labels_stay_out_of_upload_titles(self):
+        self.assertEqual(pipeline.default_title(Path("一张旧票断七年情 第1集 静音版.mp4")), "一张旧票断七年情 第1集")
+        self.assertEqual(pipeline.episode_title("一张旧票断七年情_人声版-MXS", 1), "一张旧票断七年情 - 第1集 - MXS")
+
+    def test_moves_existing_mxs_suffix_and_keeps_full_episode_number(self):
+        self.assertEqual(pipeline.episode_title('封顶前夕见人心-MXS', 5), '封顶前夕见人心 - 第5集 - MXS')
+        title = pipeline.episode_title('剧' * 100, 123)
+        self.assertEqual(len(title), 100)
+        self.assertTrue(title.endswith(' - 第123集 - MXS'))
+
     def test_service_accepts_episode_mode(self):
         self.assertEqual(validate_task(dict(resourceName='剧名', shareText='https://pan.baidu.com/s/test',
                                             mode='episodes'))['mode'], 'episodes')
@@ -28,6 +38,7 @@ class EpisodeTests(unittest.TestCase):
             for name in ['ep10.mp4', 'ep2.mp4', 'ep1.mp4']:
                 (source / name).write_bytes(b'input')
             args = pipeline.parse_args([str(source), '--episodes', '--title', '剧名',
+                                        '--coordinate-stages', '--browser-upload',
                                         '--upload-log', str(root / 'uploaded.json')])
             calls = []
             def process(video, *_):
@@ -41,14 +52,17 @@ class EpisodeTests(unittest.TestCase):
             output = io.StringIO()
             with patch.dict(os.environ, DRAMAVOX_EVENTS='1'), contextlib.redirect_stdout(output), \
                     patch.object(pipeline, 'process_video', process), \
-                    patch.object(pipeline, '_get_youtube_service', return_value=object()), \
+                    patch('sys.stdin', io.StringIO('ready\n' * 5)), \
                     patch.object(pipeline, '_upload_processed_video', upload), \
                     patch.object(pipeline, 'merge_videos', side_effect=AssertionError('must not merge')):
                 pipeline._main_batch(source, args, root / 'work', root)
-                self.assertEqual(calls, [('process', 'ep1.mp4'), ('upload', '剧名-第1集'),
-                                         ('process', 'ep2.mp4'), ('upload', '剧名-第2集'),
-                                         ('process', 'ep10.mp4'), ('upload', '剧名-第3集')])
+                self.assertEqual(calls, [('process', 'ep1.mp4'), ('upload', '剧名 - 第1集 - MXS'),
+                                         ('process', 'ep2.mp4'), ('upload', '剧名 - 第2集 - MXS'),
+                                         ('process', 'ep10.mp4'), ('upload', '剧名 - 第3集 - MXS')])
                 calls.clear()
+                self.assertEqual([line for line in output.getvalue().splitlines() if line.startswith('DRAMAVOX_STAGE ')],
+                                 ['DRAMAVOX_STAGE upload', 'DRAMAVOX_STAGE media', 'DRAMAVOX_STAGE upload',
+                                  'DRAMAVOX_STAGE media', 'DRAMAVOX_STAGE upload'])
                 pipeline._main_batch(source, args, root / 'work', root)
                 self.assertEqual(calls, [])
             events = [json.loads(line[len(PREFIX):]) for line in output.getvalue().splitlines() if line.startswith(PREFIX)]

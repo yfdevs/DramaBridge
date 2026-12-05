@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { optimizeTextLength } from "@dramabridge/ai";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
@@ -371,7 +372,7 @@ async function reportQqDramaTask(
       success: report.success,
       failStage: report.failStage,
       errorMessage: report.errorMessage,
-      resultJson: report.resultJson,
+      resultJson: await withAiFailureMaterials(report.errorMessage, report.resultJson),
     }),
   );
   assertApiSuccess(payload, "QQ_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

@@ -193,8 +193,7 @@ export function YoutubeCreateTaskPage({
             </label>
             {isEpisodeMode(mode) && (
               <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
-                按文件名中的数字顺序逐集{muted ? "移除音轨" : "分离人声"}，每集处理完成后上传。标题为“{name.trim() || "剧名"}
-                -第1集”，描述、标签和可见性应用到每集
+                按文件名中的数字顺序逐集{muted ? "移除音轨" : "分离人声"}，每集处理完成后上传。标题为“{name.trim().replace(/\s*-\s*MXS$/i, "").trimEnd() || "剧名"} - 第1集 - MXS”，描述、标签和可见性应用到每集
               </p>
             )}
             {muted && (
@@ -296,7 +295,7 @@ export function YoutubeCreateTaskPage({
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder={
-                          isEpisodeMode(mode) ? "逐集模式自动使用剧名-第x集" : "默认使用剧名"
+                          isEpisodeMode(mode) ? "逐集模式自动使用剧名 - 第x集 - MXS" : "默认使用剧名"
                         }
                       />
                     </label>

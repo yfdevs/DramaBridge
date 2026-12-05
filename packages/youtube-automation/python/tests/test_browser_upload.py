@@ -7,6 +7,7 @@ import unittest
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,6 +23,76 @@ class BrowserUploadTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.store = web_service.Store(self.root / 'data')
+
+    def test_download_media_and_upload_overlap_then_episode_reacquires_media(self):
+        app = self.root / 'app'
+        app.mkdir()
+        (app / 'upload_to_youtube.py').write_text("""
+import sys,time
+from pathlib import Path
+root = Path.cwd()
+def switch(stage):
+    print('DRAMAVOX_STAGE ' + stage, flush=True)
+    assert sys.stdin.readline().strip() == 'ready'
+def wait(name):
+    for _ in range(400):
+        if (root / name).exists(): return
+        time.sleep(.05)
+    raise RuntimeError(name)
+assert '--coordinate-stages' in sys.argv
+task = Path(sys.argv[1]).stem
+if task == 'A':
+    switch('upload')
+    (root/'uploading-A').touch()
+    wait('downloading-C')
+    switch('media')
+    assert (root/'media-B-done').exists()
+    (root/'media-A2').touch()
+elif task == 'B':
+    (root/'media-B').touch()
+    wait('continue')
+    (root/'media-B-done').touch()
+    switch('upload')
+""", encoding='utf-8')
+        worker = web_service.Worker(self.store, poll_seconds=.05)
+        def download(task):
+            name = task['payload']['resourceName']
+            if name == 'C':
+                (self.root / 'downloading-C').touch()
+                self.assertTrue(release.wait(15))
+            path = self.root / (name + '.mp4')
+            path.write_bytes(b'fixture')
+            return path
+        def create(name):
+            return self.store.create(dict(resourceName=name, shareText='https://pan.baidu.com/s/test'))['id']
+        def until(condition):
+            deadline = time.monotonic() + 10
+            while not condition() and time.monotonic() < deadline:
+                time.sleep(.05)
+            self.assertTrue(condition())
+        worker.download = download
+        release = threading.Event()
+        with patch.object(web_service, 'ROOT', self.root), patch.object(web_service, 'test_authorization', return_value={'status':'valid'}):
+            a = create('A')
+            thread = threading.Thread(target=worker.loop)
+            thread.start()
+            try:
+                until(lambda: (self.root/'uploading-A').exists())
+                b = create('B')
+                until(lambda: (self.root/'media-B').exists())
+                c = create('C')
+                until(lambda: self.store.get(a)['progress']['stage'] == 'waiting_resources')
+                self.assertEqual(self.store.get(c)['status'], 'downloading')
+                self.assertFalse((self.root/'media-A2').exists())
+                (self.root/'continue').touch()
+                release.set()
+                until(lambda: all(self.store.get(key)['status'] == 'completed' for key in (a,b,c)))
+                self.assertTrue((self.root/'media-A2').exists())
+            finally:
+                release.set()
+                (self.root/'continue').touch()
+                worker.shutdown()
+                thread.join(5)
 
     def test_account_categories_and_task_routing(self):
         browser = self.store.save_account('浏览器频道', upload_method='browser')

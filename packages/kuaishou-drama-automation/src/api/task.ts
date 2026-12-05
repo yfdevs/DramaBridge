@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { randomUUID } from "node:crypto";
 import {
   isKuaishouExecutionUnresolved,
@@ -302,7 +303,7 @@ async function report(
       success: options.success,
       failStage: options.failStage,
       errorMessage: options.errorMessage,
-      resultJson: options.resultJson,
+      resultJson: await withAiFailureMaterials(options.errorMessage, options.resultJson),
     }),
   );
   assertSuccess(payload, "KUAISHOU_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

@@ -15,10 +15,10 @@ export const rejectedVideoPageSchema = z.object({
   }),
 });
 export type PinduoduoRejectedFeed = z.infer<typeof rejectedVideoPageSchema>["result"]["feeds"][number];
-export type PinduoduoRepairVideo = PinduoduoRejectedFeed & { creatorUid: string; subjectName: string; collectedAt: string; dramaTitle?: string; episodeNumber?: number; episodeCount?: number; dramaAuditStatus?: "审核通过" | "审核未通过"; videoStatus?: string };
+export type PinduoduoRepairVideo = PinduoduoRejectedFeed & { creatorUid: string; subjectName: string; collectedAt: string; dramaTitle?: string; episodeNumber?: number; episodeCount?: number; dramaAuditStatus?: "审核通过" | "审核未通过" | "未核实"; videoStatus?: string };
 export type PinduoduoRepairTopic = { id: string; title: string; episodes: number };
-export type PinduoduoRepairCatalog = { creatorUid: string; fetchedAt: string; complete: boolean; topics: PinduoduoRepairTopic[] };
-export const pinduoduoRepairStatuses = ["待分析", "分析中", "待修改", "修改中", "待补传", "已补传", "待复审", "已完成", "忽略", "处理失败"] as const;
+export type PinduoduoRepairCatalog = { creatorName?: string; creatorUid: string; fetchedAt: string; complete: boolean; topics: PinduoduoRepairTopic[] };
+export const pinduoduoRepairStatuses = ["待分析", "分析中", "待修改", "修改中", "待人工复核", "待补传", "已补传", "待复审", "已完成", "忽略", "处理失败"] as const;
 export type PinduoduoRepairStatus = typeof pinduoduoRepairStatuses[number];
 export function pinduoduoRepairKey(feedId: string) {
   return pinduoduoRepairId.parse(feedId);

@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { createLogger } from "../shared/logger.js";
@@ -392,7 +393,7 @@ export async function reportPinduoduoDramaTaskErrorApi(
   const requestPayload = {
     accountTaskId: report.accountTaskId,
     failStage,
-    resultJson: report.resultJson ?? {},
+    resultJson: await withAiFailureMaterials(errorMessage, report.resultJson) ?? {},
     errorMessage,
   };
 
@@ -402,7 +403,7 @@ export async function reportPinduoduoDramaTaskErrorApi(
     dramaId: report.dramaId,
     failStage,
     errorMessage,
-    resultJson: requestPayload.resultJson,
+    resultJson: report.resultJson,
   });
   const rawPayload = await client.post<unknown>(endpoints.failCallback, requestPayload);
   const payload = callbackResponseSchema.parse(rawPayload);

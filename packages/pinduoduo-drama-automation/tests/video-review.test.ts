@@ -41,5 +41,27 @@ test("real FFmpeg video preparation integrates vision, caller templates, tools a
   try{
     const result=await reviewPinduoduoDramaVideo({url:`http://127.0.0.1:${address.port}/video.mp4`,promptTemplate:"自定义分析重点"},{outputRoot:path.join(root,"results"),ai:{model:"test",baseUrl:"https://example.test/v1",fetch},onStep:step=>steps.push(`${step.id}:${step.status}`)});
     assert.equal(vision,1);assert.equal(final,1);assert.equal(result.sampleCount,4);assert.equal(result.audioReviewed,false);assert.ok(result.warnings.some(warning=>/音频未完成/.test(warning)));assert.match(result.evidence[0]!.thumbnail,/^data:image\/jpeg;base64,/);assert.match(await readFile(result.reportPath,"utf8"),/分析报告/);assert.ok(steps.includes("report:completed"));assert.deepEqual(await readFile(video),bytes);
+    const rule = "【画面拼接】检查结尾转场，同时记录其他发现";
+    const requests: string[] = [];
+    const repair = await reviewPinduoduoDramaVideo({ url: "", instructions: rule, promptTemplate: "按起止时间给出修改建议" }, {
+      outputRoot: root, localVideo: video, evidenceOnly: true,
+      transcribe: async () => "00:00:00,000 --> 00:00:01,000\n测试对白",
+      ai: { model: "test", baseUrl: "https://example.test/v1", fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        requests.push(JSON.stringify(body.messages));
+        assert.match(requests.at(-1)!, /检查结尾转场/);
+        assert.equal(body.tools?.length ?? 0, 0);
+        const chunk = { id: "test", object: "chat.completion.chunk", model: "test", choices: [{ index: 0, delta: { role: "assistant", content: requests.length === 3 ? JSON.stringify({ findings: [{ status: "confirmed", type: "字幕与声音", startSeconds: 0, endSeconds: 1, evidence: "样本为蓝色画面", action: "回放对照声音", requiresAudio: true }] }) : "样本为蓝色画面" }, finish_reason: requests.length === 1 ? "length" : "stop" }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+      } },
+    });
+    assert.equal(requests.length, 3);
+    assert.match(requests[1]!, /150 字/);
+    assert.match(requests[2]!, /00:00:01,000/);
+    assert.equal(await readFile(path.join(repair.directory, "本次分析规则.txt"), "utf8"), rule);
+    assert.match(await readFile(repair.reportPath, "utf8"), /需要回放确认/);
+    const structured = JSON.parse(await readFile(path.join(repair.directory, "repair-report.json"), "utf8"));
+    assert.equal(structured.confirmed, 0);
+    assert.equal(structured.findings[0].status, "review");
   }finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(root,{recursive:true,force:true});}
 });

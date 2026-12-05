@@ -5,6 +5,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { TAOBAO_DRAMA_FIXED_FIELDS } from "../../src/shared/constants.js";
 import { taobaoEpisodeBatchPagePlan } from "../../src/shared/constants.js";
+import { requestTaobaoMtop, verifyTaobaoCollectionSession } from "../../src/api/collection-list.js";
 import { waitForTaobaoPage } from "../../src/automation/browser-session.js";
 
 const workspaceRoot = path.resolve(import.meta.dirname, "../../../../");
@@ -322,6 +323,58 @@ test("uploads a collection cover through image space and confirms the delayed cr
   }
 });
 
+for (const persistent of [false, true]) {
+  test(`refreshes and refills the form once on a picker error (persistent=${persistent})`, { timeout: 30_000 }, async () => {
+    const page = await browser.newPage();
+    let loads = 0;
+    const field = (label: string, control: string) =>
+      `<div class="next-form-item"><label>${label}</label><div class="next-form-item-control">${control}</div></div>`;
+    const choice = (label: string, value: string) => field(label, `<input type="radio" aria-label="${value}">`);
+    try {
+      await page.route("**/image/info", route => route.fulfill({ status: 503, body: "unavailable" }));
+      await page.route("**/collect-create*", route => {
+        loads++;
+        return route.fulfill({ contentType: "text/html; charset=utf-8", body: [
+          field("合集名称", '<input id="title">'),
+          choice("合集类型", TAOBAO_DRAMA_FIXED_FIELDS.collectionType),
+          choice("短剧类型", "AI动漫短剧"), choice("付费方式", TAOBAO_DRAMA_FIXED_FIELDS.paymentMode),
+          field("短剧标签", '<button>选择</button>'), choice("是否完结", TAOBAO_DRAMA_FIXED_FIELDS.completionStatus),
+          choice("观看受众", "男"), field("封面", '<button id="open">添加封面</button><img id="preview" hidden>'),
+          '<button id="create">确认创建</button>',
+          '<div role="dialog" id="picker" hidden><button>上传新图片</button><input type="file"></div>',
+          '<div role="dialog" id="crop" hidden><span>裁剪图片</span><canvas></canvas><button>确定</button></div>',
+          `<script>
+            document.querySelector('#create').onclick=()=>sessionStorage.setItem('submitted','true');
+            document.querySelector('#open').onclick=()=>picker.hidden=false;
+            picker.querySelector('input').onchange=async e=>{
+              sessionStorage.setItem('files',(sessionStorage.getItem('files')||'')+e.target.files[0].name+';');
+              if (${loads === 1 || persistent}) {
+                await fetch('/image/info');
+                picker.innerHTML='<h2>选择图片</h2><p>获取图片信息失败，请关闭此页面再次重试</p><button>确认</button>';
+              } else { crop.hidden=false; }
+            };
+            crop.querySelector('button').onclick=()=>{
+              crop.hidden=true;picker.hidden=true;preview.hidden=false;
+              preview.src='data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+            };
+          </script>`,
+        ].join("") });
+      });
+      await page.goto("https://creator.guanghe.taobao.com/page/unify/collect-create");
+      await assert.rejects(fillAndCreateTaobaoCollection(page, {
+        title: "蹭饭的同事", summary: "简介", episodeCount: 58, shortDramaType: "AI动漫短剧", shortDramaTags: [], audience: "男",
+      }, path.join(workspaceRoot, "public/taobao.png"), "", {}), persistent
+        ? /COVER_IMAGE_INFO_FAILED.*获取图片信息失败.*HTTP 503/
+        : /FIELD_NOT_FOUND: labels=备案类型/);
+      assert.equal(loads, 2);
+      assert.equal(await page.locator("#title").inputValue(), "蹭饭的同事");
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("files")), "taobao.png;taobao.png;");
+      assert.equal(await page.evaluate(() => sessionStorage.getItem("submitted")), null);
+      assert.equal(await page.locator("#preview").isVisible(), !persistent);
+    } finally { await page.close(); }
+  });
+}
+
 test("uploads the cost contract through its hidden image input", async () => {
   const page = await browser.newPage();
   try {
@@ -355,4 +408,101 @@ test("uploads the cost contract through its hidden image input", async () => {
   } finally {
     await page.close();
   }
+});
+
+for (const scenario of ["renewed", "still-expired", "file-retry", "login-closed"] as const) {
+  test(`handles cost material upload rejection: ${scenario}`, { timeout: 12_000 }, async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let requests = 0;
+    let logins = 0;
+    try {
+      await page.context().route("https://login.taobao.com/**", async route => {
+        logins++;
+        if (scenario === "login-closed") {
+          const login = route.request().frame().page();
+          await route.fulfill({ contentType: "text/html", body: "登录" });
+          await login.close();
+          return;
+        }
+        return route.fulfill({ contentType: "text/html", body: '<script>setTimeout(()=>location.assign("https://creator.guanghe.taobao.com/page/unify/collection"), 50)</script>' });
+      });
+      await page.context().route("https://creator.guanghe.taobao.com/page/unify/collection", route =>
+        route.fulfill({ contentType: "text/html", body: "<main>Taobao collection</main>" }));
+      await page.route("**/h5/mtop.alibaba.ksr.dramarecord.postsignature.get/**", async route => {
+        requests++;
+        await route.fulfill({ json: { ret: [scenario === "file-retry" ? (requests === 1 ? "UPLOAD_FAILED" : "SUCCESS::成功")
+          : scenario === "still-expired" || !logins ? "FAIL_SYS_SESSION_EXPIRED::Session过期" : "SUCCESS::成功"] } });
+      });
+      await page.route("**/fixture", route => route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+        <div class="next-form-item"><label>成本配置材料</label>
+          <div class="next-upload-inner"><div class="poster--test"></div><input type="file" hidden></div>
+          <div class="upload-list"></div><div class="next-form-item-help"></div>
+        </div>
+        <script>
+          window.names=[];
+          const error=document.querySelector(".next-form-item-help");
+          document.querySelector("input").onchange=async e=>{
+            error.textContent="";
+            const file=e.target.files[0];
+            if (!file) return;
+            window.names.push(file.name);
+            const res=await fetch("/h5/mtop.alibaba.ksr.dramarecord.postsignature.get/1.0/");
+            if (!(await res.json()).ret[0].startsWith("SUCCESS")) {
+              // Task 795 showed only the empty control. Ordinary failures can show an inline error.
+              if (${scenario === "file-retry"}) error.textContent="上传失败";
+            } else {
+              const img=document.createElement("img");
+              img.src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+              document.querySelector(".poster--test").append(img);
+            }
+          };
+        </script>` }));
+      await page.goto("https://creator.guanghe.taobao.com/fixture");
+      const upload = uploadTaobaoCostConfigMaterial(page, path.join(workspaceRoot, "public/taobao.png"));
+      if (scenario === "login-closed" || scenario === "still-expired") await assert.rejects(upload, /COST_MATERIAL_SESSION_EXPIRED.*FAIL_SYS_SESSION_EXPIRED/);
+      else await upload;
+      const expectedAttempts = scenario === "login-closed" ? 1 : 2;
+      assert.deepEqual(await page.evaluate("window.names"), Array(expectedAttempts).fill("taobao.png"));
+      assert.equal(requests, expectedAttempts);
+      assert.equal(logins, scenario === "file-retry" ? 0 : 1);
+      assert.deepEqual(page.context().pages(), [page]);
+    } finally { await context.close(); }
+  });
+}
+
+test("uses the creator SDK for the original read and verifies the same detail before resuming", async t => {
+  const context = await browser.newContext(); // No H5 token, as after expiry.
+  const reads: unknown[] = [];
+  let expired = false;
+  try {
+    await context.exposeFunction("readFixture", (request: unknown) => {
+      reads.push(request);
+      return expired ? { ret: ["FAIL_SYS_SESSION_EXPIRED::过期"] } : { ret: ["SUCCESS::OK"], data: { confirmed: true } };
+    });
+    await context.route("https://creator.guanghe.taobao.com/**", route => route.fulfill({
+      contentType: "text/html", body: '<script>window.lib={mtop:{request:async req=>{const r=await window.readFixture(req);if(!r.ret[0].startsWith("SUCCESS"))throw r;return r;}}};</script>',
+    }));
+    const task = await context.newPage();
+    await task.setContent('<input value="草稿">');
+    const read = () => requestTaobaoMtop(context, "mtop.taobao.gcm.collection.detail", "2.0", { collectionId: "123" });
+    assert.deepEqual(await read(), { confirmed: true });
+    await context.addCookies([{ name: "_m_h5_tk", value: "fixture_2999999999999", domain: ".taobao.com", path: "/" }]);
+    const direct = t.mock.method(context.request, "get", async () => ({
+      ok: () => true, text: async () => 'mtopjsonp1({"ret":["FAIL_SYS_SESSION_EXPIRED::过期"]})',
+    }));
+    expired = true;
+    await assert.rejects(read(), /SESSION_RECOVERY_FAILED.*FAIL_SYS_SESSION_EXPIRED/);
+    await assert.rejects(verifyTaobaoCollectionSession(context), /FAIL_SYS_SESSION_EXPIRED/);
+    expired = false;
+    await verifyTaobaoCollectionSession(context);
+    assert.equal(reads.length, 4);
+    assert.equal(direct.mock.callCount(), 1);
+    for (const request of reads) assert.deepEqual(request, {
+      api: "mtop.taobao.gcm.collection.detail", v: "2.0", data: { collectionId: "123" },
+      dataType: "originaljsonp", syncCookieMode: true, timeout: 30000,
+    });
+    assert.deepEqual(context.pages(), [task]);
+    assert.equal(await task.locator("input").inputValue(), "草稿");
+  } finally { await context.close(); }
 });

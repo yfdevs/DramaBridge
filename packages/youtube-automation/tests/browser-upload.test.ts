@@ -98,7 +98,7 @@ test("browser upload requires saved-result verification and ten seconds after fi
     locator: (value:string) => control(value), getByRole: () => control(selector.includes("still-processing-dialog") ? "processing close" : ""), getByText: () => control(),
     innerText: async () => "上传完成",
     evaluate: async () => false,
-    getAttribute: async () => "https://youtu.be/abcdefghijk",
+    evaluateAll: async () => ["https://youtu.be/abcdefghijk"],
     isVisible: async () => selector !== "processing close",
   });
   const page = {on:()=>{},off:()=>{},isClosed:()=>false,getByRole:()=>control(),getByText:()=>control(),locator:(selector:string)=>control(selector),

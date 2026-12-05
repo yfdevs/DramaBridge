@@ -21,7 +21,8 @@ test("opens the video's rights page, applies all five settings and verifies the 
         <label><input type="checkbox" id="enabled">开启 Content ID 匹配</label>
         <select aria-label="匹配政策" hidden><option>默认</option><option>Block in all countries</option></select>
         <label><input type="radio" id="world">全球</label>
-        <button id="asset">资产类型 <span>电影</span></button><div role="option" hidden>网络</div>
+        <button id="asset">资产类型 <span>电视剧集</span></button><div role="option" hidden>网络</div>
+        <input aria-label="资产标题（必填）" id="assetTitle" value="静音版">
         <button id="save">保存</button>
         <script>
         const [upload,match] = document.querySelectorAll('select');
@@ -30,19 +31,19 @@ test("opens the video's rights page, applies all five settings and verifies the 
         asset.onclick = () => option.hidden = false;
         option.onclick = () => { asset.lastElementChild.textContent = option.textContent; option.hidden = true; };
         save.onclick = () => {
-          sessionStorage.settings = JSON.stringify([upload.value, enabled.checked, match.value, world.checked, asset.lastElementChild.textContent]);
+          sessionStorage.settings = JSON.stringify([upload.value, enabled.checked, match.value, world.checked, asset.lastElementChild.textContent, assetTitle.value]);
           save.disabled = true;
         };
         if (sessionStorage.settings) {
-          [upload.value, enabled.checked, match.value, world.checked, asset.lastElementChild.textContent] = JSON.parse(sessionStorage.settings);
-          enabled.onchange(); save.disabled = true;
+          [upload.value, enabled.checked, match.value, world.checked, asset.lastElementChild.textContent, assetTitle.value] = JSON.parse(sessionStorage.settings);
+          enabled.onchange(); save.disabled = true; assetTitle.disabled = true; asset.disabled = true;
         }
         </script>`,
     }));
     await page.goto(video + "/edit");
-    await applyYoutubeBrowserRights(page, async () => {});
+    await applyYoutubeBrowserRights(page, async () => {}, "剧名 - 第5集 - MXS");
     assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.settings)), [
-      "Monetize in all countries", true, "Block in all countries", true, "网络",
+      "Monetize in all countries", true, "Block in all countries", true, "网络", "剧名 - 第5集 - MXS",
     ]);
   } finally {
     await browser.close();

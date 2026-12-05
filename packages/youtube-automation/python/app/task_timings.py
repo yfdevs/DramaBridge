@@ -11,7 +11,8 @@ def transition(timings, stage, at, outcome="completed", exact_seconds=None):
     if active:
         elapsed = max(0, (datetime.fromisoformat(at) - datetime.fromisoformat(active["startedAt"])).total_seconds())
         if isinstance(exact_seconds, (int, float)) and math.isfinite(exact_seconds) and exact_seconds >= 0:
-            elapsed = exact_seconds
+            # A child timer can span a retry wait or a different progress stage.
+            elapsed = min(elapsed, exact_seconds)
         total = stages.setdefault(active["stage"], {"elapsedSeconds": 0, "runs": 0})
         total["elapsedSeconds"] = round(total["elapsedSeconds"] + elapsed, 3)
         total["runs"] += 1
@@ -33,7 +34,7 @@ def update_timings(timings, values, at):
         stage = None
     elif not stage:
         if status in {"queued", "downloading", "waiting"}:
-            stage = "queued" if status == "queued" else "downloading"
+            stage = status
         elif status == "processing" and (not active or active["stage"] in {"queued", "downloading"}):
             stage = "preparing"
         else:

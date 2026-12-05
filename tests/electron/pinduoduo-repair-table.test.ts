@@ -52,7 +52,7 @@ test("Folio uses the video ID alone, preserves human work, adds tags, and stores
     assert.equal(migrated.fields["原因类型"], "画面拼接");
     assert.equal(migrated.fields["拒绝原因"], "原始拒绝原因");
     assert.equal(migrated.fields["处理备注"], "保留人工备注");
-    await table.client.clearValues(table.worksheetId, "A2:P2");
+    await table.client.clearValues(table.worksheetId, "A2:R2");
     assert.deepEqual(await upsertRepairVideos(table, [video]), { added: 1, updated: 0 });
     const key = pinduoduoRepairKey(video.feedId);
     await editRepairRecord(table, key, { 处理状态: "修改中", 分析与修改方案: "保留对白并重剪跳切", 处理备注: "手工填写" });

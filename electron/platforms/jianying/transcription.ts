@@ -1,6 +1,6 @@
 import { app, clipboard, dialog, shell } from "electron";
 import path from "node:path";
-import { copyFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { findTranscriptionRuntime, transcribeVideo, type TranscriptionState } from "../../../packages/jianying/src/transcription";
 import { scanTranscriptionEpisodes, selectTranscriptionEpisodes, transcribeEpisodes, type BatchTranscriptionState, type EpisodeSelection } from "../../../packages/jianying/src/batch-transcription";
@@ -11,7 +11,8 @@ let configuredExecutable: () => string = () => "";
 export async function transcribeJianyingVideo(source: string, outputRoot: string, signal: AbortSignal) {
   const apps = path.join(path.dirname(app.getPath("appData")), "Local", "JianyingPro", "Apps");
   const runtime = await findTranscriptionRuntime(apps, configuredExecutable());
-  return (await transcribeVideo({ source, outputRoot, runtime, signal })).text;
+  const result = await transcribeVideo({ source, outputRoot, runtime, signal });
+  return readFile(result.subtitlePath, "utf8");
 }
 
 let controller: AbortController | undefined;

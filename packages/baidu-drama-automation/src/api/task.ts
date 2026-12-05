@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { log } from "../shared/logger.js";
@@ -194,6 +195,16 @@ export function normalizeClaimedBaiduDramaTask(
   const accountConfig = recordValue(claimed.accountConfigJson);
   const accountPlaylet = recordValue(accountConfig.baiduPlaylet);
   const payloadPlaylet = recordValue(payload.baiduPlaylet);
+  let shareText = stringValue(payloadPlaylet.baiduPanResourceLink) ?? stringValue(payload.baiduPanResourceLink);
+  if (!shareText && options.listedTask?.rpaPayloadJson) {
+    try {
+      const listedPayload = parsePayloadJson(options.listedTask.rpaPayloadJson);
+      shareText = stringValue(recordValue(listedPayload.baiduPlaylet).baiduPanResourceLink)
+        ?? stringValue(listedPayload.baiduPanResourceLink);
+    } catch {
+      // Older task lists can omit the snapshot or carry an invalid one.
+    }
+  }
   const baiduPlaylet = {
     ...accountConfig,
     ...accountPlaylet,
@@ -232,7 +243,7 @@ export function normalizeClaimedBaiduDramaTask(
       summary: stringValue(baiduPlaylet.summary) ?? stringValue(payload.summary),
       episodeCount: numberValue(baiduPlaylet.episodeCount) ?? numberValue(payload.episodeCount),
       baiduPanResourceLink:
-        stringValue(baiduPlaylet.baiduPanResourceLink) ?? stringValue(payload.baiduPanResourceLink),
+        shareText ?? stringValue(baiduPlaylet.baiduPanResourceLink),
       productionOrganization,
       isMatched: false,
       matchedIp: undefined,
@@ -318,7 +329,7 @@ async function reportBaiduDramaTask(
       platformDramaId: report.platformDramaId,
       failStage: report.failStage,
       errorMessage: report.errorMessage,
-      resultJson: report.resultJson ?? {},
+      resultJson: await withAiFailureMaterials(report.errorMessage, report.resultJson) ?? {},
     }),
   );
   assertApiSuccess(payload, "BAIDU_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

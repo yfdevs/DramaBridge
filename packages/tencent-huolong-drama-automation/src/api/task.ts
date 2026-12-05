@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { log } from "../shared/logger.js";
@@ -300,7 +301,7 @@ async function reportTencentHuolongDramaTask(options: TencentHuolongTaskApiOptio
       externalId: options.externalId,
       platformDramaId: options.platformDramaId,
       failStage: options.failStage,
-      resultJson: options.resultJson ?? {},
+      resultJson: await withAiFailureMaterials(options.errorMessage, options.resultJson) ?? {},
       errorMessage: options.errorMessage,
     }),
   );

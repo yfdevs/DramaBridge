@@ -1,7 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { writeJsonAtomic } from "@dramabridge/file-utils";
-import { mkdir, readdir, rm, stat, unlink } from "node:fs/promises";
+import { readFile, mkdir, readdir, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import os from "node:os";
 import {
   createLogger as createWinstonLogger,
   format as winstonFormat,
@@ -12,6 +13,25 @@ import {
 import { conciseLogMessageRules } from "./log-messages.js";
 import { formatErrorMessageLayout, splitAiRequestDiagnostics } from "./error-layout.js";
 export { formatErrorMessageLayout, formatUserFacingError, formatGroupedFailureReport } from "./error-layout.js";
+
+export async function withAiFailureMaterials(
+  errorMessage: string | undefined, resultJson: Record<string, unknown> | undefined,
+) {
+  if (!errorMessage) return resultJson;
+  const materials: unknown[] = [];
+  const ids = new Set<string>();
+  for (const block of splitAiRequestDiagnostics(errorMessage).diagnostics) {
+    try {
+      const record = JSON.parse(block.split("\n").slice(1, -1).join("\n"));
+      const id = record?.aiFailureMaterialId;
+      if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) || ids.has(id)) continue;
+      ids.add(id);
+      const file = path.join(os.tmpdir(), "dramabridge-ai-failure-materials", id + ".json");
+      materials.push({ id, files: JSON.parse(await readFile(file, "utf8")) });
+    } catch { /* Preserve the failure callback even when an attachment is unavailable. */ }
+  }
+  return materials.length ? { ...resultJson, aiFailureMaterials: materials } : resultJson;
+}
 
 export type AutomationLogLevel = "debug" | "info" | "warn" | "error";
 export type AutomationLogFields = Record<string, unknown>;
@@ -327,6 +347,14 @@ function translateErrorMessage(message: string): string {
 }
 
 function translateActionableError(code: string, detail: string): string | undefined {
+  if (code === "TAOBAO_DRAMA_COST_MATERIAL_SESSION_EXPIRED") {
+    return "淘宝成本材料上传签名会话未恢复，本账号已暂停领单。\n原因：" + detail
+      + "\n处理建议：在该账号的淘宝浏览器完成登录，重启该账号服务后重试任务。";
+  }
+  if (code === "TAOBAO_DRAMA_COVER_IMAGE_INFO_FAILED") {
+    return "淘宝未能读取合集封面。\n原因：" + detail
+      + "\n处理建议：打开淘宝光合的选择图片窗口，检查同一张封面能否正常预览。";
+  }
   if (code === "TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY_AFTER_REFRESH"
     || code === "TENCENT_HUOLONG_DRAMA_VIDEO_UPLOAD_STEP_NOT_READY"
     || code === "TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED") {

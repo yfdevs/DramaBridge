@@ -488,6 +488,10 @@ test("shared browser tasks queue and cancelled waiting tasks never open or edit 
       },
     );
     await inEdit;
+    const pagesBeforePreflight = f.pages.length;
+    const preparation = await f.manager.check("default", async () => {});
+    assert.equal(preparation.busy, true);
+    assert.equal(f.pages.length, pagesBeforePreflight);
     let active = true;
     const cancelled = f.manager.withVideo(
       "default",

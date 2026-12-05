@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   youtubeTaskStage,
+  youtubeTaskElapsed,
   youtubeTaskPercent,
   youtubeOverallProgress,
   youtubeBytes,
   youtubeSpeed,
 } from "../src/pages/youtube-drama/task-progress-data";
 import type { YoutubeTask } from "../src/platforms/youtube-drama/service";
+
+test("working time adds completed stages and freezes during queues, pause, and service downtime", t => {
+  t.mock.method(Date, "now", () => 120_000);
+  const task = {status:"uploading", updated:new Date(115_000).toISOString(),
+    timings:{stages:Object.fromEntries(Object.entries({queued:900,waiting:30,waiting_download:65,waiting_resources:100,waiting_upload:75,downloading:20,separating:50})
+      .map(([stage,elapsedSeconds])=>[stage,{elapsedSeconds,runs:1}])),
+      active:{stage:"uploading",startedAt:new Date(110_000).toISOString()}}} as YoutubeTask;
+  assert.equal(youtubeTaskElapsed(task),80);
+  assert.equal(youtubeTaskElapsed(task,false),75);
+  for (const status of ["queued","waiting","paused","completed","failed"]) assert.equal(youtubeTaskElapsed({...task,status}),70);
+});
 
 test("a restarted download ignores percentages from a previous processing stage", () => {
   const task = {status:"downloading", payload:{mode:"episodes"}, progress:{stage:"preparing",percent:100}} as YoutubeTask;

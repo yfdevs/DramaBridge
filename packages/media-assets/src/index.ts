@@ -212,7 +212,13 @@ const nonRetryableBaiduNetdiskResourceErrorPatterns = [
   "剧集文件应按文件名匹配",
 ] as const;
 
+export function isMissingLocalEpisodeDirectoryError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("[local-video-invalid] 剧集视频目录不存在:");
+}
+
 export function isNonRetryableBaiduNetdiskResourceError(error: unknown) {
+  if (isMissingLocalEpisodeDirectoryError(error)) return false;
   const message = error instanceof Error ? error.message : String(error);
   return nonRetryableBaiduNetdiskResourceErrorPatterns.some((pattern) => message.includes(pattern));
 }

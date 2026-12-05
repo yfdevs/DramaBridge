@@ -1,7 +1,7 @@
 import type { FolioTable, TableSnapshot } from "@dramabridge/folio";
 import { pinduoduoRepairKey, pinduoduoRepairStatuses, pinduoduoRepairProblemTypes, rejectionTags, type PinduoduoRepairVideo } from "../../../packages/pinduoduo-drama-automation/src/repair/records";
 
-export const repairHeaders = ["归属主体", "剧名", "审核是否通过", "第几集", "总集数", "视频标题", "视频ID", "视频状态", "原因类型", "拒绝原因", "处理状态", "分析与修改方案", "修复文件", "补传视频ID", "处理备注", "发布时间", "采集时间", "视频链接"];
+export const repairHeaders = ["处理状态", "剧名", "第几集", "原因类型", "拒绝原因", "分析与修改方案", "修复文件", "补传视频ID", "处理备注", "视频ID", "归属主体", "视频标题", "总集数", "发布时间", "采集时间", "视频状态", "审核是否通过", "视频链接"];
 export const repairEditableHeaders = ["处理状态", "分析与修改方案", "修复文件", "补传视频ID", "处理备注"] as const;
 
 const obsoleteHeaders = ["记录主键", "创作者UID", "创作者", "来源账号", "集数", "平台状态", "原因分类", "平台状态码", "封面链接", "后台地址", "首次采集时间", "最后采集时间", "原因指纹", "原因变更时间", "负责人", "优先级", "AI定位结果", "本地视频文件"];
@@ -121,7 +121,7 @@ export async function upsertRepairVideos(table: FolioTable, videos: PinduoduoRep
     if (batch.has(key)) throw new Error("平台在同一页返回了重复视频 ID，未提交本页");
     batch.add(key);
     const old = existing.get(key);
-    const reason = video.memo ?? "";
+    const reason = video.memo?.trim() || old?.fields["拒绝原因"] || "";
     const title = video.desc || video.title || "";
     const values: Record<string, string> = {
       视频ID: key, 归属主体: video.subjectName, 视频标题: title, 拒绝原因: reason, 视频链接: video.mediaUrl ?? old?.fields["视频链接"] ?? "",

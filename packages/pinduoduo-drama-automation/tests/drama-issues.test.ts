@@ -10,7 +10,7 @@ test("approved dramas still yield invalid episodes and use detail ordering, not 
  const issues=topicIssueVideos(detail(1),topic,"7735796497358","明星说");
  assert.equal(issues.length,1);assert.equal(issues[0]?.episodeNumber,2);assert.equal(issues[0]?.dramaAuditStatus,"审核通过");assert.equal(issues[0]?.memo,"不良导向");assert.equal(issues[0]?.videoStatus,"已失效");
  assert.equal(topicIssueVideos(detail(4),{...topic,auditStatus:2},"7735796497358","明星说")[0]?.dramaAuditStatus,"审核未通过");
- for(const status of [0,3,99])assert.deepEqual(topicIssueVideos(detail(1),{...topic,auditStatus:status},"7735796497358","明星说"),[]);
+ for(const status of [0,3,99])assert.equal(topicIssueVideos(detail(1),{...topic,auditStatus:status},"7735796497358","明星说")[0]?.dramaAuditStatus,"未核实");
 });
 test("refuses mismatched dramas, truncated details, duplicate and lossy numeric feed IDs",()=>{
  assert.throws(()=>topicIssueVideos(detail(1),{...topic,id:"1"},"1","主体"),/不匹配/);
@@ -18,14 +18,32 @@ test("refuses mismatched dramas, truncated details, duplicate and lossy numeric 
  const duplicate=detail(1);duplicate.result.feed_list[1]!.feed_id=duplicate.result.feed_list[0]!.feed_id;assert.throws(()=>topicIssueVideos(duplicate,topic,"1","主体"),/重复/);
  const lossy=detail(1);(lossy.result.feed_list[0] as unknown as {feed_id:number}).feed_id=7059628173046370925;assert.throws(()=>topicIssueVideos(lossy,topic,"1","主体"));
 });
-test("API scan fetches details only for approved and rejected dramas, never mutates the site",async()=>{
- const calls:{url:string;body:Record<string,unknown>}[]=[];const videos:unknown[]=[];
- const page={evaluate:async(_fn:unknown,{endpoint,body}:{endpoint:string;body:Record<string,unknown>})=>{
-  calls.push({url:endpoint,body});
-  if(endpoint.endsWith('/list'))return{status:200,body:{success:true,result:{has_more:false,total_count:4,topic_list:[0,1,2,3].map(status=>({topic_id:String(status+10),title:topic.title,status,plan_count:71}))}}};
-  return{status:200,body:{...detail(body.topic_id==='11'?1:2),result:{...detail(body.topic_id==='11'?1:2).result,topic_id:body.topic_id}}};
- }} as unknown as Page;
- await scanPinduoduoReviewedDramaIssues(page,{uid:"7735796497358",name:"草莓漫剧"},"明星说",{startPage:1,maxPages:1,signal:new AbortController().signal,onProgress(){},onPage:async v=>{videos.push(...v)}});
- assert.deepEqual(calls.map(c=>c.url),['/mms/gaia/topic/list','/mms/gaia/topic/query/detail','/mms/gaia/topic/query/detail']);
- assert.deepEqual(calls.slice(1).map(c=>c.body.topic_id),['11','12']);assert.equal(videos.length,2);
+test("finishes each drama before the next detail, covers both catalogs and skips duplicate dramas", async () => {
+ const order: string[] = [];
+ const reply = async (endpoint:string,body:Record<string,unknown>) => {
+   if (endpoint.endsWith("/list")) {
+     order.push(`tab-${body.tab_type}`);
+     assert.deepEqual(body.include_status, [0,3,1,2]);
+     const states = body.tab_type === 1 ? [0,1,2,3] : [3,9];
+     return {status:200,body:{success:true,result:{has_more:false,total_count:states.length,
+       topic_list:states.map(status=>({topic_id:String(status+10),title:topic.title,status,plan_count:3}))}}};
+   }
+   const id = String(body.topic_id);
+   order.push(`detail-${id}`);
+   return {status:200,body:{success:true,result:{...detail(1).result,topic_id:id,
+     feed_list:[feed(id+"0",1),feed(id+"1",3),feed(id+"2",1,"拒绝原因")]}}};
+ };
+ const page = {request:{post:async(url:string, options:{data:Record<string,unknown>})=>{
+   const result=await reply(url,options.data);
+   return {ok:()=>true,status:()=>200,json:async()=>result.body,dispose:async()=>{}};
+ }}} as unknown as Page;
+ const scan = (once: boolean) => scanPinduoduoReviewedDramaIssues(page,{uid:"123",name:"创作者"},"主体",{
+   startPage:1,maxPages:20,signal:new AbortController().signal,onProgress(){},onPage:async()=>{},
+ }, async video => { order.push(video.feedId); return once; });
+ await scan(false);
+ assert.deepEqual(order,["tab-1","detail-10","101","102","detail-11","111","112","detail-12","121","122",
+   "detail-13","131","132","tab-0","detail-19","191","192","tab-1","tab-0"]);
+ order.length=0;
+ await scan(true);
+ assert.deepEqual(order,["tab-1","detail-10","101"]);
 });

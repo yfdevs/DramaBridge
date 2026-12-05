@@ -1,6 +1,6 @@
 import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
 import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { PINDUODUO_LOGIN_EXPIRED_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -58,6 +58,46 @@ export async function launchPinduoduoBrowserContext(
       { cause: error },
     );
   }
+}
+
+type AccountBrowser = {
+  context: Promise<BrowserContext>;
+  users: number;
+  closing?: Promise<void>;
+};
+const accountBrowsers = new Map<string, AccountBrowser>();
+
+/** Both workflows acquire the same persistent profile, regardless of startup order. */
+export async function acquirePinduoduoAccountBrowser(userDataDir: string, options: PinduoduoDramaRuntimeOptions) {
+  const absolute = resolve(userDataDir);
+  const key = process.platform === "win32" ? absolute.toLowerCase() : absolute;
+  let entry = accountBrowsers.get(key);
+  while (entry?.closing) {
+    await entry.closing;
+    entry = accountBrowsers.get(key);
+  }
+  if (!entry) {
+    const opened = launchPinduoduoBrowserContext(absolute, options);
+    const created: AccountBrowser = { context: opened, users: 0 };
+    accountBrowsers.set(key, created);
+    const forget = () => { if (accountBrowsers.get(key) === created) accountBrowsers.delete(key); };
+    void opened.then(context => context.once("close", () => { if (!created.closing) forget(); }), forget);
+    entry = created;
+  }
+  const current = entry;
+  current.users++;
+  const context = await current.context;
+  let released = false;
+  return { context, release: async () => {
+    if (released) return current.closing;
+    released = true;
+    if (--current.users === 0) {
+      current.closing = context.close().finally(() => {
+        if (accountBrowsers.get(key) === current) accountBrowsers.delete(key);
+      });
+      await current.closing;
+    }
+  } };
 }
 
 export async function testPinduoduoBrowserExecutable(

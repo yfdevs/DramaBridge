@@ -189,6 +189,7 @@ function options() {
       accountId: string;
       taskId: string;
       videoId?: string;
+      episodeTitle?: string;
       upload?: YoutubeBrowserUpload;
     }) => {
       const assertActive = async () => {
@@ -247,7 +248,7 @@ function options() {
         request.accountId,
         request.videoId!,
         assertActive,
-        applyYoutubeBrowserRights,
+        (page, active) => applyYoutubeBrowserRights(page, active, request.episodeTitle),
       );
       return { saved: true };
     },

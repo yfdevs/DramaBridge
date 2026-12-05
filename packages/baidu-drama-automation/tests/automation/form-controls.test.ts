@@ -11,6 +11,7 @@ import {
   confirmBaiduDramaInformation,
   confirmBaiduDramaTypeChangeIfPresent,
   selectDropdownOption,
+  selectBaiduSecondaryCategory,
   selectFormItem,
   uploadCoverSlot,
 } from "../../src/automation/form-controls.js";
@@ -106,6 +107,7 @@ test("selects both Baidu categories promptly when neither has a selected item ye
     const page = await browser.newPage();
     page.setDefaultTimeout(1_000);
     await page.setContent(`
+      <input role="combobox" placeholder="关联版权IP">
       <div class="cheetah-form-item">
         <label>剧情分类</label>
         <div class="cheetah-select">
@@ -122,7 +124,8 @@ test("selects both Baidu categories promptly when neither has a selected item ye
         <div class="cheetah-select-item-option">男频</div>
       </div>
       <div class="cheetah-select-dropdown" style="display: none">
-        <div class="cheetah-select-item-option">奇幻</div>
+        <div id="genres" role="listbox"></div>
+        <div class="cheetah-select-item-option">加载中</div>
       </div>
       <script>
         const selectors = document.querySelectorAll('.cheetah-select-selector');
@@ -130,9 +133,17 @@ test("selects both Baidu categories promptly when neither has a selected item ye
         selectors.forEach((selector, index) => {
           const input = selector.querySelector('input');
           const dropdown = dropdowns[index];
+          if (index === 1) input.setAttribute('aria-controls', 'genres');
           selector.addEventListener('click', () => {
             input.setAttribute('aria-expanded', 'true');
             dropdown.style.display = 'block';
+            if (index === 1) {
+              setTimeout(() => dropdown.querySelector('.cheetah-select-item-option').textContent = '奇幻', 300);
+              const stale = document.createElement('div');
+              stale.className = 'cheetah-select-dropdown';
+              stale.textContent = '旧菜单';
+              document.body.appendChild(stale);
+            }
           });
           dropdown.querySelector('.cheetah-select-item-option').addEventListener('click', (event) => {
             const selected = document.createElement('span');
@@ -149,7 +160,7 @@ test("selects both Baidu categories promptly when neither has a selected item ye
 
     const startedAt = Date.now();
     await selectFormItem(page, "剧情分类", "男频");
-    await selectDropdownOption(page, page.locator('[role="combobox"]').nth(1), "奇幻");
+    await selectBaiduSecondaryCategory(page, "奇幻");
 
     assert.deepEqual(await page.locator(".cheetah-select-selection-item").allTextContents(), ["男频", "奇幻"]);
     assert.ok(Date.now() - startedAt < 3_000, "empty category selections should not wait for missing DOM nodes");
@@ -294,6 +305,49 @@ test("scrolls a rendered Baidu dropdown option into its clipped list before clic
     `);
     await selectDropdownOption(page, page.getByRole("combobox"), "奇幻");
     assert.equal(await page.getByRole("combobox").inputValue(), "奇幻");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("selects 都市 from the paired secondary virtual list after audience options refresh", async () => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div class="cheetah-form-item"><label>剧情分类</label>
+        <div class="cheetah-select"><input role="combobox" readonly value="男频"></div>
+        <div class="cheetah-select"><div class="cheetah-select-selector">
+          <input id="category" role="combobox" readonly aria-expanded="false" aria-controls="list">
+          <span class="cheetah-select-selection-item"></span></div>
+          <div class="cheetah-select-dropdown" hidden>
+            <div id="list" role="listbox"></div>
+            <div class="rc-virtual-list-holder" style="height:100px;overflow:hidden">
+              <div style="height:700px"><div class="cheetah-select-item-option">都市逆袭</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <script>
+        const input = document.getElementById('category'), menu = document.querySelector('.cheetah-select-dropdown');
+        const row = menu.querySelector('.cheetah-select-item-option');
+        let opens = 0;
+        document.querySelector('.cheetah-select-selector').onclick = () => {
+          opens++; menu.hidden = false; input.setAttribute('aria-expanded','true');
+        };
+        input.onkeydown = e => {
+          if(e.key === 'Escape') {menu.hidden = true; input.setAttribute('aria-expanded','false');}
+        };
+        menu.onwheel = e => {if(opens === 2 && e.deltaY > 0) row.textContent = '都市';};
+        row.onclick = () => {
+          const value = row.textContent;
+          menu.hidden = true; input.setAttribute('aria-expanded','false');
+          setTimeout(() => document.querySelector('.cheetah-select-selection-item').textContent = value, 150);
+        };
+      </script>`);
+    await selectBaiduSecondaryCategory(page, "都市");
+    assert.equal(await page.locator(".cheetah-select-selection-item").textContent(), "都市");
+    assert.equal(await page.getByRole("combobox").first().inputValue(), "男频");
   } finally {
     await browser.close();
   }

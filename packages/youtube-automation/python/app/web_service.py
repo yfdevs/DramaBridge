@@ -296,7 +296,7 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT status,timings FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if not row or ("status" in values and row['status'] in {'paused', 'deleted', 'cancelled'}):
+            if not row or (('status' in values or 'progress' in values) and row['status'] in {'paused', 'deleted', 'cancelled'}):
                 return
             values['timings'] = json.dumps(update_timings(json.loads(row['timings']), progress_values, values['updated']))
             guard = " AND status NOT IN ('paused','deleted','cancelled')" if "status" in values else ""
@@ -336,17 +336,18 @@ class Store:
                 timings = transition(json.loads(row['timings']), None, now(), 'interrupted')
                 db.execute("UPDATE tasks SET timings=? WHERE id=?", (json.dumps(timings), task_id))
 
-    def claim(self):
+    def claim(self, finishing=()):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            exclude = ' AND id NOT IN (' + ','.join('?' for _ in finishing) + ')' if finishing else ''
             row = db.execute("""SELECT * FROM tasks AS candidate WHERE status='queued'
                 AND NOT EXISTS (SELECT 1 FROM tasks AS active
                     WHERE active.status IN ('downloading','waiting','processing','uploading')
                     AND json_extract(active.payload, '$.resourceName') = json_extract(candidate.payload, '$.resourceName'))
-                ORDER BY seq LIMIT 1""").fetchone()
+                """ + exclude + " ORDER BY seq LIMIT 1", tuple(finishing)).fetchone()
             if row:
                 at = now()
-                timings = transition(json.loads(row['timings']), 'downloading', at)
+                timings = transition(json.loads(row['timings']), 'queued', at)
                 db.execute("UPDATE tasks SET status='downloading', updated=?,timings=? WHERE id=?", (at, json.dumps(timings), row["id"]))
         return self.get(row["id"]) if row else None
 
@@ -440,6 +441,29 @@ class Worker:
         self.children = {}
         self.download_gate = threading.Lock()
         self.pipeline_gate = threading.Lock()
+        self.upload_gate = threading.Lock()
+        self.held_gate = None
+
+    def acquire_stage(self, task, gate, waiting_stage, message):
+        if self.held_gate is gate:
+            return True
+        self.release_stage()
+        if not gate.acquire(blocking=False):
+            previous = (self.store.get(task['id']) or {}).get('progress') or {}
+            context = {k: previous[k] for k in ('episodeIndex', 'episodeCount', 'episodeTitle') if k in previous}
+            self.store.update(task['id'], status='waiting', progress={**context, 'stage': waiting_stage, 'message': message})
+            while not self.halted(task):
+                if gate.acquire(timeout=.2):
+                    break
+            else:
+                return False
+        self.held_gate = gate
+        return not self.halted(task)
+
+    def release_stage(self):
+        if self.held_gate is not None:
+            self.held_gate.release()
+            self.held_gate = None
 
     def busy(self):
         with self.process_lock:
@@ -551,8 +575,10 @@ class Worker:
                 authorization = getattr(self, "authorization", None)
                 with self.process_lock:
                     self.children = {key: value for key, value in self.children.items() if value[1].is_alive()}
-                    available = len(self.children) < 2
-                task = None if not available or self.store.settings()["paused"] or (authorization and authorization.pending()) else self.store.claim()
+                    # One download, one media job, one upload, and one buffered task.
+                    available = len(self.children) < 4
+                    finishing = tuple(self.children)
+                task = None if not available or self.store.settings()["paused"] or (authorization and authorization.pending()) else self.store.claim(finishing)
                 if task:
                     child = Worker(self.store, self.client_factory, self.poll_seconds)
                     child.authorization = authorization
@@ -564,6 +590,7 @@ class Worker:
                     thread = threading.Thread(target=child.execute, args=(task,), daemon=True)
                     child.download_gate = self.download_gate
                     child.pipeline_gate = self.pipeline_gate
+                    child.upload_gate = self.upload_gate
                     child.process_lock = self.process_lock
                     with self.process_lock:
                         self.children[task['id']] = (child, thread)
@@ -614,7 +641,10 @@ class Worker:
                     if self.halted(task):
                         return None
                     waiting_logged = False
-                    if remote['status'] != 'completed':
+                    if remote['status'] == 'queued':
+                        self.store.update(task['id'], status='waiting', error=None,
+                                          progress={'stage': 'waiting_download', 'message': '已提交网盘任务，等待开始下载'})
+                    elif remote['status'] != 'completed':
                         self.store.update(task["id"], status="downloading", error=None,
                                           progress={**(remote.get("progress") or {}), "stage": "downloading",
                                                     "downloadAttempt": max(remote.get('attempt') or 1, missing_material_retries + 1)})
@@ -656,7 +686,7 @@ class Worker:
                         evaluate_retries += 1
                         delay = 10 * 2 ** (evaluate_retries - 1)
                         self.store.log(task['id'], f'网盘脚本超时，{delay} 秒后恢复原下载任务（{evaluate_retries}/3）\n')
-                        self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复')
+                        self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复', progress={'stage': 'waiting'})
                         if self.stop.wait(delay) or self.halted(task):
                             return None
                         client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
@@ -670,7 +700,7 @@ class Worker:
                     else:
                         raise RuntimeError((remote.get("error") or {}).get("message", f"下载失败：{status}"))
             except (URLError, TimeoutError, ConnectionError, OSError) as exc:
-                self.store.update(task["id"], status="waiting", error="等待百度网盘接口恢复连接")
+                self.store.update(task["id"], status="waiting", error="等待百度网盘接口恢复连接", progress={'stage': 'waiting'})
                 if not waiting_logged:
                     self.store.log(task["id"], f"百度接口暂不可用，将自动重连：{exc}\n")
                     waiting_logged = True
@@ -680,13 +710,14 @@ class Worker:
                         raise RuntimeError('DramaBridge 网盘脚本连续超时，请检查网盘客户端响应和登录状态，并更新 DramaBridge 的脚本超时设置') from exc
                     evaluate_retries += 1
                     delay = 10 * 2 ** (evaluate_retries - 1)
-                    self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复')
+                    self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复', progress={'stage': 'waiting'})
                     self.store.log(task['id'], f'百度接口脚本超时，{delay} 秒后查询原下载任务（{evaluate_retries}/3）\n')
                     if self.stop.wait(delay):
                         return None
                     continue
                 if "TASK_STOPPING" not in str(exc) and "SERVICE_STOPPED" not in str(exc):
                     raise
+                self.store.update(task['id'], status='waiting', error='等待网盘服务恢复', progress={'stage': 'waiting'})
             self.stop.wait(self.poll_seconds)
         return None
 
@@ -740,29 +771,24 @@ class Worker:
             task["_retry_remote"] = bool(task["remote_id"])
             local = Path(task["local_path"]) if task["local_path"] else None
             if task.get('remote_id') or not local_download_available(local, task['payload'].get('episodeCount')):
-                while not self.halted(task):
-                    if self.download_gate.acquire(timeout=.2):
-                        try:
-                            local = self.download(task)
-                        finally:
-                            self.download_gate.release()
-                        break
+                if not self.acquire_stage(task, self.download_gate, 'waiting_download', '等待网盘下载位置'):
+                    return
+                self.store.update(task['id'], status='downloading', progress={'stage': 'downloading'})
+                local = self.download(task)
+                self.release_stage()
             if self.halted(task):
                 return
             if task['local_path']:
                 self.store.log(task['id'], '复用已下载素材，检查缓存后继续处理\n')
             self.store.update(task['id'], status='processing', progress={'stage': 'waiting_resources', 'message': '素材已就绪，等待前一个任务释放处理资源'})
-            while not self.halted(task):
-                if self.pipeline_gate.acquire(timeout=.2):
-                    try:
-                        if not self.halted(task):
-                            self.run_pipeline(task, local)
-                    finally:
-                        self.pipeline_gate.release()
-                    break
+            if not self.acquire_stage(task, self.pipeline_gate, 'waiting_resources', '等待视频处理资源'):
+                return
+            self.run_pipeline(task, local)
             if not self.halted(task):
                 if (task['payload'].get('uploadMethod') == 'browser' and task['payload'].get('rightsManagement')
                         and not task['payload'].get('noUpload')):
+                    if not self.acquire_stage(task, self.upload_gate, 'waiting_upload', '等待执行版权设置'):
+                        return
                     self.finish_browser_rights(task)
             if not self.halted(task):
                 self.store.update(task["id"], status="completed", error=None, progress={"stage": "completed", "percent": 100})
@@ -776,6 +802,7 @@ class Worker:
                 result = update_episode_result(current.get('result'), {**progress, 'episodeStatus': 'failed'})
                 self.store.update(task["id"], status="failed", error=failure['title'], progress={**progress, 'failure': failure}, result=result)
         finally:
+            self.release_stage()
             finished = self.store.get(task['id'])
             if finished and (finished['status'] == 'completed' or
                              finished['status'] == 'failed' and task.get('_episode_problem')):
@@ -847,6 +874,7 @@ class Worker:
                 "--title", payload["resourceName"] if payload["mode"] in EPISODE_MODES else payload["title"], "--description", payload["description"],
                 "--privacy", payload["privacy"]]
         if not payload['noUpload']:
+            args.append('--coordinate-stages')
             account_id = payload.get('accountId', 'default')
             args += ['--token-file', str(self.store.account_token_path(account_id)),
                      '--upload-log', str(self.store.account_log_path(account_id)), '--no-browser-auth']
@@ -883,14 +911,14 @@ class Worker:
                     self.job = ProcessJob()
                     # The desktop bridge consumes stdin on another thread. Inheriting that
                     # Windows pipe can block CPython initialization before the first log.
-                    process = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.PIPE if payload.get('uploadMethod') == 'browser' else subprocess.DEVNULL,
+                    process = subprocess.Popen(args, cwd=ROOT, env=env, stdin=subprocess.DEVNULL if payload['noUpload'] else subprocess.PIPE,
                                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                                text=True, encoding="utf-8", errors="replace", creationflags=flags,
                                                start_new_session=os.name != "nt")
                     self.process = process
                     self.job.assign(process)
                     break
-                self.store.update(task['id'], progress={'stage': 'preparing', 'message': '等待账号授权完成后启动处理进程'})
+                self.store.update(task['id'], progress={'stage': 'waiting_resources', 'message': '等待账号授权完成后启动处理进程'})
             self.stop.wait(0.5)
         progress = None
         failure = None
@@ -905,6 +933,17 @@ class Worker:
                     break
                 if self.halted(task):
                     break
+                if line.strip() in ('DRAMAVOX_STAGE upload', 'DRAMAVOX_STAGE media'):
+                    uploading = line.strip().endswith(' upload')
+                    gate = self.upload_gate if uploading else self.pipeline_gate
+                    wait_stage = 'waiting_upload' if uploading else 'waiting_resources'
+                    if not self.acquire_stage(task, gate, wait_stage, '等待上传位置' if uploading else '等待视频处理资源'):
+                        break
+                    self.store.update(task['id'], status='uploading' if uploading else 'processing',
+                                      progress={'stage': 'uploading' if uploading else 'preparing'})
+                    process.stdin.write('ready\n')
+                    process.stdin.flush()
+                    continue
                 if line.startswith('DRAMAVOX_BROWSER_UPLOAD '):
                     try:
                         request = json.loads(line[len('DRAMAVOX_BROWSER_UPLOAD '):])
@@ -949,7 +988,9 @@ class Worker:
                             progress['percent'] = 100
                         from episode_progress import update_episode_result
                         result = update_episode_result(self.store.get(task['id']).get('result'), event)
-                        self.store.update(task["id"], status="uploading" if event["stage"] in UPLOAD_STAGES else "processing",
+                        status = 'waiting' if event['stage'] == 'waiting_upload_retry' else (
+                            'uploading' if event['stage'] in UPLOAD_STAGES else 'processing')
+                        self.store.update(task["id"], status=status,
                                           progress=progress, result=result)
                 urls = re.findall(r"https://youtu\.be/[A-Za-z0-9_-]+", line)
                 if urls:

@@ -33,6 +33,20 @@ export async function selectFormItem(page: Page, label: string, value: string) {
   await selectDropdownOption(page, trigger, value);
 }
 
+export async function selectBaiduSecondaryCategory(page: Page, value: string) {
+  const category = baiduFormItem(page, "剧情分类");
+  const select = ".cheetah-select:visible, [role=combobox]:visible:not(.cheetah-select *)";
+  const paired = category.locator(select).nth(1);
+  const labeled = baiduFormItem(page, "二级分类").locator(select).first();
+  const adjacent = category.locator("xpath=following-sibling::*[1]")
+    .filter({ hasNot: page.locator("label").filter({ hasText: /\S/ }) })
+    .locator(select).first();
+  const root = paired.or(labeled).or(adjacent).first();
+  await root.waitFor({ state: "visible", timeout: 10_000 });
+  const input = root.locator('[role="combobox"]').first();
+  await selectDropdownOption(page, await input.count() ? input : root, value);
+}
+
 async function dropdownTriggerValue(trigger: Locator) {
   return trigger.evaluate((element) => {
     const selectRoot = element.closest(".cheetah-select") ?? element;
@@ -40,13 +54,10 @@ async function dropdownTriggerValue(trigger: Locator) {
     const inputValue = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
       ? element.value
       : "";
-    return [
-      inputValue,
-      element.textContent,
-      element.getAttribute("title"),
-      selectionItem?.textContent,
-      selectionItem?.getAttribute("title"),
-    ].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+    // The real Cheetah select mounts its menu inside the control. Reading the
+    // whole control also reads stale options that were never selected.
+    return (selectionItem?.textContent?.trim() || selectionItem?.getAttribute("title")
+      || inputValue || element.getAttribute("title") || "").trim();
   });
 }
 
@@ -71,39 +82,65 @@ async function findVirtualizedDropdownOption(
   if (await option().isVisible().catch(() => false)) return option();
 
   const holder = dropdown.locator(".rc-virtual-list-holder").first();
-  if (!(await holder.count())) {
-    throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_FOUND: ${value}`);
-  }
-  const metrics = await holder.evaluate((element) => ({
-    clientHeight: element.clientHeight,
-    maximumScrollTop: Math.max(0, element.scrollHeight - element.clientHeight),
-  }));
-  const step = Math.max(36, Math.floor(metrics.clientHeight * 0.75));
-  const offsets: number[] = [];
-  for (let offset = 0; offset < metrics.maximumScrollTop; offset += step) offsets.push(offset);
-  offsets.push(metrics.maximumScrollTop);
-
-  for (const scrollTop of [...new Set(offsets)]) {
-    await holder.evaluate((element, nextScrollTop) => {
-      element.scrollTop = nextScrollTop;
-      element.dispatchEvent(new Event("scroll", { bubbles: true }));
-    }, scrollTop);
-    await page.waitForTimeout(80);
-    if (await option().isVisible().catch(() => false)) return option();
-  }
-
-  throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_FOUND: ${value}`);
+  const seen = new Set<string>();
+  const deadline = Date.now() + 5_000;
+  let scrollTop = 0;
+  do {
+    const labels = await dropdown.locator(".cheetah-select-item-option:visible").allTextContents();
+    for (const label of labels) seen.add(label.trim());
+    if (await option().isVisible()) return option();
+    if (await holder.count()) {
+      scrollTop = await holder.evaluate((element, previous) => {
+        const max = element.scrollHeight - element.clientHeight;
+        const next = previous >= max ? 0 : Math.min(max, previous + Math.max(1, Math.floor(element.clientHeight * 0.75)));
+        // rc-virtual-list owns the virtual offset when native overflow is hidden.
+        // Its wheel handler updates the rendered slice, including off-screen rows.
+        if (getComputedStyle(element).overflowY === "hidden") {
+          element.dispatchEvent(new WheelEvent("wheel", { deltaY: next - previous, bubbles: true, cancelable: true }));
+          return next;
+        }
+        element.scrollTop = next;
+        element.dispatchEvent(new Event("scroll", { bubbles: true }));
+        return next;
+      }, scrollTop);
+    }
+    await page.waitForTimeout(100);
+  } while (Date.now() < deadline);
+  throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_FOUND: ${value}；页面选项：${[...seen].join("、") || "尚未加载"}`);
 }
 
 export async function selectDropdownOption(page: Page, trigger: Locator, value: string) {
-  const currentValue = await dropdownTriggerValue(trigger);
-  if (currentValue.trim() === value || currentValue.split(/\s+/).includes(value)) return;
+  if (await dropdownTriggerValue(trigger) === value) return;
   const clickTarget = await dropdownClickTarget(trigger);
   await clickTarget.waitFor({ state: "visible", timeout: 10_000 });
+  // A dependent select can be replaced when the audience-specific options arrive.
+  // Reopen this field once without replaying the cover uploads or other form steps.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await chooseOpenDropdownOption(page, trigger, clickTarget, value);
+      break;
+    } catch (error) {
+      if (attempt || !(error instanceof Error) || !error.message.includes("BAIDU_DRAMA_DROPDOWN_OPTION_NOT_FOUND")) throw error;
+      if (await trigger.getAttribute("aria-expanded") === "true") await trigger.press("Escape");
+    }
+  }
+  const deadline = Date.now() + 3_000;
+  do {
+    if (await dropdownTriggerValue(trigger) === value) return;
+    await page.waitForTimeout(100);
+  } while (Date.now() < deadline);
+  throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_SELECTED: ${value}`);
+}
+
+async function chooseOpenDropdownOption(page: Page, trigger: Locator, clickTarget: Locator, value: string) {
   if (await trigger.getAttribute("aria-expanded", { timeout: 1_000 }).catch(() => "false") !== "true") {
     await clickTarget.click({ timeout: 5_000 });
   }
-  const dropdown = page.locator(".cheetah-select-dropdown:visible").last();
+  const listId = await trigger.getAttribute("aria-controls") || await trigger.getAttribute("aria-owns");
+  const menus = page.locator(".cheetah-select-dropdown:visible:not(.cheetah-select-dropdown-hidden)");
+  const dropdown = listId
+    ? menus.filter({ has: page.locator(`[id=${JSON.stringify(listId)}]`) }).first()
+    : menus.last();
   await dropdown.waitFor({ state: "visible", timeout: 10_000 });
   const option = await findVirtualizedDropdownOption(page, dropdown, value);
   // A rendered virtual-list option can still be outside its scroll container.
@@ -112,10 +149,6 @@ export async function selectDropdownOption(page: Page, trigger: Locator, value: 
   await option.click({ timeout: 5_000 });
   await dropdown.waitFor({ state: "hidden", timeout: 5_000 });
 
-  const selectedValue = await dropdownTriggerValue(trigger);
-  if (selectedValue !== value && !selectedValue.split(/\s+/).includes(value)) {
-    throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_SELECTED: ${value}`);
-  }
 }
 
 export async function selectRadio(page: Page, label: string, value: string) {

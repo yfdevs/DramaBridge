@@ -6,7 +6,7 @@ export const youtubeTaskLabels: Record<string, string> = {
   downloading: "下载中",
   processing: "处理中",
   uploading: "上传中",
-  waiting: "等待恢复",
+  waiting: "等待中",
   completed: "已完成",
   paused: "已暂停",
   failed: "失败",

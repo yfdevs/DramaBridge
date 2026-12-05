@@ -1,7 +1,8 @@
 import type { Page } from "playwright";
+import { setUploadAsset } from "./browser-rights.js";
 import { verifyYoutubeStudioChannel } from "./studio-verification.js";
 
-export type YoutubeBrowserUpload = { file: string; title: string; description: string; tags: string[]; privacy: "private" | "unlisted" | "public"; uploadKey: string };
+export type YoutubeBrowserUpload = { file: string; title: string; description: string; tags: string[]; privacy: "private" | "unlisted" | "public"; uploadKey: string; rightsManagement?: boolean; episode?: boolean };
 export type YoutubeUploadCheckpoint = { videoId: string; confirmed: boolean };
 
 const visibilityLabels = {
@@ -39,6 +40,30 @@ export async function reconcileYoutubeUpload(page: Page, channelId: string, vide
 export function youtubeUploadPercent(text: string): number | undefined {
   const match = /(?:上传|upload)[^\n%]{0,100}?(\d{1,3})(?:\.\d+)?\s*%/i.exec(text);
   return match ? Math.min(100, Number(match[1])) : undefined;
+}
+
+async function currentDraftId(dialog: ReturnType<Page["locator"]>) {
+  const id = await dialog.evaluate(node => (node as HTMLElement & {videoId?: string}).videoId);
+  if (typeof id === "string" && /^[\w-]{11}$/.test(id)) return id;
+  const urls = await dialog.locator('a[href], iframe[src], #video-url, #share-url').evaluateAll(nodes => nodes
+    .filter(node => !node.closest('[contenteditable], #description-textarea, #title-textarea'))
+    .map(node => node instanceof HTMLAnchorElement ? node.href
+      : node instanceof HTMLIFrameElement ? node.src
+      : node instanceof HTMLInputElement ? node.value : node.textContent?.trim() ?? ""));
+  const ids = new Set<string>();
+  for (const href of urls) {
+    const url = URL.parse(href);
+    if (!url || !/^https?:$/.test(url.protocol)) continue;
+    let candidate: string | null | undefined;
+    if (url.hostname === "youtu.be") candidate = url.pathname.slice(1);
+    if (/^(?:www\.|m\.)?youtube\.com$/.test(url.hostname)) {
+      candidate = url.pathname === "/watch" ? url.searchParams.get("v")
+        : /^\/(?:shorts|live|embed)\/([\w-]{11})\/?$/.exec(url.pathname)?.[1];
+    }
+    if (url.hostname === "studio.youtube.com") candidate = /^\/video\/([\w-]{11})\/edit\/?$/.exec(url.pathname)?.[1];
+    if (candidate && /^[\w-]{11}$/.test(candidate)) ids.add(candidate);
+  }
+  return ids.size === 1 ? [...ids][0] : undefined;
 }
 
 /** Verification can rebuild the picker. Resolve it afresh until the user returns. */
@@ -81,15 +106,22 @@ export async function uploadYoutubeInBrowser(page: Page, request: YoutubeBrowser
   await selectYoutubeVideo(page, request.file, host);
   // Record the draft before editing: a later form error must not permit an
   // automatic retry to create a second upload of the same video.
-  const videoLink = dialog.locator('a[href*="youtu.be/"]').first();
-  await videoLink.waitFor({state:"attached",timeout:90_000});
-  const href = await videoLink.getAttribute("href");
-  const videoId = href && /youtu\.be\/([A-Za-z0-9_-]{11})/.exec(href)?.[1];
-  if (!videoId) throw new Error("未能识别新视频编号，已停止提交，请核对上传草稿");
-  host.checkpoint({videoId,confirmed:false});
+  let videoId = await currentDraftId(dialog);
+  if (videoId) host.checkpoint({videoId,confirmed:false});
   await host.assertActive();
   await host.progress(undefined, "正在填写视频详细信息");
   await title.fill(request.title);
+  if (!videoId) {
+    await host.progress(undefined, "标题已填写，正在等待 YouTube 分配草稿编号");
+    const deadline = Date.now() + 90_000;
+    while (!videoId && Date.now() < deadline) {
+      await host.assertActive();
+      videoId = await currentDraftId(dialog);
+      if (!videoId) await page.waitForTimeout(500);
+    }
+    if (!videoId) throw new Error("已填写视频标题，但未能识别当前草稿编号，请在保留的 Studio 页面核对该草稿后再重试");
+    host.checkpoint({videoId,confirmed:false});
+  }
   // An empty optional description keeps the channel's configured default.
   if (request.description) await dialog.locator('#description-textarea [contenteditable="true"]').fill(request.description);
   await dialog.locator('tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]').click();
@@ -102,6 +134,7 @@ export async function uploadYoutubeInBrowser(page: Page, request: YoutubeBrowser
   // Each click must change the step; fixed sleeps can race slow form validation.
   for (let step = 0; step < 8; step++) {
     await host.assertActive();
+    if (request.rightsManagement) await setUploadAsset(page, dialog, request.episode ? request.title : undefined);
     if (await dialog.locator('tp-yt-paper-radio-button[name="PRIVATE"]').isVisible()) break;
     const previous = await dialog.evaluate(node => String((node as HTMLElement & {workflowStep?:string}).workflowStep ?? ""));
     await host.progress(undefined, "正在完成视频资料与上传检查步骤");

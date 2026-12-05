@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { BrowserContext } from "playwright";
+import { TAOBAO_DRAMA_HOME_URL } from "../shared/constants.js";
 
 const mtopOrigin = "https://h5api.m.taobao.com";
 const collectionListApi = "mtop.taobao.gcm.collection.list.query";
@@ -111,6 +112,45 @@ async function readMtopToken(context: BrowserContext) {
   return token;
 }
 
+type CollectionRead = { api: string; version: string; data: Record<string, unknown> };
+const pendingSessionChecks = new WeakMap<BrowserContext, CollectionRead>();
+
+export async function verifyTaobaoCollectionSession(context: BrowserContext) {
+  const check = pendingSessionChecks.get(context);
+  if (!check) throw new Error("缺少待复核的淘宝合集查询");
+  await queryWithCreatorSdk(context, check.api, check.version, check.data);
+  pendingSessionChecks.delete(context);
+}
+
+// Recover read-only collection queries on a fresh creator page in the same account
+// context. The task tab can contain a partially filled form or an upload queue.
+async function queryWithCreatorSdk(context: BrowserContext, api: string, version: string, data: Record<string, unknown>) {
+  const page = await context.newPage();
+  try {
+    await page.goto(TAOBAO_DRAMA_HOME_URL, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const sdkReady = await page.waitForFunction(() => {
+      if (!["creator.guanghe.taobao.com", "creator.tiancheng.taobao.com"].includes(location.hostname)) return "redirect";
+      return typeof (window as Window & { lib?: { mtop?: { request?: unknown } } }).lib?.mtop?.request === "function";
+    }, undefined, { timeout: 20_000 });
+    if (await sdkReady.jsonValue() === "redirect") throw new Error("淘宝合集页跳转到登录或验证页面");
+    const payload = mtopResponseSchema.parse(await page.evaluate(async ({ api, version, data }) => {
+      const sdk = (window as Window & { lib?: { mtop?: { request: (options: Record<string, unknown>) => Promise<unknown> } } }).lib?.mtop;
+      if (!sdk) throw new Error("合集页客户端尚未就绪");
+      try {
+        return await sdk.request({ api, v: version, data, dataType: "originaljsonp", syncCookieMode: true, timeout: 30000 });
+      } catch (error) {
+        // The SDK rejects with an MTOP response object for business errors.
+        if (error && typeof error === "object" && "ret" in error) return { ret: error.ret };
+        throw new Error("淘宝页面客户端查询失败");
+      }
+    }, { api, version, data }));
+    if (isSuccessfulMtopResponse(payload)) return payload.data;
+    throw new Error(`TAOBAO_MTOP_REQUEST_REJECTED: ${JSON.stringify(payload.ret ?? [])}`);
+  } finally {
+    await page.close().catch(() => undefined);
+  }
+}
+
 export async function requestTaobaoMtop(
   context: BrowserContext,
   api: string,
@@ -119,11 +159,18 @@ export async function requestTaobaoMtop(
 ) {
   let lastPayload: z.infer<typeof mtopResponseSchema> | undefined;
   for (let attempt = 1; attempt <= 5; attempt += 1) {
+    let token: string;
+    try {
+      token = await readMtopToken(context);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "TAOBAO_MTOP_LOGIN_TOKEN_REQUIRED") throw error;
+      return recoverCollectionQuery(error.message);
+    }
     const request = createTaobaoMtopRequest({
       api,
       version,
       data,
-      token: await readMtopToken(context),
+      token,
       timestamp: Date.now(),
       callback: `mtopjsonp${attempt}`,
     });
@@ -139,11 +186,27 @@ export async function requestTaobaoMtop(
     }
     const payload = parseJsonp(await response.text());
     if (isSuccessfulMtopResponse(payload)) return payload.data;
+    if (isTokenFailure(payload)) return recoverCollectionQuery((payload.ret ?? []).join("；"));
     lastPayload = payload;
-    if ((!isTokenFailure(payload) && !isRetryableMtopFailure(payload)) || attempt === 5) break;
+    if (!isRetryableMtopFailure(payload) || attempt === 5) break;
     await wait(attempt * 1_000);
   }
   throw new Error(`TAOBAO_MTOP_REQUEST_REJECTED: ${JSON.stringify(lastPayload?.ret ?? [])}`);
+
+  async function recoverCollectionQuery(original: string) {
+    // No automatic replay of writes through this exported request helper.
+    if (![collectionListApi, "mtop.taobao.gcm.collection.detail"].includes(api))
+      throw new Error(`TAOBAO_MTOP_REQUEST_REJECTED: ${original}`);
+    try {
+      return await queryWithCreatorSdk(context, api, version, data);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("TAOBAO_MTOP_REQUEST_REJECTED:")
+        && !/SESSION|TOKEN|ILLEGAL_ACCESS/i.test(error.message)) throw error;
+      pendingSessionChecks.set(context, { api, version, data });
+      throw new Error(`TAOBAO_COLLECTION_SESSION_RECOVERY_FAILED: ${original}；页面复核：${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
 }
 
 export async function queryTaobaoCollectionList(

@@ -53,6 +53,10 @@ export function createRepairCatalog(context: BrowserContext, uid: string, option
     options.onCatalog?.({ creatorUid: uid, fetchedAt: new Date().toISOString(), complete, topics: [...topics.values()] });
   };
   return {
+    uniqueTopic(title: string) {
+      const matches = [...topics.values()].filter(topic => topic.title === title);
+      return matches.length === 1 ? matches[0] : undefined;
+    },
     async match(title: string) {
       let result = matchRepairEpisode(title, [...topics.values()]);
       if (!result && complete && !refreshed) { complete = false; refreshed = true; }

@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { getWechatVideoRuntimeSettings } from "../shared/runtime-settings.js";
 import type { TaskWatchdog } from "@dramabridge/automation-logging";
 import { queueWechatTaskReport } from "./task-reports.js";
@@ -238,7 +239,7 @@ export async function reportClaimedTaskErrorApi(
     attemptCount: errorReport.attemptCount,
     rpaStatus: "FAILED",
     failStage: errorReport.failStage,
-    resultJson: errorReport.resultJson ?? {},
+    resultJson: await withAiFailureMaterials(errorMessage, errorReport.resultJson) ?? {},
     errorMessage,
   };
   logger.info("fail callback request", {
@@ -248,7 +249,7 @@ export async function reportClaimedTaskErrorApi(
     failStage: errorReport.failStage,
     videoAccountId: errorReport.videoAccountId,
     errorMessage,
-    resultJson: requestPayload.resultJson,
+    resultJson: errorReport.resultJson,
   });
   await queueWechatTaskReport(requestPayload);
 

@@ -1,9 +1,9 @@
 import { fillTaobaoGuaranteePlan } from "./guarantee-plan.js";
-import type { Locator, Page } from "playwright";
-import { TAOBAO_DRAMA_FIXED_FIELDS, TAOBAO_DRAMA_MIN_SETTLE_MS } from "../shared/constants.js";
+import type { Locator, Page, Response } from "playwright";
+import { TAOBAO_DRAMA_FIXED_FIELDS, TAOBAO_DRAMA_HOME_URL, TAOBAO_DRAMA_LOGIN_URL, TAOBAO_DRAMA_MIN_SETTLE_MS } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
 import type { TaobaoCollectionMetadata, TaobaoDramaRuntimeOptions } from "../shared/types.js";
-import { isTaobaoCreatorSuccessNavigation } from "./browser-session.js";
+import { isTaobaoCreatorSuccessNavigation, waitForTaobaoPage } from "./browser-session.js";
 import {
   runWithTaobaoVerificationRetry,
   waitForTaobaoHumanVerification,
@@ -200,7 +200,36 @@ export async function selectTaobaoDramaCollectionTags(page: Page, values: string
   await dialog.waitFor({ state: "hidden", timeout: 15_000 });
 }
 
+class TaobaoCoverImageInfoError extends Error {}
+
 export async function uploadTaobaoCollectionCover(page: Page, coverFile: string) {
+  const codes = new Set<string>();
+  const trackResponse = (response: Response) => {
+    const url = new URL(response.url());
+    if (!/(?:^|\.)(?:taobao|taobaocdn|alicdn)\.com$/i.test(url.hostname)
+      || !/image|picture|upload|picspace/i.test(url.hostname + url.pathname)) return;
+    codes.add(`HTTP ${response.status()}`);
+  };
+  page.on("response", trackResponse);
+  try {
+    await selectTaobaoCollectionCover(page, coverFile);
+  } catch (error) {
+    if (!(error instanceof TaobaoCoverImageInfoError)) throw error;
+    throw new TaobaoCoverImageInfoError(`TAOBAO_DRAMA_COVER_IMAGE_INFO_FAILED: ${error.message}。图片相关请求：${[...codes].join("、") || "未观察到返回码"}`);
+  } finally {
+    page.off("response", trackResponse);
+  }
+}
+
+async function selectTaobaoCollectionCover(page: Page, coverFile: string) {
+  const dialogs = page.locator(".next-dialog, .ant-modal, .semi-modal, [role='dialog']");
+  const pickerError = dialogs.getByText(/获取图片信息失败/).filter({ visible: true }).first();
+  async function waitForPickerState(target: Locator, timeout: number) {
+    const ready = await target.or(pickerError).filter({ visible: true }).first()
+      .waitFor({ state: "visible", timeout }).then(() => true, () => false);
+    if (await pickerError.isVisible()) throw new TaobaoCoverImageInfoError((await pickerError.innerText()).trim());
+    return ready;
+  }
   const container = await fieldContainer(page, ["封面", "合集封面", "短剧封面"]);
   const directInput = container.locator("input[type='file']:not([disabled])").first();
   let mediaDialog: Locator | null = null;
@@ -219,7 +248,7 @@ export async function uploadTaobaoCollectionCover(page: Page, coverFile: string)
       .locator(".next-dialog, .ant-modal, .semi-modal, [role='dialog']")
       .filter({ has: page.getByRole("button", { name: /^\s*上传新图片\s*$/ }) })
       .last();
-    await mediaDialog.waitFor({ state: "visible", timeout: 30_000 });
+    if (!await waitForPickerState(mediaDialog, 30_000)) throw new Error("TAOBAO_DRAMA_COVER_PICKER_NOT_READY");
 
     const uploadInput = mediaDialog.locator("input[type='file']:not([disabled])").first();
     await uploadInput.waitFor({ state: "attached", timeout: 15_000 }).catch(() => undefined);
@@ -240,8 +269,7 @@ export async function uploadTaobaoCollectionCover(page: Page, coverFile: string)
     .locator(".next-dialog, .ant-modal, .semi-modal, [role='dialog']")
     .filter({ has: page.getByText(/^\s*裁剪图片\s*$/) })
     .last();
-  const cropAppeared = await cropDialog.waitFor({ state: "visible", timeout: 60_000 })
-    .then(() => true, () => false);
+  const cropAppeared = await waitForPickerState(cropDialog, 60_000);
   if (cropAppeared) {
     await cropDialog.locator("canvas, img").first().waitFor({ state: "visible", timeout: 30_000 });
     await cropDialog.getByRole("button", { name: /^\s*(?:确定|完成|保存)\s*$/ })
@@ -269,7 +297,31 @@ export async function uploadTaobaoCollectionCover(page: Page, coverFile: string)
   });
 }
 
-export async function uploadTaobaoCostConfigMaterial(page: Page, file: string) {
+async function renewCostUploadSession(taskPage: Page, options: TaobaoDramaRuntimeOptions) {
+  const loginUrl = new URL(TAOBAO_DRAMA_LOGIN_URL);
+  loginUrl.searchParams.set("redirectURL", TAOBAO_DRAMA_HOME_URL);
+  const loginPage = await taskPage.context().newPage();
+  const closeLogin = () => loginPage.close().catch(() => undefined);
+  taskPage.once("close", closeLogin);
+  try {
+    if (taskPage.isClosed()) throw new Error("任务页面已关闭");
+    log(options, "[taobao-drama] 成本材料签名会话过期，已保留创建表单，请在新标签页完成淘宝登录");
+    await loginPage.bringToFront();
+    await loginPage.goto(loginUrl.href, { waitUntil: "commit", timeout: 30_000 });
+    if (new URL(loginPage.url()).hostname === loginUrl.hostname) {
+      await options.onHumanVerificationRequired?.({ pages: [loginUrl.origin] });
+    }
+    await loginPage.waitForURL(url => url.protocol === "https:"
+      && ["creator.guanghe.taobao.com", "creator.tiancheng.taobao.com"].includes(url.hostname)
+      && url.pathname === "/page/unify/collection", { waitUntil: "domcontentloaded", timeout: 0 });
+  } finally {
+    taskPage.off("close", closeLogin);
+    await closeLogin();
+  }
+  await taskPage.bringToFront();
+}
+
+export async function uploadTaobaoCostConfigMaterial(page: Page, file: string, options: TaobaoDramaRuntimeOptions = {}) {
   if (!file.trim()) {
     throw new Error("TAOBAO_DRAMA_COST_MATERIAL_REQUIRED: productionCost.proofFiles 不能为空");
   }
@@ -277,21 +329,75 @@ export async function uploadTaobaoCostConfigMaterial(page: Page, file: string) {
     .waitFor({ state: "visible", timeout: 30_000 });
   const container = await fieldContainer(page, ["成本配置材料", "成本合同"]);
   const input = container.locator("input[type='file']:not([disabled])").first();
-  await input.waitFor({ state: "attached", timeout: 30_000 });
-  await input.setInputFiles(file, { timeout: 60_000 });
-  const uploadedFileCount = await input.evaluate(
-    (element: HTMLInputElement) => element.files?.length ?? 0,
-  );
-  if (uploadedFileCount < 1) {
-    throw new Error("TAOBAO_DRAMA_COST_MATERIAL_UPLOAD_NOT_ACCEPTED: 淘宝未接收成本配置材料图片");
+  const preview = container.locator("[class*='poster'] img[src]:visible").first();
+  // Older versions render the same receipt directly under the upload control.
+  const receipt = preview.or(container.locator(".next-upload-inner img[src]:visible").first()).first();
+  const fieldError = container.locator(validationSelector).filter({ hasText: /失败|格式|过大|超出|不支持/ }).first();
+  let sessionRenewed = false;
+  let fileRetried = false;
+  for (;;) {
+    let signatureExpired = false;
+    const stages = new Map<string, string>();
+    let storageHost = "";
+    const observeResponse = async (response: Response) => {
+      const url = new URL(response.url());
+      const stage = /(?:^|\.)taobao\.com$/i.test(url.hostname)
+        && url.pathname.match(/\/mtop\.alibaba\.ksr\.dramarecord\.(postsignature|fileurl)\.get\//i)?.[1];
+      if (!stage) {
+        if (response.request().method() === "POST" && (url.hostname === storageHost
+          || /\.aliyuncs\.com$/i.test(url.hostname))) stages.set("图片上传", `HTTP ${response.status()}`);
+        return;
+      }
+      const name = stage === "postsignature" ? "上传签名" : "预览地址";
+      stages.set(name, `HTTP ${response.status()}`);
+      const body = await response.json().catch(() => undefined);
+      const codes = Array.isArray(body?.ret) ? body.ret.map((value: unknown) =>
+        typeof value === "string" ? value.match(/^[A-Z][A-Z0-9_]{0,80}(?=::|$)/)?.[0] : undefined
+      ).filter(Boolean).join(", ") : "";
+      if (stage === "postsignature" && codes.split(", ").includes("FAIL_SYS_SESSION_EXPIRED")) signatureExpired = true;
+      if (codes) stages.set(name, `HTTP ${response.status()} ${codes}`);
+      if (stage === "postsignature" && typeof body?.data?.model?.host === "string") {
+        storageHost = body.data.model.host;
+      }
+    };
+    page.on("response", observeResponse);
+    try {
+      await input.waitFor({ state: "attached", timeout: 30_000 });
+      if (sessionRenewed || fileRetried) {
+        if (await receipt.isVisible() && !await fieldError.isVisible()) return;
+        await input.setInputFiles([]);
+      }
+      await input.setInputFiles(file, { timeout: 60_000 });
+      const deadline = Date.now() + 60_000;
+      // A rejected signature often produces no validation message or preview.
+      // Ignore a previous attempt's lingering field error while waiting for its replacement.
+      let staleError = (sessionRenewed || fileRetried) && await fieldError.isVisible();
+      while (Date.now() < deadline && !signatureExpired) {
+        const invalid = await fieldError.isVisible();
+        if (!invalid && await receipt.isVisible()) return;
+        if (!invalid) staleError = false;
+        if (invalid && !staleError) break;
+        await page.waitForTimeout(200);
+      }
+      const reason = await fieldError.isVisible() ? await fieldError.innerText() : "淘宝未回填成本材料预览";
+      const detail = [...stages].map(([stage, status]) => `${stage} ${status}`).join("；") || "未观察到上传接口返回";
+      if (signatureExpired) {
+        if (sessionRenewed) throw new Error(`TAOBAO_DRAMA_COST_MATERIAL_SESSION_EXPIRED: 重新登录后淘宝仍拒绝成本材料签名；${detail}`);
+        sessionRenewed = true;
+        try {
+          await renewCostUploadSession(page, options);
+        } catch (cause) {
+          throw new Error(`TAOBAO_DRAMA_COST_MATERIAL_SESSION_EXPIRED: 淘宝登录未完成；${detail}`, { cause });
+        }
+        continue;
+      }
+      if (fileRetried) throw new Error(`TAOBAO_DRAMA_COST_MATERIAL_UPLOAD_NOT_ACCEPTED: ${reason}；${detail}`);
+      fileRetried = true;
+      log(options, `[taobao-drama] ${reason}；${detail}。重新选择同一份成本材料`);
+    } finally {
+      page.off("response", observeResponse);
+    }
   }
-  const uploadedPreview = container
-    .locator("img:visible, [class*='upload-list']:visible, [class*='file-item']:visible")
-    .first();
-  await uploadedPreview.waitFor({ state: "visible", timeout: 60_000 });
-  await container.locator(".next-loading:visible, [class*='uploading']:visible")
-    .first().waitFor({ state: "hidden", timeout: 60_000 }).catch(() => undefined);
-  await page.waitForTimeout(500);
 }
 
 async function validationMessages(page: Page) {
@@ -358,18 +464,30 @@ export async function fillAndCreateTaobaoCollection(
     label,
     retryAfterSuccessfulVerification,
   );
-  await runStep("填写合集标题", () =>
-    fillTextField(page, ["合集标题", "合集名称", "短剧名称", "标题"], task.title));
-  await runStep("选择合集类型", () =>
-    selectFieldValue(page, ["合集类型"], TAOBAO_DRAMA_FIXED_FIELDS.collectionType));
-  await runStep("选择短剧类型", () => selectFieldValue(page, ["短剧类型"], task.shortDramaType));
-  await runStep("选择付费方式", () =>
-    selectFieldValue(page, ["付费方式"], TAOBAO_DRAMA_FIXED_FIELDS.paymentMode));
-  await runStep("选择短剧标签", () => selectTaobaoDramaCollectionTags(page, task.shortDramaTags));
-  await runStep("选择完结状态", () =>
-    selectFieldValue(page, ["是否完结", "完结状态"], TAOBAO_DRAMA_FIXED_FIELDS.completionStatus));
-  await runStep("选择观看受众", () => selectFieldValue(page, ["观看受众", "受众"], task.audience));
-  await runStep("上传合集封面", () => uploadTaobaoCollectionCover(page, coverFile));
+  const fillThroughCover = async () => {
+    await runStep("填写合集标题", () =>
+      fillTextField(page, ["合集标题", "合集名称", "短剧名称", "标题"], task.title));
+    await runStep("选择合集类型", () =>
+      selectFieldValue(page, ["合集类型"], TAOBAO_DRAMA_FIXED_FIELDS.collectionType));
+    await runStep("选择短剧类型", () => selectFieldValue(page, ["短剧类型"], task.shortDramaType));
+    await runStep("选择付费方式", () =>
+      selectFieldValue(page, ["付费方式"], TAOBAO_DRAMA_FIXED_FIELDS.paymentMode));
+    await runStep("选择短剧标签", () => selectTaobaoDramaCollectionTags(page, task.shortDramaTags));
+    await runStep("选择完结状态", () =>
+      selectFieldValue(page, ["是否完结", "完结状态"], TAOBAO_DRAMA_FIXED_FIELDS.completionStatus));
+    await runStep("选择观看受众", () => selectFieldValue(page, ["观看受众", "受众"], task.audience));
+    await runStep("上传合集封面", () => uploadTaobaoCollectionCover(page, coverFile));
+  };
+  try {
+    await fillThroughCover();
+  } catch (error) {
+    if (!(error instanceof Error) || (!(error instanceof TaobaoCoverImageInfoError)
+      && error.message !== "TAOBAO_DRAMA_COVER_CROP_DIALOG_NOT_FOUND")) throw error;
+    log(options, `[taobao-drama] ${error.message}，刷新创建页后重新填写并上传同一封面一次`);
+    await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
+    await waitForTaobaoPage(page, "collection", options);
+    await fillThroughCover();
+  }
   await runStep("选择备案类型", () =>
     selectFieldValue(page, ["备案类型"], TAOBAO_DRAMA_FIXED_FIELDS.filingType));
   await runStep("填写制作机构", () =>
@@ -394,7 +512,7 @@ export async function fillAndCreateTaobaoCollection(
   }
   await runStep("填写内容概要", () =>
     fillTextField(page, ["内容概要"], task.summary.trim().slice(0, 3_000)));
-  await runStep("上传成本配置材料", () => uploadTaobaoCostConfigMaterial(page, costConfigImage));
+  await runStep("上传成本配置材料", () => uploadTaobaoCostConfigMaterial(page, costConfigImage, options));
 
   await runStep("填写新热剧保底计划", () => fillTaobaoGuaranteePlan(page, task));
 

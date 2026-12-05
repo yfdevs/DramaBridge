@@ -1,6 +1,7 @@
 import type { Frame, Page } from "playwright";
 import { log } from "../shared/logger.js";
 import type { TaobaoDramaRuntimeOptions } from "../shared/types.js";
+import simulateOffsetSlide, { type SimulateOffsetSlideOptions } from "../shared/sim.js";
 
 const activeVerificationPrompt =
   /请拖动下方滑块完成验证|请按住滑块，拖动到最右边|通过验证以确保正常访问|请依次点击|请完成安全验证|请完成验证/;
@@ -14,7 +15,10 @@ export function isTaobaoVerificationChallenge(input: {
 }) {
   const normalized = input.text.replace(/\s+/g, " ");
   const textWithoutInstruction = normalized.replace(/验证通过后(?:继续|即可继续)?/g, "");
-  if (passedVerificationPrompt.test(textWithoutInstruction) || (input.successControlCount ?? 0) > 0) {
+  if (
+    passedVerificationPrompt.test(textWithoutInstruction) ||
+    (input.successControlCount ?? 0) > 0
+  ) {
     return false;
   }
   if (activeVerificationPrompt.test(normalized)) return true;
@@ -27,26 +31,44 @@ export function isTaobaoVerificationChallenge(input: {
 }
 
 async function verificationEvidence(frame: Frame) {
-  const visibleControlCount = await frame.locator([
-    "#nocaptcha:visible",
-    "#nc_1_n1z:visible",
-    "#nc-verify-form:visible",
-    ".captcha-tips:visible",
-    ".bannar:visible .slidetounlock:visible",
-  ].join(", ")).count().catch(() => 0);
-  const activeControlCount = await frame.locator([
-    "#nc_1_n1z.btn_slide:visible",
-    "#nc_1_n1z:not(.btn_ok):not(.btn_success):visible",
-    "#nc-verify-form:visible canvas:visible",
-    "#nc-verify-form:visible input:visible",
-    ".bannar:visible .slidetounlock:visible",
-  ].join(", ")).count().catch(() => 0);
-  const successControlCount = await frame.locator([
-    "#nc_1_n1z.btn_ok:visible",
-    "#nc_1_n1z.btn_success:visible",
-    "#nc-verify-form:visible [class*='success']:visible",
-  ].join(", ")).count().catch(() => 0);
-  const text = await frame.locator("body").innerText({ timeout: 500 }).catch(() => "");
+  const visibleControlCount = await frame
+    .locator(
+      [
+        "#nocaptcha:visible",
+        "#nc_1_n1z:visible",
+        "#nc-verify-form:visible",
+        ".captcha-tips:visible",
+        ".bannar:visible .slidetounlock:visible",
+      ].join(", "),
+    )
+    .count()
+    .catch(() => 0);
+  const activeControlCount = await frame
+    .locator(
+      [
+        "#nc_1_n1z.btn_slide:visible",
+        "#nc_1_n1z:not(.btn_ok):not(.btn_success):visible",
+        "#nc-verify-form:visible canvas:visible",
+        "#nc-verify-form:visible input:visible",
+        ".bannar:visible .slidetounlock:visible",
+      ].join(", "),
+    )
+    .count()
+    .catch(() => 0);
+  const successControlCount = await frame
+    .locator(
+      [
+        "#nc_1_n1z.btn_ok:visible",
+        "#nc_1_n1z.btn_success:visible",
+        "#nc-verify-form:visible [class*='success']:visible",
+      ].join(", "),
+    )
+    .count()
+    .catch(() => 0);
+  const text = await frame
+    .locator("body")
+    .innerText({ timeout: 500 })
+    .catch(() => "");
   return { visibleControlCount, activeControlCount, successControlCount, text };
 }
 
@@ -55,7 +77,7 @@ export async function taobaoVerificationTargets(page: Page) {
   const relatedPages = [page];
   for (const candidate of page.context().pages()) {
     if (candidate === page || candidate.isClosed()) continue;
-    if (await candidate.opener().catch(() => null) === page) relatedPages.push(candidate);
+    if ((await candidate.opener().catch(() => null)) === page) relatedPages.push(candidate);
   }
 
   // Inspect the current task page, its child frames and popups opened by it.
@@ -87,8 +109,11 @@ export async function waitForTaobaoHumanVerification(
       clearPolls += 1;
       if (clearPolls >= 2) {
         const waitedMs = Date.now() - startedAt;
-        log(options, `[taobao-drama] 淘宝滑块验证已完成，等待页面恢复后继续当前步骤 ` +
-          `{ waitedSeconds=${Math.ceil(waitedMs / 1_000)} }`);
+        log(
+          options,
+          `[taobao-drama] 淘宝滑块验证已完成，等待页面恢复后继续当前步骤 ` +
+            `{ waitedSeconds=${Math.ceil(waitedMs / 1_000)} }`,
+        );
         await page.bringToFront().catch(() => undefined);
         await page.waitForTimeout(2_000);
         return waitedMs;
@@ -104,10 +129,22 @@ export async function waitForTaobaoHumanVerification(
         );
         await page.bringToFront().catch(() => undefined);
         await options.onHumanVerificationRequired?.({ pages: targets });
+        const opts: SimulateOffsetSlideOptions = {
+          thumbSelector: "#nc_1_n1z",
+          trackSelector: "#nc_1_n1t",
+          ratio: 0.9,
+          steps: 36,
+          maxOffsetY: 12,
+        };
+
+        await simulateOffsetSlide(page, opts);
       } else if (Date.now() - lastHeartbeatAt >= 30_000) {
         lastHeartbeatAt = Date.now();
-        log(options, `[taobao-drama] 仍在等待人工完成淘宝验证，完成后将自动恢复当前步骤 ` +
-          `{ waitedSeconds=${Math.ceil((Date.now() - startedAt) / 1_000)} }`);
+        log(
+          options,
+          `[taobao-drama] 仍在等待人工完成淘宝验证，完成后将自动恢复当前步骤 ` +
+            `{ waitedSeconds=${Math.ceil((Date.now() - startedAt) / 1_000)} }`,
+        );
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -133,10 +170,7 @@ export async function runWithTaobaoVerificationRetry<T>(
     const monitor = (async () => {
       while (monitoring && !page.isClosed()) {
         if ((await taobaoVerificationTargets(page)).length > 0) verificationSeen = true;
-        await Promise.race([
-          new Promise((resolve) => setTimeout(resolve, 250)),
-          stopSignal,
-        ]);
+        await Promise.race([new Promise((resolve) => setTimeout(resolve, 250)), stopSignal]);
       }
     })();
     try {

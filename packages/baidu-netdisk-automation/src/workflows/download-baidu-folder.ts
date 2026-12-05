@@ -1,3 +1,4 @@
+import { extractBaiduShareArchive } from "./extract-share-archive.js";
 import { isMaterialImageName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
 import { normalizeBaiduMd5 } from "../domain/file-checksum.js";
@@ -1444,7 +1445,9 @@ export async function saveShareToOwnNetdisk(
     fallbackRoots: htmlFileList, onFailure: (message) => shareListAttempts.push(message),
   });
   const shareDirectoryCache = createDirectoryCache(shareReader.load);
-  const fetchShareFileList = (dir = "/") => shareDirectoryCache.get(normalizeDir(dir));
+  const extractedPaths = [];
+  const isExtracted = path => extractedPaths.some(root => path === root || path.startsWith(root + "/"));
+  const fetchShareFileList = (dir = "/") => isExtracted(dir) ? listOwnDir(dir) : shareDirectoryCache.get(normalizeDir(dir));
   let apiFileList;
   try {
     apiFileList = await fetchShareFileList();
@@ -1456,25 +1459,12 @@ export async function saveShareToOwnNetdisk(
   }
   // A successful empty root is authoritative; do not resurrect old HTML files.
   const fileList = apiFileList ?? htmlFileList;
-  const transferableFiles = fileList.filter((item) => Boolean(fileFsIdOf(item)));
+  let transferableFiles = fileList.filter((item) => Boolean(fileFsIdOf(item)));
   if (transferableFiles.length === 0) {
     throw new Error(
       "分享页没有解析到可转存文件元数据，无法保存到我的网盘。share/list=" +
         shareListAttempts.slice(-5).join(" | ")
     );
-  }
-  if (transferableFiles.every((item) => Number(item?.isdir ?? item?.is_dir ?? 0) !== 1
-      && /[.](?:zip|rar|7z)$/i.test(fileNameOf(item)))) {
-    throw new Error("BAIDU_NETDISK_ARCHIVE_REQUIRES_EXTRACTION: 分享内容是压缩包，当前自动化需要解压后的素材目录。请先解压到网盘目录并使用该目录的分享链接后重试");
-  }
-  const sourceNames = transferableFiles.map(fileNameOf).filter(Boolean);
-  const sourceName =
-    sourceNames.find((name) => name === expectedName) ||
-    sourceNames.find((name) => name.includes(expectedName) || expectedName.includes(name)) ||
-    sourceNames[0] ||
-    expectedName;
-  if (shouldUseSourceName && sourceNames.length === 1 && sourceName) {
-    expectedName = sourceName;
   }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const attempts = [];
@@ -1552,77 +1542,6 @@ export async function saveShareToOwnNetdisk(
     throw new Error("我的网盘目录分页超出安全上限，已停止转存：" + normalizedDir);
   });
   const listOwnDir = (dir, forceRefresh = false) => ownDirectoryCache.get(normalizeDir(dir), forceRefresh);
-  const safeExpectedName = safeFileName(
-    String(expectedName || sourceName || "百度网盘资源"),
-    { fallback: "百度网盘资源", maxLength: 180, replacement: "_" },
-  );
-  const topLevelDirectories = transferableFiles.filter(itemIsDir);
-  const wrapperCandidate = transferableFiles.length === 1 && topLevelDirectories.length === 1
-    ? topLevelDirectories[0]
-    : undefined;
-  const wrapperName = wrapperCandidate ? fileNameOf(wrapperCandidate) : "";
-  const shareHasDramaWrapper = Boolean(
-    wrapperCandidate && !isGenericMaterialDirectoryName(wrapperName),
-  );
-  let desiredItems = shareHasDramaWrapper
-    ? await fetchShareFileList(itemPath(wrapperCandidate))
-    : transferableFiles;
-  desiredItems = desiredItems.filter((item) => Boolean(fileFsIdOf(item)));
-  if (desiredItems.length === 0) {
-    throw new Error(
-      shareHasDramaWrapper
-        ? "分享中的剧名目录为空或无法读取：" + itemPath(wrapperCandidate)
-        : "分享根目录没有可转存素材",
-    );
-  }
-  // Inspect the share before any write. Cover-only jobs must never transfer a
-  // directory: it can contain every episode even when video downloads are off.
-  const posterTransferPlan = [];
-  if (${JSON.stringify(options.posterFilesOnly ?? false)}) {
-    const select = ${selectBaiduPosterCandidates.toString()};
-    const pending = [{ entries: desiredItems, relative: "", name: shareHasDramaWrapper ? wrapperName : safeExpectedName, depth: 0 }];
-    const visited = new Set();
-    const unavailableDirectories = [];
-    while (pending.length) {
-      const current = pending.shift();
-      if (current.depth > 20 || visited.size > 2000) throw new Error("封面分享目录超出扫描安全上限");
-      const images = current.entries.filter(entry => !itemIsDir(entry) && /\\.(?:png|jpe?g|bmp|webp)$/i.test(fileNameOf(entry)));
-      const excluded = /权属|工程|制作证明|截图/i.test(current.relative);
-      const selected = select({ imageNames: images.map(fileNameOf), directoryName: current.name,
-        relativeDirectoryPath: current.relative, isResourceRoot: current.depth === 0,
-        excludedScope: excluded, allowUnlabelledCandidates: true, allowNamedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
-        allowGeneratedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
-        resourceNames: [expectedName, sourceName, wrapperName].filter(Boolean) });
-      for (const image of images) if (selected.names.includes(fileNameOf(image)))
-        posterTransferPlan.push({ source: image, relative: current.relative, kind: selected.kind });
-      for (const entry of current.entries.filter(itemIsDir)) {
-        const entryPath = itemPath(entry);
-        if (visited.has(entryPath)) continue;
-        visited.add(entryPath);
-        try {
-          pending.push({ entries: await fetchShareFileList(entryPath),
-            relative: [current.relative, fileNameOf(entry)].filter(Boolean).join("/"), name: fileNameOf(entry), depth: current.depth + 1 });
-        } catch (error) {
-          // A single stale child need not hide named covers in its siblings.
-          // Propagate account, verification, transport and other failures.
-          if (!/errno=-9(?:[^0-9]|$)/.test(String(error))) throw error;
-          unavailableDirectories.push(entryPath);
-        }
-      }
-    }
-    if (unavailableDirectories.length) {
-      const detail = "分享目录未查全（errno=-9）：" + unavailableDirectories.slice(0, 8).join("、");
-      if (!posterTransferPlan.some(item => item.kind === "named")) throw new Error(detail);
-      console.log("[baidu] " + detail + "；其余目录已发现明确命名的封面");
-    }
-    const ranks = { named: 0, directory: 1, title: 2, content: 3, root: 3, generated: 3, unlabelled: 3 };
-    const bestRank = Math.min(...posterTransferPlan.map(item => ranks[item.kind] ?? 99));
-    for (let index = posterTransferPlan.length - 1; index >= 0; index--)
-      if ((ranks[posterTransferPlan[index].kind] ?? 99) !== bestRank) posterTransferPlan.splice(index, 1);
-    if (!posterTransferPlan.length) throw new Error("分享中未发现封面候选，未转存任何原始资源");
-    desiredItems = posterTransferPlan.filter(item => !item.relative).map(item => item.source);
-  }
-
   const sekey =
     localStorage.getItem(surl + "_bdclnd") ||
     (document.cookie.match(/(?:^|; )BDCLND=([^;]+)/) || [])[1] ||
@@ -1679,7 +1598,7 @@ export async function saveShareToOwnNetdisk(
   });
   const searchOwnItems = async (name) => {
     try {
-      return await ownSearchCache.get(String(name));
+      return (await ownSearchCache.get(String(name))).filter(item => !itemPath(item).startsWith("/DramaBridge云解压/"));
     } catch (error) {
       if (/8001|8011|BAIDU_NETDISK_RISK/.test(String(error?.message || error))) throw error;
       // Global search is only an optional reuse aid. If it is unavailable,
@@ -1745,7 +1664,7 @@ export async function saveShareToOwnNetdisk(
     const targetPath = joinPath(normalizedDestinationDir, name);
     const params = new URLSearchParams({
       opera: "copy",
-      async: "2",
+      async: itemIsDir(source) ? "0" : "2",
       onnest: "fail",
       channel: "chunlei",
       web: "1",
@@ -1800,7 +1719,7 @@ export async function saveShareToOwnNetdisk(
     const allowedCover = ${JSON.stringify(options.videoRecreation ?? false)}
       && materialKind === "cover" && destinationDir.endsWith("/封面")
       && /\\.(png|jpg|jpeg|webp)$/i.test(name);
-    if (${JSON.stringify(options.normalizedVideoEpisodeCount ?? 0)} > 0
+    if (materialKind !== "archive" && ${JSON.stringify(options.normalizedVideoEpisodeCount ?? 0)} > 0
       && (itemIsDir(source) || (!/\\.(?:mp4|mov)$/i.test(name) && !allowedCover))) {
       throw new Error("视频转存模式仅支持 MP4/MOV 视频及指定封面，禁止转存目录或其他文件：" + name);
     }
@@ -1814,6 +1733,9 @@ export async function saveShareToOwnNetdisk(
       return { item: existing, transferred: false };
     }
 
+    if (isExtracted(itemPath(source))) {
+      return { item: await copyOwnFileToDestination(source, destinationDir, name), transferred: true };
+    }
     const transferBody = new URLSearchParams({
       fsidlist: JSON.stringify([fileFsIdOf(source)]),
       path: normalizeDir(destinationDir),
@@ -1934,6 +1856,101 @@ export async function saveShareToOwnNetdisk(
     }
     throw new Error("保存分享到网盘失败：转存重试流程异常结束；目标=" + joinPath(destinationDir, name));
   };
+  const expandedRoots = [];
+  for (const entry of transferableFiles) {
+    if (!itemIsDir(entry) && /[.](?:zip|rar|7z)$/i.test(fileNameOf(entry))) {
+      const __name = value => value;
+      const extracted = await (${extractBaiduShareArchive.toString()})(entry, {
+        name: fileNameOf(entry), shareId, token, list: listOwnDir, create: createOwnDirectory,
+        transfer: (archive, dir) => transferOne(archive, dir, "archive"), request: jsonFetch, wait: sleep,
+      });
+      extractedPaths.push(itemPath(extracted));
+      expandedRoots.push(extracted);
+    } else expandedRoots.push(entry);
+  }
+  transferableFiles = expandedRoots;
+  if (extractedPaths.length && new Set(transferableFiles.map(fileNameOf)).size !== transferableFiles.length)
+    throw new Error("解压后的顶层素材存在重名，无法合并");
+  const sourceNames = transferableFiles.map(fileNameOf).filter(Boolean);
+  const sourceName =
+    sourceNames.find((name) => name === expectedName) ||
+    sourceNames.find((name) => name.includes(expectedName) || expectedName.includes(name)) ||
+    sourceNames[0] ||
+    expectedName;
+  if (shouldUseSourceName && sourceNames.length === 1 && sourceName) {
+    expectedName = sourceName;
+  }
+  const safeExpectedName = safeFileName(
+    String(expectedName || sourceName || "百度网盘资源"),
+    { fallback: "百度网盘资源", maxLength: 180, replacement: "_" },
+  );
+  const topLevelDirectories = transferableFiles.filter(itemIsDir);
+  const wrapperCandidate = transferableFiles.length === 1 && topLevelDirectories.length === 1
+    ? topLevelDirectories[0]
+    : undefined;
+  const wrapperName = wrapperCandidate ? fileNameOf(wrapperCandidate) : "";
+  const shareHasDramaWrapper = Boolean(
+    wrapperCandidate && !isGenericMaterialDirectoryName(wrapperName),
+  );
+  let desiredItems = shareHasDramaWrapper
+    ? await fetchShareFileList(itemPath(wrapperCandidate))
+    : transferableFiles;
+  desiredItems = desiredItems.filter((item) => Boolean(fileFsIdOf(item)));
+  if (desiredItems.length === 0) {
+    throw new Error(
+      shareHasDramaWrapper
+        ? "分享中的剧名目录为空或无法读取：" + itemPath(wrapperCandidate)
+        : "分享根目录没有可转存素材",
+    );
+  }
+  // Inspect the share before any write. Cover-only jobs must never transfer a
+  // directory: it can contain every episode even when video downloads are off.
+  const posterTransferPlan = [];
+  if (${JSON.stringify(options.posterFilesOnly ?? false)}) {
+    const select = ${selectBaiduPosterCandidates.toString()};
+    const pending = [{ entries: desiredItems, relative: "", name: shareHasDramaWrapper ? wrapperName : safeExpectedName, depth: 0 }];
+    const visited = new Set();
+    const unavailableDirectories = [];
+    while (pending.length) {
+      const current = pending.shift();
+      if (current.depth > 20 || visited.size > 2000) throw new Error("封面分享目录超出扫描安全上限");
+      const images = current.entries.filter(entry => !itemIsDir(entry) && /\\.(?:png|jpe?g|bmp|webp)$/i.test(fileNameOf(entry)));
+      const excluded = /权属|工程|制作证明|截图/i.test(current.relative);
+      const selected = select({ imageNames: images.map(fileNameOf), directoryName: current.name,
+        relativeDirectoryPath: current.relative, isResourceRoot: current.depth === 0,
+        excludedScope: excluded, allowUnlabelledCandidates: true, allowNamedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
+        allowGeneratedInExcludedScope: excluded && !/ai制作证明/i.test(current.relative),
+        resourceNames: [expectedName, sourceName, wrapperName].filter(Boolean) });
+      for (const image of images) if (selected.names.includes(fileNameOf(image)))
+        posterTransferPlan.push({ source: image, relative: current.relative, kind: selected.kind });
+      for (const entry of current.entries.filter(itemIsDir)) {
+        const entryPath = itemPath(entry);
+        if (visited.has(entryPath)) continue;
+        visited.add(entryPath);
+        try {
+          pending.push({ entries: await fetchShareFileList(entryPath),
+            relative: [current.relative, fileNameOf(entry)].filter(Boolean).join("/"), name: fileNameOf(entry), depth: current.depth + 1 });
+        } catch (error) {
+          // A single stale child need not hide named covers in its siblings.
+          // Propagate account, verification, transport and other failures.
+          if (!/errno=-9(?:[^0-9]|$)/.test(String(error))) throw error;
+          unavailableDirectories.push(entryPath);
+        }
+      }
+    }
+    if (unavailableDirectories.length) {
+      const detail = "分享目录未查全（errno=-9）：" + unavailableDirectories.slice(0, 8).join("、");
+      if (!posterTransferPlan.some(item => item.kind === "named")) throw new Error(detail);
+      console.log("[baidu] " + detail + "；其余目录已发现明确命名的封面");
+    }
+    const ranks = { named: 0, directory: 1, title: 2, content: 3, root: 3, generated: 3, unlabelled: 3 };
+    const bestRank = Math.min(...posterTransferPlan.map(item => ranks[item.kind] ?? 99));
+    for (let index = posterTransferPlan.length - 1; index >= 0; index--)
+      if ((ranks[posterTransferPlan[index].kind] ?? 99) !== bestRank) posterTransferPlan.splice(index, 1);
+    if (!posterTransferPlan.length) throw new Error("分享中未发现封面候选，未转存任何原始资源");
+    desiredItems = posterTransferPlan.filter(item => !item.relative).map(item => item.source);
+  }
+
   const itemsConflict = async (source, target) => {
     if (!compatibleItem(source, target)) return true;
     if (!itemIsDir(source)) return false;

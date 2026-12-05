@@ -37,14 +37,14 @@ export function PinduoduoScriptAiPage() {
   const [showEvidence, setShowEvidence] = useState(false);
   const running = task.status === "running";
   useEffect(() => {
-    if (repairInput?.reviewUrl && !running) { setUrl(repairInput.reviewUrl); setInstructions(repairInput.reviewInstructions ?? ""); }
+    if (repairInput?.reviewUrl) { setUrl(repairInput.reviewUrl); setInstructions(repairInput.reviewInstructions ?? ""); }
   }, [location.key]);
   const locked = loading || busy || running;
   const selected = models.find(model => model.id === config.model);
   const result = task.result?.sourceUrl === url.trim() ? task.result : undefined;
   const validUrl = (() => { try { const value = new URL(url.trim()); return ["http:", "https:"].includes(value.protocol) && !value.username && !value.password; } catch { return false; } })();
   const currentStep = [...task.steps].reverse().find(step => step.status === "running");
-  const statusText = running ? currentStep?.title || "正在准备分析" : task.status === "completed" ? "分析已完成" : task.status === "cancelled" ? "任务已取消" : task.status === "failed" ? "分析未完成" : "准备分析";
+  const statusText = running ? currentStep?.title || "正在准备分析" : task.status === "completed" ? (task.steps.some(step => step.id === "report" && step.status === "warning") ? "已保存分段分析" : "分析已完成") : task.status === "cancelled" ? "任务已取消" : task.status === "failed" ? "分析未完成" : "准备分析";
   const title = url.trim() ? (() => { try { return new URL(url.trim()).hostname; } catch { return "视频链接"; } })() : "视频链接";
 
   async function loadModels() {

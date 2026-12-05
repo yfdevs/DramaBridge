@@ -5,6 +5,9 @@ import path from "node:path";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import {
   evaluateCommercialPosterTextValidation,
+  isMissingLocalEpisodeDirectoryError,
+  isNonRetryableBaiduNetdiskResourceError,
+  releaseLocalMaterial,
   listLocalPosterImages,
   prepareCroppedImageVariant,
   readImageDimensions,
@@ -128,6 +131,61 @@ export function baiduDramaLocalRoot(options: BaiduDramaRuntimeOptions) {
   const root = options.localEpisodeVideoRoot?.trim();
   if (!root) throw new Error("BAIDU_DRAMA_LOCAL_VIDEO_ROOT_REQUIRED");
   return root;
+}
+
+export async function ensureNetdiskResource(
+  task: ClaimedBaiduDramaTask,
+  options: BaiduDramaRuntimeOptions,
+) {
+  const shareText = task.playlet.baiduPanResourceLink?.trim();
+  if (!shareText) return;
+  if (!options.ensureBaiduNetdiskResource) {
+    throw new Error("任务包含百度网盘链接，但百度短剧运行时未接入网盘下载能力");
+  }
+  const maxAttempts = Math.max(0, options.baiduNetdiskDownloadRetryAttempts ?? 3) + 1;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await options.ensureBaiduNetdiskResource({
+        shareText,
+        resourceName: baiduDramaResourceName(task),
+        localEpisodeVideoRoot: baiduDramaLocalRoot(options),
+        episodeCount: task.playlet.episodeCount,
+        requiredPosterImages: 1,
+        posterFallback: {
+          title: task.playlet.title,
+          summary: task.playlet.summary,
+        },
+      });
+    } catch (error) {
+      lastError = error;
+      if (isNonRetryableBaiduNetdiskResourceError(error) || attempt === maxAttempts) break;
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+    }
+  }
+  throw lastError;
+}
+
+export async function withBaiduEpisodeDirectoryRecovery<T>(
+  task: ClaimedBaiduDramaTask,
+  options: BaiduDramaRuntimeOptions,
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!isMissingLocalEpisodeDirectoryError(error)) throw error;
+    if (!task.playlet.baiduPanResourceLink?.trim()) {
+      throw new Error(`[baidu-episode-source-missing] 本地剧集目录不存在，任务缺少用于补下载的百度网盘链接：${task.originalTitle}`, { cause: error });
+    }
+  }
+  log(options, "[baidu-drama] 本地剧集目录缺失，正在从任务网盘链接补下载", { accountTaskId: task.accountTaskId }, "resources");
+  const resource = await ensureNetdiskResource(task, options);
+  try {
+    return await operation();
+  } finally {
+    releaseLocalMaterial(resource);
+  }
 }
 
 function remoteMaterialExtension(url: URL, contentType: string | null) {
@@ -524,11 +582,11 @@ export async function prepareBaiduDramaResources(
   task.playlet.qualification.proofFiles = qualificationProofFiles;
   task.playlet.productionCost.proofFiles = costProofFiles;
   task.playlet.commitmentFiles = commitmentFiles;
-  await validateLocalEpisodeVideos({
+  await withBaiduEpisodeDirectoryRecovery(task, options, () => validateLocalEpisodeVideos({
     localEpisodeVideoRoot,
     resourceName,
     episodeCount: task.playlet.episodeCount,
-  });
+  }));
   const posters = await listLocalPosterImages({
     root: localEpisodeVideoRoot,
     resourceName,

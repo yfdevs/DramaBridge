@@ -16,8 +16,8 @@ export function youtubeOverallProgress(task:YoutubeTask){
   const stage=youtubeTaskStage(task);
   let done=task.status==="completed"?steps.length:
     task.status==="queued"||stage==="authorizing"?0:
-    task.status==="downloading"||stage==="downloading"?(upload?1:0):
-    task.status==="uploading"||stage==="uploading"||stage==="thumbnail"?steps.length-1:
+    task.status==="downloading"||stage==="downloading"||stage==="waiting_download"||stage==="waiting"?(upload?1:0):
+    task.status==="uploading"||stage==="uploading"||stage==="waiting_upload"||stage==="waiting_upload_retry"||stage==="thumbnail"?steps.length-1:
     task.status==="processing"||(stage&&stage!=="queued")?(upload?2:1):0;
   done=Math.max(0,Math.min(steps.length,done));
   const total=task.result?.episodeCount??task.progress?.episodeCount??0;
@@ -75,15 +75,25 @@ export function youtubeTaskPercent(task: YoutubeTask): number | null {
     : null;
 }
 
-export function youtubeTaskElapsed(task: YoutubeTask): number | undefined {
+export function youtubeWorkingStage(stage: string) {
+  return !["queued", "waiting", "completed", "paused", "cancelled", "failed", "deleted"].includes(stage) && !stage.startsWith("waiting_");
+}
+
+export function youtubeTaskElapsed(task: YoutubeTask, running = true): number | undefined {
+  if (!task.timings?.stages && !task.timings?.active) {
+    const stage = youtubeTaskStage(task);
+    return stage && youtubeWorkingStage(stage) && task.status !== "waiting" ? task.progress?.elapsedSeconds : undefined;
+  }
+  let total = 0;
+  for (const [stage, timing] of Object.entries(task.timings.stages ?? {})) {
+    if (youtubeWorkingStage(stage) && Number.isFinite(timing.elapsedSeconds)) total += Math.max(0, timing.elapsedSeconds);
+  }
   const active = task.timings?.active;
-  const started = active?.startedAt && Date.parse(active.startedAt);
-  return typeof started === "number" &&
-    Number.isFinite(started) &&
-    active?.stage ===
-      (task.progress?.stage ?? (task.status === "processing" ? "preparing" : undefined))
-    ? Math.max(0, (Date.now() - started) / 1000)
-    : task.progress?.elapsedSeconds;
+  if (active && youtubeWorkingStage(active.stage) && ["processing","downloading","uploading"].includes(task.status)) {
+    const seconds = ((running ? Date.now() : Date.parse(task.updated)) - Date.parse(active.startedAt)) / 1000;
+    if (Number.isFinite(seconds)) total += Math.max(0, seconds);
+  }
+  return total;
 }
 
 export function youtubeBytes(value: number) {

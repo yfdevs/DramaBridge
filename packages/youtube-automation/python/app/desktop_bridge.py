@@ -128,7 +128,10 @@ class DesktopWorker(vox.Worker):
                                    accountId=task['payload'].get('accountId', 'default')), timeout=180)
 
     def apply_browser_rights(self, task, video_id):
-        call_parent('browser', dict(action='rights', taskId=task['id'], videoId=video_id,
+        result = self.store.get(task['id']).get('result') or {}
+        episode_title = next((row.get('title') for row in result.get('episodes', [])
+                              if row.get('videoUrl') == f'https://youtu.be/{video_id}'), None)
+        call_parent('browser', dict(action='rights', **({'episodeTitle': episode_title} if episode_title else {}), taskId=task['id'], videoId=video_id,
                                    accountId=task['payload'].get('accountId', 'default')), timeout=420)
 
     def upload_browser(self, task, request):
@@ -138,7 +141,8 @@ class DesktopWorker(vox.Worker):
             raise ValueError('上传文件不属于当前任务')
         # Electron independently verifies the file belongs to this task's workspace.
         return call_parent('browser', dict(action='upload', taskId=task['id'],
-            accountId=task['payload']['accountId'], upload=request), timeout=86400)
+            accountId=task['payload']['accountId'], upload={**request, 'rightsManagement': task['payload'].get('rightsManagement', False),
+                'episode': task['payload']['mode'] in vox.EPISODE_MODES}), timeout=86400)
 
     def check_pipeline_space(self):
         if self.disk_failure.is_set():

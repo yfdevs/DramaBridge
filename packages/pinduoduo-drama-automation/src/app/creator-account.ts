@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { parsePinduoduoRead, PinduoduoReadError } from "../shared/read-response.js";
 import type { BrowserContext, Page, Response } from "playwright";
 import { z } from "zod";
 import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
@@ -22,6 +24,8 @@ const creatorListSchema = z.object({
     page_size: z.number().int().positive(),
   }),
 });
+
+export class SignedCreatorListUnavailable extends PinduoduoReadError {}
 
 export type PinduoduoCreatorAccount = z.infer<typeof creatorSchema>;
 
@@ -80,25 +84,43 @@ export async function resolvePinduoduoCreator(
     void agencyResponse?.catch(() => undefined);
     await page.goto(PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
     if (loginResponse) {
-      const payload = z.object({ success: z.literal(true), result: z.object({ user_name: z.string() }) }).parse(await (await loginResponse).json());
+      const payload = parsePinduoduoRead(z.object({ success: z.literal(true), result: z.object({ user_name: z.string() }) }), await (await loginResponse).json(), "读取登录账号");
       const loginName = payload.result.user_name.trim();
       if (/^[\d*]+$/.test(loginName)) {
         assertPinduoduoLoginPhone(loginName, options.accountPhone!);
       } else {
         // user_name can be a nickname. Confirm the institution and exact creator instead.
-        const agency = z.object({ success: z.literal(true), result: z.object({ agency_name: z.string().trim().min(1) }) })
-          .parse(await (await agencyResponse!).json());
+        const agency = parsePinduoduoRead(
+          z.object({ success: z.literal(true), result: z.object({ agency_name: z.string().trim().min(1) }) }),
+          await (await agencyResponse!).json(), "核对机构信息",
+        );
         if (!options.accountProfileName?.trim() || agency.result.agency_name !== options.accountProfileName.trim() || !options.config?.creatorName?.trim()) {
           throw new Error("当前拼多多机构与后端账号配置不一致，或缺少创作者名称，请核对机构与创作者配置后重新启动");
         }
       }
     }
     let previousPage = 0;
+    let retries = 0;
     while (true) {
       options.signal?.throwIfAborted();
       const response = await responsePromise;
       if (!response.ok()) throw new Error(`获取拼多多主播列表失败：HTTP ${response.status()}`);
-      const { result } = creatorListSchema.parse(await response.json());
+      let data: z.infer<typeof creatorListSchema>;
+      try {
+        data = parsePinduoduoRead(creatorListSchema, await response.json(), "读取签约达人列表");
+      } catch (error) {
+        if (!(error instanceof PinduoduoReadError) || error.code !== "1050001" || previousPage) throw error;
+        if (retries >= 2) throw new SignedCreatorListUnavailable(error.code, "读取签约达人列表", "系统异常");
+        retries++;
+        log(options, "warn", "runtime", "读取签约达人列表暂时失败，正在重试", { code: error.code, attempt: retries });
+        await delay(1500 * retries, undefined, { signal: options.signal });
+        responsePromise = Promise.all([
+          page.waitForResponse(isCreatorListResponse, { timeout: 30000 }),
+          page.reload({ waitUntil: "domcontentloaded" }),
+        ]).then(([list]) => list);
+        continue;
+      }
+      const { result } = data;
       if (result.page !== previousPage + 1) throw new Error("拼多多主播列表分页异常，已停止选择主播");
       previousPage = result.page;
       for (const creator of result.model) creators.set(String(creator.anchor_uid), creator);

@@ -1,4 +1,4 @@
-import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { withAiFailureMaterials, formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { log } from "../shared/logger.js";
@@ -121,7 +121,9 @@ export async function reportTaobaoAccountTaskApi(options: { apiBaseUrl: string; 
   if (!options.report.success && (!options.report.failStage || !options.report.errorMessage?.trim())) {
     throw new Error("TAOBAO_DRAMA_REPORT_INVALID: 失败上报必须包含失败阶段和错误原因");
   }
-  const report = options.report;
+  const report = options.report.success ? options.report : {
+    ...options.report, resultJson: await withAiFailureMaterials(options.report.errorMessage, options.report.resultJson),
+  };
   const payload = reportResponseSchema.parse(await client(options.apiBaseUrl, options.client).post("/dramaAiRpa/taobao/rpa/report", report));
   assertSuccess(payload, "TAOBAO_DRAMA_ACCOUNT_TASK_REPORT_FAILED");
   if (payload.data !== true) throw new TaobaoApiBusinessError(-1, "后台没有确认接收结果（data 非 true），请人工核实", "TAOBAO_DRAMA_ACCOUNT_TASK_REPORT_FAILED");

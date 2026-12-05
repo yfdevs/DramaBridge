@@ -1,4 +1,4 @@
-import { parseAiJsonObject, type DramaAiClient } from "@dramabridge/ai";
+import { snapshotAiFailureMaterials, parseAiJsonObject, type DramaAiClient } from "@dramabridge/ai";
 import { cinematicPosterArtDirection } from "@dramabridge/media-assets";
 import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -22,7 +22,7 @@ const targets = {
     height: 1080,
     label: "横版封面",
     title: true,
-    composition: "使用16:9横向主视觉构图，关键人物和冲突集中在中部安全区，底部预留剧名区域，人物面部和手部不得被裁切",
+    composition: "使用16:9横向构图，人物集中在中上部，下方居中排入完整剧名。标题四周留出边距，所有笔画都在画内，避开人物的脸和手",
   },
   portrait: {
     width: 770,
@@ -79,13 +79,16 @@ async function reviewCover(client: DramaAiClient, file: string, title: string, r
         temperature: 0,
       });
       reply = result.text;
-      return reviewReason(reply, requiresTitle, title);
+      const reason = reviewReason(reply, requiresTitle, title);
+      return reason ? { reason, reply, model: result.model } : undefined;
     } catch (error) {
       detail = reply ? `验图回复：${reply.trim().slice(0, 350)}` : error instanceof Error ? error.message : String(error);
       log(options, `${label}原图复核 ${attempt}/2 未得到明确结论：${detail}`);
     }
   }
-  throw new Error(`${label}验图未能确认，已保留原图，下次重试将继续验图。文件：${file}；${detail}`);
+  const materialId = await snapshotAiFailureMaterials([{ type: "file", path: file }]);
+  const evidence = JSON.stringify({ aiFailureMaterialId: materialId, 操作: "封面复核", 剧名: title, 提示词: rule });
+  throw new Error(`${label}验图未能确认，已保留原图，下次重试将继续验图。文件：${file}；${detail}\n【AI 请求内容开始】\n${evidence}\n【AI 请求内容结束】`);
 }
 
 async function generateCover(
@@ -108,6 +111,7 @@ async function generateCover(
     .update(options.aiImageModel)
     .update(kind)
     .update(COVER_PROMPT_VERSION)
+    .update(kind === "landscape" ? "typeset-title-v1" : "")
     .update(verifyTitle ? "verified-title-v1" : "")
     .update("generationSize" in target ? generationSize : "")
     .update(task.playlet.title)
@@ -130,6 +134,9 @@ async function generateCover(
   async function prepare() {
     if (await access(output).then(() => true, () => false)) return output;
     await mkdir(outputDir, { recursive: true });
+    const landscapeTitle = kind === "landscape"
+      ? `交付带标题的横版成品海报。请把「${task.playlet.title}」内的文字逐字绘入画面，作为唯一的大标题，只写一次。外层引号仅用于标明文字范围。`
+      : "";
     const titleRule = target.title
       ? [
           `画面必须清晰、完整、准确地展示中文剧名“${task.playlet.title}”；允许分行、竖排和标点调整，完整剧名只排一次`,
@@ -145,30 +152,36 @@ async function generateCover(
     );
     const pending = path.join(outputDir, "pending.jpg");
     const rejectionFile = path.join(outputDir, "last-rejected.txt");
+    let generationPrompt: string | undefined;
     let correction = await readFile(rejectionFile, "utf8").catch(() => "");
     for (let attempt = 1; attempt <= generationAttempts; attempt++) {
       if (!await access(pending).then(() => true, () => false)) {
         log(options, `[tencent-huolong-drama] generating AI ${kind} cover: attempt=${attempt}/${generationAttempts}`);
+        generationPrompt = [
+          landscapeTitle,
+          cinematicPosterArtDirection(),
+          `以参考封面中的人物身份、服饰、场景和整体美术风格为依据，重新构图生成腾讯火龙漫剧${target.label}`,
+          `目标成图比例和构图必须适配 ${target.width}×${target.height}；这是一张独立设计的版式，不是对其他尺寸封面的机械裁切`,
+          target.composition,
+          target.title
+            ? "除完整准确的剧名外，禁止出现任何其他文字；严格禁止出现地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案"
+            : "参考图只用于人物和画风。将剧名、字幕、角标、衣物印字、招牌和水印所在位置还原为自然的无字背景；不要预留标题框",
+          "严格禁止在画面中出现画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏或任何技术参数",
+          "不要添加其他作品名、随机乱码、联系方式、账号、广告引流、平台水印、二维码、边框、尺寸、分辨率、相机参数、操作按钮或伪界面",
+          landscapeTitle
+            ? "选用笔画清晰的中文海报标题字，字色与背景形成明显反差。在画面下方从左到右横排，长剧名可按阅读顺序换行。参考图即使没有文字，成图也必须写全剧名。"
+            : titleRule,
+          `剧情简介（仅作画面情境参考，勿排入画面）：${task.playlet.summary}`,
+          correction && `上张成图需要修正的问题（勿将以下说明绘入画面）：${correction}`,
+          landscapeTitle && `${correction ? "重绘时先排好标题，再安排人物和背景。" : ""}交付前逐字核对，缩略图上也要能直接读出「${task.playlet.title}」。`,
+        ].filter(Boolean).join("\n");
         const generated = await options.aiClient!.generateImage({
           model: options.aiImageModel,
           referenceImages: [{ type: "file", path: sourceFile }],
           size: generationSize,
           watermark: false,
           count: 1,
-          prompt: [
-            cinematicPosterArtDirection(),
-            `以参考封面中的人物身份、服饰、场景和整体美术风格为依据，重新构图生成腾讯火龙漫剧${target.label}`,
-            `目标成图比例和构图必须适配 ${target.width}×${target.height}；这是一张独立设计的版式，不是对其他尺寸封面的机械裁切`,
-            target.composition,
-            target.title
-              ? "除完整准确的剧名外，禁止出现任何其他文字；严格禁止出现地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案"
-              : "参考图只用于人物和画风。将剧名、字幕、角标、衣物印字、招牌和水印所在位置还原为自然的无字背景；不要预留标题框",
-            "严格禁止在画面中出现画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏或任何技术参数",
-            "不要添加其他作品名、随机乱码、联系方式、账号、广告引流、平台水印、二维码、边框、尺寸、分辨率、相机参数、操作按钮或伪界面",
-            titleRule,
-            `剧情简介（仅作画面情境参考，勿排入画面）：${task.playlet.summary}`,
-            correction && `上张成图需要修正的问题（勿将以下说明绘入画面）：${correction}`,
-          ].filter(Boolean).join("\n"),
+          prompt: generationPrompt,
         });
         const image = generated.images[0];
         if (!image?.data.length) throw new Error("TENCENT_HUOLONG_DRAMA_AI_COVER_EMPTY");
@@ -187,20 +200,26 @@ async function generateCover(
         }
       }
 
-      const rejection = verifyTitle
+      const review = verifyTitle
         ? await reviewCover(options.aiClient!, pending, task.playlet.title, target.title, target.label, options)
         : undefined;
-      if (!rejection) {
+      if (!review) {
         await rename(pending, output);
         return output;
       }
+      const rejection = review.reason;
       correction = rejection;
       const rejected = path.join(outputDir, "last-rejected.jpg");
       await rename(pending, rejected);
       await writeFile(rejectionFile, rejection, "utf8");
       log(options, `${target.label}未通过校验：${rejection}；原图：${rejected}`);
       if (attempt === generationAttempts) {
-        throw new Error(`${target.label}校验未通过：${rejection}；原图：${rejected}`);
+        const materialId = await snapshotAiFailureMaterials([
+          { type: "file", path: sourceFile }, { type: "file", path: rejected },
+        ]);
+        const evidence = JSON.stringify({ aiFailureMaterialId: materialId, 操作: "封面校验", 剧名: task.playlet.title,
+          生图模型: options.aiImageModel, 提示词: generationPrompt, 验图模型: review.model, 验图回复: review.reply, 原因: rejection });
+        throw new Error(`${target.label}校验未通过：${rejection}；原图：${rejected}\n【AI 请求内容开始】\n${evidence}\n【AI 请求内容结束】`);
       }
     }
     throw new Error("封面生成次数配置无效");

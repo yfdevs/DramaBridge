@@ -1,3 +1,4 @@
+import { snapshotAiFailureMaterials } from "./request-diagnostics.js";
 import type {
   AiJsonCompletionResult,
   DramaAiClient,
@@ -48,8 +49,12 @@ export async function analyzeImagesAsJson(
   options: ImageAnalysisOptions,
 ): Promise<AiJsonCompletionResult> {
   const result = await client.analyzeImages(options);
-  return {
-    ...result,
-    data: parseAiJsonObject(result.text),
-  };
+  try {
+    return { ...result, data: parseAiJsonObject(result.text) };
+  } catch (cause) {
+    const aiFailureMaterialId = await snapshotAiFailureMaterials(options.images);
+    const evidence = JSON.stringify({ aiFailureMaterialId, 操作: "图片分析回复解析", 模型: result.model,
+      提示词: options.prompt, 验图回复: result.text });
+    throw new Error(`DRAMA_AI_JSON_RESPONSE_INVALID\n【AI 请求内容开始】\n${evidence}\n【AI 请求内容结束】`, { cause });
+  }
 }

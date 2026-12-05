@@ -83,8 +83,8 @@ class MuteTests(unittest.TestCase):
                     patch.object(pipeline, 'merge_videos', side_effect=AssertionError('unexpected merge')):
                 outputs = pipeline._main_batch(source, args, root / 'work', root)
                 self.assertEqual(len(set(outputs)), 2)
-                self.assertEqual(uploads, [('ep1.mp4', outputs[0], '剧名-第1集'),
-                                           ('ep2.mp4', outputs[1], '剧名-第2集')])
+                self.assertEqual(uploads, [('ep1.mp4', outputs[0], '剧名 - 第1集 - MXS'),
+                                           ('ep2.mp4', outputs[1], '剧名 - 第2集 - MXS')])
                 self.assertEqual(pipeline._main_batch(source, args, root / 'work', root), [])
 
 

@@ -9,7 +9,7 @@ from contextvars import ContextVar
 
 PREFIX = "DRAMAVOX_EVENT "
 UPLOAD_STAGES = {"authorizing", "uploading", "thumbnail"}
-STAGES = {"preparing", "scanning", "muting", "compressing", "probing", "normalizing", "merging", "validating", "checking_timestamps", "extracting", "loading_model", "separating", "saving_audio", "remuxing", *UPLOAD_STAGES}
+STAGES = {"preparing", "scanning", "muting", "compressing", "probing", "normalizing", "merging", "validating", "checking_timestamps", "extracting", "loading_model", "separating", "saving_audio", "remuxing", "waiting_upload_retry", *UPLOAD_STAGES}
 PHASE_NAMES = {"queued": "排队等待", "downloading": "下载及重连", "preparing": "准备处理", "scanning": "扫描素材", "waiting_resources": "等待处理资源",
                "probing": "分析素材", "normalizing": "处理片段", "merging": "合并视频", "validating": "校验成片", "checking_timestamps": "校验时间轴",
                "extracting": "提取音轨", "loading_model": "加载分离模型", "separating": "人声分离",

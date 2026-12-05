@@ -15,7 +15,13 @@ async function invoke<T>(action: string, ...args: unknown[]): Promise<T> {
   if (!window.ipcRenderer) throw new Error("改剧采集仅在桌面应用内可用");
   return window.ipcRenderer.invoke(`pinduoduo-drama:repair:${action}`, ...args) as Promise<T>;
 }
+export type RepairQueueState = { running: boolean; message: string; completed: number; failed: number };
 export const pinduoduoRepairService = {
+  queueState: () => invoke<RepairQueueState>("queue-state"),
+  startQueue: (once: boolean, accountIds: string[]) => invoke<RepairQueueState>("queue-start", { once, accountIds }),
+  stopQueue: () => invoke<RepairQueueState>("queue-stop"),
+  editVideo: (key: string) => invoke<void>("edit-video", key),
+  analyze: (key: string, local: boolean) => invoke<{ reviewUrl: string } | null>("analyze", { key, local }),
   list: (input: { search?: string; status?: string; offset?: number }) => invoke<RepairList>("list", input),
   openTable: () => invoke<void>("open-table"),
   edit: (key: string, values: Record<string, string>) => invoke<void>("edit", { key, values }),

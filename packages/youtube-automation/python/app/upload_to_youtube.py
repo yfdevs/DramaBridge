@@ -122,8 +122,12 @@ def separation_signature(fast=False):
     return f"vocals-v2:htdemucs:shifts=1:overlap={0.1 if fast else 0.25}"
 
 
+def clean_processing_suffix(name: str) -> str:
+    return re.sub(r"[\s_-]+(?:静音版|人声版)$", "", name.strip()).rstrip() or name
+
+
 def default_title(path: Path) -> str:
-    return path.stem
+    return clean_processing_suffix(path.stem)
 
 
 def parse_args(argv=None):
@@ -146,13 +150,16 @@ def parse_args(argv=None):
     parser.add_argument("--no-upload", action="store_true", help="只分离重混，不上传")
     parser.add_argument("--batch", action="store_true", help="批量处理目录（输入是目录时自动启用）")
     parser.add_argument("--merge", action="store_true", help="批量处理后按集数顺序合并为一个全集视频")
-    parser.add_argument("--episodes", action="store_true", help="逐集处理并上传，标题使用剧名-第x集")
+    parser.add_argument("--episodes", action="store_true", help="逐集处理并上传，标题使用剧名 - 第x集 - MXS")
     parser.add_argument("--recursive", action="store_true", help="同时扫描输入目录中的子目录视频")
     parser.add_argument("--work-dir", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--task-id", help=argparse.SUPPRESS)
     parser.add_argument("--mute", action="store_true", help="移除音轨，可配合 --episodes 逐集处理")
     parser.add_argument("--compress", action="store_true", help="静音版使用高画质压缩")
+    parser.add_argument("--coordinate-stages", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.title:
+        args.title = clean_processing_suffix(args.title)
     if args.compress and not args.mute:
         parser.error("--compress 需要 --mute")
     return args
@@ -821,6 +828,12 @@ def get_authenticated_service(client_secret: Path, token_path: Path, allow_inter
     return youtube
 
 
+def wait_for_upload_retry(delay):
+    emit('waiting_upload_retry', message=f'等待 {delay} 秒后重试上传')
+    time.sleep(delay)
+    emit('uploading', message='正在恢复上传')
+
+
 def upload_video(youtube, file_path: Path, title: str, description: str,
                  tags: list[str], privacy: str, retries: int = 3, checkpoint_path: Path | None = None):
     """断点续传上传；5xx 网络错误重试（同一请求对象续传），返回 (video_id, 链接)。"""
@@ -902,7 +915,7 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
                 continue
             if e.resp.status >= 500 and attempt < retries - 1:
                 print(f"上传出错（HTTP {e.resp.status}），{2 ** attempt} 秒后重试…")
-                time.sleep(2 ** attempt)
+                wait_for_upload_retry(2 ** attempt)
                 continue
             try:
                 provider = json.loads(e.content).get('error', {})
@@ -919,7 +932,7 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
         except OSError as e:
             if attempt < retries - 1:
                 print(f"网络错误（{e}），{2 ** attempt} 秒后重试…")
-                time.sleep(2 ** attempt)
+                wait_for_upload_retry(2 ** attempt)
                 continue
             raise SystemExit(f"上传失败：网络连接错误（{e}）。请检查网络或代理设置"
                              "（可用 --proxy 指定代理，如 --proxy http://127.0.0.1:7890）")
@@ -1048,9 +1061,19 @@ def _batch_signature(videos: list[Path]) -> str:
     return hashlib.sha256(json.dumps(items, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def _get_youtube_service(args, script_dir: Path):
-    if getattr(args, 'browser_upload', False):
-        return None
+def request_stage(args, stage):
+    if not getattr(args, 'coordinate_stages', False):
+        return
+    print(f'DRAMAVOX_STAGE {stage}', flush=True)
+    if sys.stdin.readline().strip() != 'ready':
+        raise PipelineStopped('任务调度已停止')
+    ensure_running()
+
+
+def _get_youtube_service(args, script_dir: Path, current=None):
+    request_stage(args, 'upload')
+    if current is not None or getattr(args, 'browser_upload', False):
+        return current
     with timed_stage("authorizing", message="准备 YouTube 授权与连接"):
         client_secret = find_client_secret(args.client_secret, script_dir)
         validate_client_secret(client_secret)
@@ -1232,11 +1255,18 @@ def _main_batch(directory: Path, args, work_dir: Path, script_dir: Path):
             return merged
         youtube = _get_youtube_service(args, script_dir)
         _upload_processed_video(youtube, directory, merged, videos[0],
-                                args.title or f"{directory.name} 全集", args,
+                                args.title or f"{clean_processing_suffix(directory.name)} 全集", args,
                                 script_dir, work_dir, upload_key)
         return merged
 
     return _main_episodes(videos, args, work_dir, script_dir, directory.name)
+
+
+def episode_title(name, index):
+    suffix = f" - 第{index}集 - MXS"
+    name = re.sub(r"\s*-\s*MXS$", "", clean_processing_suffix(name), flags=re.IGNORECASE).rstrip()
+    name = clean_processing_suffix(name)
+    return name[:100 - len(suffix)].rstrip() + suffix
 
 
 def _main_episodes(videos, args, work_dir, script_dir, default_name):
@@ -1245,15 +1275,13 @@ def _main_episodes(videos, args, work_dir, script_dir, default_name):
     youtube = None
     total = len(videos)
     for index, video in enumerate(videos, 1):
-        suffix = f"-第{index}集"
-        title = (args.title or default_name)[:100 - len(suffix)] + suffix
+        title = episode_title(args.title or default_name, index)
         with progress_context(episodeIndex=index, episodeCount=total, episodeTitle=title,
                               episodeSource=video.name, etaScope='item'):
             emit('preparing', episodeStatus='queued', message=title)
     for index, video in enumerate(videos, 1):
         ensure_running()
-        suffix = f"-第{index}集"
-        title = (args.title or default_name)[:100 - len(suffix)] + suffix
+        title = episode_title(args.title or default_name, index)
         with progress_context(episodeIndex=index, episodeCount=total, episodeTitle=title,
                               episodeSource=video.name, etaScope='item'):
             try:
@@ -1266,6 +1294,8 @@ def _main_episodes(videos, args, work_dir, script_dir, default_name):
                     emit('preparing', 100, episodeStatus='skipped', videoUrl=f'https://youtu.be/{video_id}',
                          message='已上传，跳过本集')
                     continue
+                if index > 1 and not args.no_upload:
+                    request_stage(args, 'media')
                 emit('preparing', episodeStatus='processing', message=title)
                 if args.mute:
                     output = _process_muted(video, [video], args, work_dir, signature)
@@ -1273,8 +1303,7 @@ def _main_episodes(videos, args, work_dir, script_dir, default_name):
                     output = process_video(video, args, work_dir)
                 outputs.append(output)
                 if not args.no_upload:
-                    if youtube is None:
-                        youtube = _get_youtube_service(args, script_dir)
+                    youtube = _get_youtube_service(args, script_dir, youtube)
                     emit('uploading', 0, episodeStatus='uploading', message=title)
                     _upload_processed_video(youtube, video, output, video, title, args,
                                             script_dir, work_dir, key)

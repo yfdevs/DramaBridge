@@ -1,3 +1,4 @@
+import { withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import type { ClaimedAccountTask } from "../shared/types.js";
 import type { RpaFailStage } from "../shared/errors.js";
@@ -294,7 +295,7 @@ export async function reportClaimedTaskErrorApi(
   const requestPayload = {
     accountTaskId: errorReport.accountTaskId,
     failStage: errorReport.failStage,
-    resultJson: errorReport.resultJson ?? {},
+    resultJson: await withAiFailureMaterials(errorMessage, errorReport.resultJson) ?? {},
     errorMessage,
   };
   logger.info("fail callback request", {
@@ -304,7 +305,7 @@ export async function reportClaimedTaskErrorApi(
     failStage: errorReport.failStage,
     videoAccountId: errorReport.videoAccountId,
     errorMessage,
-    resultJson: requestPayload.resultJson,
+    resultJson: errorReport.resultJson,
   });
   const payload = await httpClient.post<TaskCallbackResponse>(url, requestPayload);
   logger.info("fail callback response", {
