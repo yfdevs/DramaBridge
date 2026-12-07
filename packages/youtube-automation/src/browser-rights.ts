@@ -11,7 +11,7 @@ export const youtubeRightsFields = [
   },
   {
     kind: "checkbox",
-    label: /^(启用 Content ID|开启 Content ID 匹配|打开 Content ID 匹配|Content ID 匹配|Enable Content ID matching)$/i,
+    label: /^(启用 Content ID(?: 匹配)?|开启 Content ID 匹配|打开 Content ID 匹配|Content ID 匹配|Enable Content ID matching)$/i,
     description: "Content ID 匹配",
   },
   {
@@ -49,8 +49,14 @@ function controlFor(scope: Page | Locator, field: RightsField) {
   if (field.kind !== "choice") return scope.getByRole(field.kind, { name: field.label });
   // Studio dropdowns can expose both the floating label and the current value as their name.
   const name = new RegExp(field.label.source.replace(/\$$/, "(?:$|\\s)"), "i");
-  return scope.getByRole("combobox", { name }).or(scope.getByRole("button", { name }))
-    .or(scope.locator("ytcp-dropdown-trigger:not([role])").filter({ has: ("page" in scope ? scope.page() : scope).getByText(field.label) }));
+  const page="page" in scope ? scope.page() : scope;
+  const named=page.getByRole("combobox",{name}).or(page.getByRole("button",{name}));
+  const candidates=scope.getByRole("combobox", { name }).or(scope.getByRole("button", { name }))
+    .or(scope.locator("ytcp-dropdown-trigger:not([role])").filter({ has: page.getByText(field.label) }));
+  // The same dropdown can expose both its host and inner container as buttons.
+  // Keep the innermost named control per subtree; unrelated duplicates remain
+  // separate and are rejected by oneVisible instead of silently taking first().
+  return candidates.filter({hasNot:page.locator(":scope *").and(named)});
 }
 
 async function visibleControl(page: Page, field: RightsField) {
@@ -74,11 +80,11 @@ async function choiceMatches(control: Locator, value: RegExp) {
 }
 
 const assetType = youtubeRightsFields[4];
-const assetTitleLabel = /^(?:(?:剧集|资产|视频)?标题|(?:Episode |Asset |Video )?Title)(?:\s*[（(](?:必填|required)[）)])?$/i;
+const assetTitleLabel = /^(?:添加|Add\s+)?(?:(?:剧集|资产|视频)?标题|(?:Episode |Asset |Video )?Title)(?:\s*[（(](?:必填|required)[）)])?$/i;
 
 async function syncAssetTitle(scope: Page | Locator, title: string, verifyOnly = false) {
-  const field = scope.getByRole("textbox", { name: assetTitleLabel }).filter({ visible: true });
-  await field.waitFor({state: "visible", timeout: 15_000});
+  const metadataTitle=scope.locator("ytcms-asset-metadata-editor #metadata-title-input textarea").filter({visible:true});
+  const field=await oneVisible(await metadataTitle.count()?metadataTitle:scope.getByRole("textbox",{name:assetTitleLabel}),"版权资产标题");
   const read = () => field.evaluate(node => node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement
     ? node.value : (node as HTMLElement).innerText);
   if (await read() === title) return;
@@ -120,21 +126,60 @@ async function selectRightsChoice(page: Page, locator: Locator, field: Extract<R
   if (!(await choiceMatches(locator, field.value))) throw new Error(`未能选中“${field.description}”`);
 }
 
-export async function setUploadAsset(page: Page, dialog: Locator, title?: string) {
+async function enableContentId(page:Page, locator:Locator, enabled: boolean) {
+  const checkbox=await oneVisible(locator,youtubeRightsFields[1].description);
+  if(await checkbox.isChecked() === enabled) return;
+  if(!await checkbox.isEnabled()) throw new Error("“Content ID 匹配”当前无法修改，请检查频道权限或页面中的提示");
+  if(await checkbox.evaluate(node=>node instanceof HTMLInputElement)) {
+    await checkbox.setChecked(enabled,{timeout:5_000});
+  } else {
+    // ytcp-checkbox-lit handles Space via onKeydown -> onTap, including its
+    // change/binding events. Its #checkbox-container can intercept pointer hits
+    // on the inner role=checkbox, causing click() to scroll/retry indefinitely.
+    // Use the component's supported keyboard interaction once, never force a
+    // pointer click or write aria-checked/checked directly.
+    await checkbox.focus({timeout:5_000});
+    if(!await checkbox.evaluate(node=>{
+      const root=node.getRootNode();
+      return (root instanceof Document||root instanceof ShadowRoot)&&root.activeElement===node;
+    })) throw new Error("Content ID 匹配未能取得键盘焦点，请先处理页面中的弹窗或提示");
+    await checkbox.press("Space",{timeout:5_000});
+  }
+  // Lit can replace the inner node asynchronously. Resolve the locator afresh
+  // and require the checked state instead of assuming key dispatch succeeded.
+  await checkbox.and(page.getByRole("checkbox",{checked:enabled})).waitFor({state:"visible",timeout:3_000});
+}
+
+export async function setUploadAsset(page: Page, dialog: Locator, title?: string, contentIdMatching = false) {
   const matching = controlFor(dialog, youtubeRightsFields[1]).filter({visible:true});
-  if (await matching.count() && !(await matching.isChecked())) await matching.click();
-  const asset = controlFor(dialog, assetType).filter({visible:true});
+  if (await matching.count()) await enableContentId(page,matching,contentIdMatching);
+  // Apply policy/ownership controls in the upload wizard when their step is
+  // visible. Later steps are visited by the upload runner, not a second pass.
+  for (const field of [youtubeRightsFields[0], youtubeRightsFields[2], youtubeRightsFields[3]]) {
+    if (field === youtubeRightsFields[2] && !contentIdMatching) continue;
+    const control = controlFor(dialog, field).filter({visible:true});
+    if (!await control.count()) continue;
+    const target = await oneVisible(control, field.description);
+    if (field.kind === "choice") {
+      if (!await choiceMatches(target, field.value)) await selectRightsChoice(page, target, field);
+    } else if (!await target.isChecked()) {
+      await target.click();
+      if (!await target.isChecked()) throw new Error(`未能选中“${field.description}”`);
+    }
+  }
+  let asset = controlFor(dialog, assetType).filter({visible:true});
   if (!(await asset.count()) && !(await matching.count())) return;
-  await asset.waitFor({state:"visible", timeout:15_000});
+  asset=await oneVisible(asset,assetType.description);
   if (!(await choiceMatches(asset, assetType.value))) await selectRightsChoice(page, asset, assetType);
   if (title) await syncAssetTitle(dialog, title);
 }
 
-async function verified(page: Page, episodeTitle?: string) {
+async function verified(page: Page, episodeTitle: string | undefined, contentIdMatching: boolean) {
   for (const field of youtubeRightsFields) {
+    if (field === youtubeRightsFields[2] && !contentIdMatching) continue;
     const locator = await visibleControl(page, field);
     if (
-      field.kind !== "choice"
+      field.kind === "checkbox" ? (await locator.isChecked()) !== contentIdMatching : field.kind !== "choice"
         ? !(await locator.isChecked())
         : !(await choiceMatches(locator, field.value))
     )
@@ -143,7 +188,7 @@ async function verified(page: Page, episodeTitle?: string) {
   if (episodeTitle) await syncAssetTitle(page, episodeTitle, true);
 }
 
-export async function applyYoutubeBrowserRights(page: Page, assertActive: () => Promise<void>, episodeTitle?: string) {
+export async function applyYoutubeBrowserRights(page: Page, assertActive: () => Promise<void>, episodeTitle?: string, contentIdMatching = false) {
   const target = new URL(page.url());
   if (
     target.origin !== "https://studio.youtube.com" ||
@@ -172,10 +217,13 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
   await openRights(true);
   const save = page.getByRole("button", { name: /^(保存|Save)$/i });
   for (const field of youtubeRightsFields) {
+    if (field === youtubeRightsFields[2] && !contentIdMatching) continue;
     await assertActive();
     checkVideo();
     const locator = await visibleControl(page, field);
-    if (field.kind !== "choice") {
+    if (field.kind === "checkbox") {
+      await enableContentId(page,locator,contentIdMatching);
+    } else if (field.kind !== "choice") {
       if (!(await locator.isChecked())) await locator.click();
     } else if (!(await choiceMatches(locator, field.value))) {
       await selectRightsChoice(page, locator, field);
@@ -183,7 +231,7 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
   }
   if (episodeTitle) await syncAssetTitle(page, episodeTitle);
   await assertActive();
-  await verified(page, episodeTitle);
+  await verified(page, episodeTitle, contentIdMatching);
   await save.waitFor({ state: "visible", timeout: 30_000 });
   checkVideo();
   if (await save.isEnabled()) {
@@ -203,5 +251,5 @@ export async function applyYoutubeBrowserRights(page: Page, assertActive: () => 
   await assertActive();
   await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
   await openRights();
-  await verified(page, episodeTitle);
+  await verified(page, episodeTitle, contentIdMatching);
 }

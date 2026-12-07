@@ -26,6 +26,11 @@ class BrowserRightsTests(unittest.TestCase):
         return self.store.create(dict(resourceName='test', shareText='https://pan.baidu.com/s/test', **values))
 
     def test_task_defaults_and_boolean_validation(self):
+        self.assertFalse(self.task(rightsManagement=True)['payload']['contentIdMatching'])
+        self.assertTrue(self.task(rightsManagement=True, contentIdMatching=True)['payload']['contentIdMatching'])
+        self.assertFalse(self.task(contentIdMatching=True)['payload']['contentIdMatching'])
+        with self.assertRaises(ValueError):
+            self.task(contentIdMatching='true')
         self.assertFalse(self.task()['payload']['rightsManagement'])
         self.assertTrue(self.task(rightsManagement=True)['payload']['rightsManagement'])
         with self.assertRaisesRegex(ValueError, '仅适用于浏览器'):
@@ -91,7 +96,7 @@ class BrowserRightsTests(unittest.TestCase):
             worker.finish_browser_rights(task)
             apply.assert_called_once_with(task, 'lmnopqrstuv')
 
-    def test_execute_only_runs_browser_after_upload_when_user_opted_in(self):
+    def test_execute_does_not_reopen_rights_after_upload(self):
         source = self.root / 'input.mp4'
         source.write_bytes(b'video')
         for enabled in (False, True):
@@ -108,7 +113,7 @@ class BrowserRightsTests(unittest.TestCase):
                         patch.object(worker, 'run_pipeline', side_effect=uploaded), \
                         patch.object(worker, 'apply_browser_rights', side_effect=lambda *_: events.append('browser')):
                     worker.execute(self.store.claim())
-                self.assertEqual(events, ['preflight', 'upload', 'browser'] if enabled else ['preflight', 'upload'])
+                self.assertEqual(events, ['preflight', 'upload'])
                 self.assertEqual(self.store.get(task['id'])['status'], 'completed')
 
     def test_browser_preflight_failure_stops_download_and_upload(self):
@@ -146,7 +151,7 @@ class BrowserRightsTests(unittest.TestCase):
         with patch.object(desktop_bridge, 'call_parent') as call:
             worker.check_browser_credentials(task)
             worker.apply_browser_rights(task, 'abcdefghijk')
-        self.assertEqual(call.call_args.args, ('browser', dict(action='rights', accountId=self.account_id,
+        self.assertEqual(call.call_args.args, ('browser', dict(action='rights', contentIdMatching=False, accountId=self.account_id,
             taskId=task['id'], videoId='abcdefghijk')))
         self.assertEqual(call.call_args.kwargs['timeout'], 420)
 

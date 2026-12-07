@@ -1,7 +1,7 @@
 import type { Frame, Page } from "playwright";
 import { log } from "../shared/logger.js";
 import type { TaobaoDramaRuntimeOptions } from "../shared/types.js";
-import simulateOffsetSlide, { type SimulateOffsetSlideOptions } from "../shared/sim.js";
+// import simulateOffsetSlide, { type SimulateOffsetSlideOptions } from "../shared/sim.js";
 
 const activeVerificationPrompt =
   /请拖动下方滑块完成验证|请按住滑块，拖动到最右边|通过验证以确保正常访问|请依次点击|请完成安全验证|请完成验证/;
@@ -129,15 +129,15 @@ export async function waitForTaobaoHumanVerification(
         );
         await page.bringToFront().catch(() => undefined);
         await options.onHumanVerificationRequired?.({ pages: targets });
-        const opts: SimulateOffsetSlideOptions = {
-          thumbSelector: "#nc_1_n1z",
-          trackSelector: "#nc_1_n1t",
-          ratio: 0.9,
-          steps: 36,
-          maxOffsetY: 12,
-        };
+        // const opts: SimulateOffsetSlideOptions = {
+        //   thumbSelector: "#nc_1_n1z",
+        //   trackSelector: "#nc_1_n1t",
+        //   ratio: 0.9,
+        //   steps: 36,
+        //   maxOffsetY: 12,
+        // };
 
-        await simulateOffsetSlide(page, opts);
+        // await simulateOffsetSlide(page, opts);
       } else if (Date.now() - lastHeartbeatAt >= 30_000) {
         lastHeartbeatAt = Date.now();
         log(

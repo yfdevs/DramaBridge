@@ -80,6 +80,7 @@ export type YoutubeTask = {
     channelId?: string;
     noUpload?: boolean;
     rightsManagement?: boolean;
+    contentIdMatching?: boolean;
   };
   progress?: {
     failure?: YoutubeTaskFailure;

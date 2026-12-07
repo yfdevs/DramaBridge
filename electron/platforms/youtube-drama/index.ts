@@ -190,6 +190,7 @@ function options() {
       taskId: string;
       videoId?: string;
       episodeTitle?: string;
+      contentIdMatching?: boolean;
       upload?: YoutubeBrowserUpload;
     }) => {
       const assertActive = async () => {
@@ -227,7 +228,8 @@ function options() {
         if (previous) {
           return browserSessions.withUpload(request.accountId, assertActive, async (page, channelId) => {
             runtime.browserProgress(request.taskId, 100, "正在核对上次上传的视频");
-            const result = await reconcileYoutubeUpload(page, channelId, previous.videoId, upload, assertActive);
+            const result = await reconcileYoutubeUpload(page, channelId, previous.videoId, upload, assertActive,
+              async message => { await assertActive(); runtime.browserProgress(request.taskId, 100, message); }, {checkpoint});
             checkpoint({ videoId: result.videoId, confirmed: true });
             return result;
           });
@@ -248,7 +250,7 @@ function options() {
         request.accountId,
         request.videoId!,
         assertActive,
-        (page, active) => applyYoutubeBrowserRights(page, active, request.episodeTitle),
+        (page, active) => applyYoutubeBrowserRights(page, active, request.episodeTitle, request.contentIdMatching === true),
       );
       return { saved: true };
     },

@@ -42,13 +42,13 @@ export async function installWarningMessageGuard(
   capturedWarningMessages.set(page, new Set());
 
   const warningMessages = page.locator(
-    '.ks-message.ks-message--warning[role="alert"]:visible',
+    '.ks-message.ks-message--warning[role="alert"]:visible, .ant-message-warning:visible, .ant-message-error:visible',
   );
   await page.addLocatorHandler(
     warningMessages,
     async (matchedWarnings) => {
       const contents = await matchedWarnings
-        .locator(".ks-message__content")
+        .locator(".ks-message__content, .ant-message-warning > span, .ant-message-error > span")
         .allInnerTexts()
         .catch(() => []);
       recordWarnings(page, contents, options);
@@ -62,7 +62,7 @@ export async function throwIfKuaishouWarningCaptured(
   options: KuaishouDramaRuntimeOptions,
 ) {
   const visibleContents = await page
-    .locator('.ks-message.ks-message--warning[role="alert"]:visible .ks-message__content')
+    .locator('.ks-message.ks-message--warning[role="alert"]:visible .ks-message__content, .ant-message-warning:visible > span, .ant-message-error:visible > span')
     .allInnerTexts()
     .catch(() => []);
   recordWarnings(page, visibleContents, options);

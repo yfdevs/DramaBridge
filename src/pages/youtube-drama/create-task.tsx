@@ -56,9 +56,13 @@ export function YoutubeCreateTaskPage({
   const muted = mode === "mute" || mode === "episodes_mute";
   const [compress, setCompress] = useState(false);
   const [rightsManagement, setRightsManagement] = useState(false);
+  const [contentIdMatching, setContentIdMatching] = useState(false);
   const active = useWorkspacePageActive();
   useEffect(() => {
-    if (!active) setRightsManagement(false);
+    if (!active) {
+      setRightsManagement(false);
+      setContentIdMatching(false);
+    }
   }, [active]);
   const [count, setCount] = useState("");
   useEffect(() => {
@@ -99,6 +103,7 @@ export function YoutubeCreateTaskPage({
         compress: muted && compress,
         noUpload: false,
         rightsManagement: uploadMethod === "browser" && rightsManagement,
+        contentIdMatching: uploadMethod === "browser" && rightsManagement && contentIdMatching,
         accountId,
         uploadMethod,
         episodeCount: count ? Number(count) : null,
@@ -268,7 +273,7 @@ export function YoutubeCreateTaskPage({
                   id="youtube-rights-description"
                   className="text-xs leading-5 text-muted-foreground"
                 >
-                  上传后为每个视频开启 Content ID 匹配。原创视频选择全球获利，匹配副本选择全球屏蔽，所有权设为全球，资产类型设为网络。
+                  上传后设置全球获利、全球所有权和网络资产。Content ID 匹配由下方选项决定。
                 </p>
               </div>
               <Switch
@@ -277,6 +282,13 @@ export function YoutubeCreateTaskPage({
                 checked={rightsManagement}
                 onCheckedChange={setRightsManagement}
               />
+            </div>}
+            {uploadMethod === "browser" && rightsManagement && <div className="flex items-center justify-between gap-4 px-3 py-2 sm:col-span-2">
+              <div className="space-y-1">
+                <label htmlFor="youtube-content-id" className="text-sm font-medium">开启 Content ID 匹配</label>
+                <p id="youtube-content-id-description" className="text-xs leading-5 text-muted-foreground">默认关闭。开启后，匹配政策设为全球屏蔽。</p>
+              </div>
+              <Switch id="youtube-content-id" aria-describedby="youtube-content-id-description" checked={contentIdMatching} onCheckedChange={setContentIdMatching} />
             </div>}
             <Accordion className="sm:col-span-2">
               <AccordionItem value="upload-info" className="border-0">

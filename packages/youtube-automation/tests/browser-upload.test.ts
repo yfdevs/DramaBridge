@@ -95,6 +95,7 @@ test("browser upload requires saved-result verification and ten seconds after fi
     waitFor: async () => { if (selector === "ytcp-video-row" || selector === "processing close") throw new Error("no matching result"); },
     setInputFiles: async (file:string) => {filledFile=file;},
     filter() {return this;}, first() {return this;},
+    count: async () => 0,
     locator: (value:string) => control(value), getByRole: () => control(selector.includes("still-processing-dialog") ? "processing close" : ""), getByText: () => control(),
     innerText: async () => "上传完成",
     evaluate: async () => false,
@@ -102,12 +103,14 @@ test("browser upload requires saved-result verification and ten seconds after fi
     isVisible: async () => selector !== "processing close",
   });
   const page = {on:()=>{},off:()=>{},isClosed:()=>false,getByRole:()=>control(),getByText:()=>control(),locator:(selector:string)=>control(selector),
+    context:()=>({newPage:async()=>{throw new Error('上传结果待核对 abcdefghijk');}}),
+    goto:async(url:string)=>{const parsed=new URL(url);assert.equal(parsed.searchParams.get('d'),'ud');assert.equal(parsed.searchParams.get('filter'),'[]');assert.deepEqual(JSON.parse(parsed.searchParams.get('sort')!),{columnType:'date',sortOrder:'DESCENDING'});},
     addLocatorHandler:async()=>{},removeLocatorHandler:async()=>{},
     waitForEvent:async()=>({setFiles:async(file:string)=>{filledFile=file;},element:()=>({evaluate:async()=>({name:'video.mp4',size:123})})}),
     waitForTimeout:async(ms:number)=>{now+=ms;},
     waitForFunction: async () => {verified=true;now+=200;},
   };
-  const host = {assertActive:async()=>{},progress:async()=>{},checkpoint:(value:YoutubeUploadCheckpoint)=>checkpoints.push(value)};
+  const host = {channelId:'UC'+'a'.repeat(22),revalidateChannel:async()=>{},assertActive:async()=>{},progress:async()=>{},checkpoint:(value:YoutubeUploadCheckpoint)=>checkpoints.push(value)};
   const request = {file:"/task/video.mp4",title:"test",description:"",tags:[],privacy:"private" as const,uploadKey:"one"};
   assert.deepEqual(await uploadYoutubeInBrowser(page as never,request,host),{videoId:"abcdefghijk"});
   assert.equal(filledFile,request.file);
@@ -122,6 +125,20 @@ test("browser upload requires saved-result verification and ten seconds after fi
   assert.deepEqual(checkpoints.map(value=>value.confirmed),[false],"draft is recorded before metadata can fail");
   failAudience=false;
   checkpoints.length=0;
+  await assert.rejects(uploadYoutubeInBrowser({...page,waitForTimeout:async()=>{throw new Error("cancelled during settle");}} as never,request,host),/cancelled during settle/);
+  assert.deepEqual(checkpoints.map(value=>value.confirmed),[false],"confirmation is not persisted before the settle buffer finishes");
+  checkpoints.length=0;
   await assert.rejects(uploadYoutubeInBrowser({...page,waitForFunction:async()=>{throw new Error("not saved");}} as never,request,host),/上传结果待核对.*abcdefghijk/);
   assert.deepEqual(checkpoints.map(value=>value.confirmed),[false]);
+  checkpoints.length=0;
+  verified=false;
+  const apiPage={...page,evaluate:async()=>({status:200,videos:[{
+    videoId:"abcdefghijk",channelId:"UC"+"a".repeat(22),title:request.title,privacy:"VIDEO_PRIVACY_PRIVATE",
+    draftStatus:"DRAFT_STATUS_NONE",status:"VIDEO_STATUS_PROCESSED",
+  }]}),waitForFunction:async()=>{throw new Error("API-confirmed upload must not wait for saved-result UI");}};
+  const apiResult=await uploadYoutubeInBrowser(apiPage as never,request,{...host,channelId:"UC"+"a".repeat(22)});
+  assert.deepEqual(apiResult,{videoId:"abcdefghijk"});
+  assert.equal(verified,false);
+  assert.ok(now-submitted>=10_000,"API confirmation still observes the final-submit settle buffer");
+  assert.deepEqual(checkpoints.map(value=>value.confirmed),[false,true]);
 });

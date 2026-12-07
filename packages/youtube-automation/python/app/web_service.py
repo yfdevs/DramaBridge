@@ -88,7 +88,7 @@ def validate_task(body):
     description = str(body.get("description", ""))
     if len(title) > 100 or len(description) > 5000:
         raise ValueError("标题最多 100 字，描述最多 5000 字")
-    for key in ("fast", "noUpload", "compress", "rightsManagement"):
+    for key in ("fast", "noUpload", "compress", "rightsManagement", "contentIdMatching"):
         if key in body and not isinstance(body[key], bool):
             raise ValueError("无效的开关参数")
     if body.get("compress") and mode not in MUTE_MODES:
@@ -104,7 +104,7 @@ def validate_task(body):
     return dict(resourceName=name, shareText=share, episodeCount=count, timeoutSeconds=timeout,
                 title=title, description=description, tags=tags, privacy=privacy,
                 mode=mode, compress=body.get("compress", False), fast=body.get("fast", False), noUpload=body.get("noUpload", False), accountId=account_id,
-                rightsManagement=body.get("rightsManagement", False), uploadMethod=upload_method,
+                rightsManagement=body.get("rightsManagement", False), contentIdMatching=body.get("contentIdMatching", False) and body.get("rightsManagement", False), uploadMethod=upload_method,
                 channelId=body.get('channelId') if upload_method == 'browser' else None,
                 **({'browserChannelKey': body['browserChannelKey']} if upload_method == 'browser' and body.get('browserChannelKey') else {}))
 
@@ -784,12 +784,8 @@ class Worker:
             if not self.acquire_stage(task, self.pipeline_gate, 'waiting_resources', '等待视频处理资源'):
                 return
             self.run_pipeline(task, local)
-            if not self.halted(task):
-                if (task['payload'].get('uploadMethod') == 'browser' and task['payload'].get('rightsManagement')
-                        and not task['payload'].get('noUpload')):
-                    if not self.acquire_stage(task, self.upload_gate, 'waiting_upload', '等待执行版权设置'):
-                        return
-                    self.finish_browser_rights(task)
+            # Browser uploads configure rights inside each upload wizard. Do not
+            # reopen every saved video for a second rights-management pass.
             if not self.halted(task):
                 self.store.update(task["id"], status="completed", error=None, progress={"stage": "completed", "percent": 100})
         except Exception as exc:

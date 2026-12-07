@@ -24,7 +24,7 @@ function pageWithoutUpload() {
   return Object.assign(new EventEmitter(), {
     isClosed: () => false,
     close: async () => {},
-    locator: () => ({}),
+    locator: () => ({ waitFor: async () => {} }),
     addLocatorHandler: async () => {},
     goto: async () => {},
     getByText: () => ({ waitFor: async () => {} }),
@@ -34,9 +34,25 @@ function pageWithoutUpload() {
 }
 
 function videoDetail(missing = -1) {
-  return Response.json({ result: 1, successful: true, data: { episodeList:
-    Array.from({ length: taskConfig.episodeCount }, (_, orderNo) => ({ orderNo, videoStatus: orderNo === missing ? 0 : 1 })),
+  return Response.json({ result: 1, successful: true, data: { episodeInfoList:
+    Array.from({ length: taskConfig.episodeCount }, (_, index) => ({
+      episodeSeqNo: index + 1, videoResourceId: index + 100,
+      videoPreviewUrl: index === missing ? null : `https://example.test/episode-${index + 1}.mp4`,
+    })),
   } });
+}
+
+function suggestResponse(name: string, id: number | null) {
+  return Response.json({ result: 1, successful: true, data: {
+    items: id === null ? [] : [{ name, id }], nextCursor: "-1",
+  } });
+}
+
+function listResponse(name: string, id: number, status: number) {
+  return Response.json({ result: 1, successful: true, data: { data: [{
+    seriesId: id, seriesName: name, contentType: 2,
+    seriesAuditStatus: status, seriesRevenueList: [{ code: 2, desc: "IAA" }],
+  }], totalCount: 1 } });
 }
 
 const contextWithoutUpload = Object.assign(new EventEmitter(), {
@@ -49,25 +65,15 @@ const contextWithoutUpload = Object.assign(new EventEmitter(), {
 test("an entirely submitted task succeeds on retry without downloading or preparing materials", async (t) => {
   const queried: string[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    if (_url.endsWith("/videoUpload/detail")) return videoDetail();
+    if (_url.endsWith("/info/episodeInfo")) return videoDetail();
     const request = JSON.parse(String(init.body));
-    queried.push(request.miniSeriesTitle);
-    return new Response(
-      JSON.stringify({
-        result: 1,
-        successful: true,
-        data: {
-          data: [
-            {
-              miniSeriesId: queried.length,
-              courseName: request.miniSeriesTitle,
-              auditStatus: [2, 3, 5][queried.length - 1],
-              saleType: 3, seriesPackageSaleType: [0],
-            },
-          ],
-        },
-      }),
-    );
+    if (_url.endsWith("/suggest")) {
+      queried.push(request.keyword);
+      return suggestResponse(request.keyword, queried.length);
+    }
+    assert.ok(_url.endsWith("/query/list"));
+    const id = request.seriesIdList[0];
+    return listResponse(queried[id - 1]!, id, [2, 3, 4][id - 1]!);
   });
   const result = await runPublishTask(
     contextWithoutUpload,
@@ -95,13 +101,15 @@ test("recovers a stale query tab and checks every version while the browser rema
   }) as unknown as BrowserContext;
   const queried: string[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    if (_url.endsWith("/videoUpload/detail")) return videoDetail();
+    if (_url.endsWith("/info/episodeInfo")) return videoDetail();
     const request = JSON.parse(String(init.body));
-    queried.push(request.miniSeriesTitle);
-    return new Response(JSON.stringify({ result: 1, successful: true, data: { data: [{
-      miniSeriesId: queried.length, courseName: request.miniSeriesTitle,
-      auditStatus: 2, saleType: 3, seriesPackageSaleType: [0],
-    }] } }));
+    if (_url.endsWith("/suggest")) {
+      queried.push(request.keyword);
+      return suggestResponse(request.keyword, queried.length);
+    }
+    assert.ok(_url.endsWith("/query/list"));
+    const id = request.seriesIdList[0];
+    return listResponse(queried[id - 1]!, id, 2);
   });
   const result = await runPublishTask(context, initial, {}, { taskConfig, resourceName: "任务页恢复测试" }, async () => {
     assert.fail("submitted versions must not upload again");
@@ -112,29 +120,32 @@ test("recovers a stale query tab and checks every version while the browser rema
   assert.equal(closed, 1);
 });
 
+test("incomplete existing drafts prepare cover materials before resuming episode upload", async (t) => {
+  const task = { ...taskConfig, publishType: "广告" as const, adVersionCount: 1 };
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/info/episodeInfo")) return videoDetail(4);
+    const request = JSON.parse(String(init.body));
+    if (url.endsWith("/suggest")) return suggestResponse(request.keyword, 1);
+    return listResponse(task.title, 1, 1);
+  });
+  let prepared = false;
+  await assert.rejects(runPublishTask(contextWithoutUpload, pageWithoutUpload(), {},
+    { taskConfig: task, resourceName: task.title }, async needsFormMaterials => {
+      assert.equal(needsFormMaterials, true, "existing drafts still require local episode covers");
+      prepared = true;
+      throw new Error("draft-cover-preparation-probe");
+    }), /draft-cover-preparation-probe/);
+  assert.equal(prepared, true);
+});
+
 test("material preparation failure affects missing versions while submitted versions still count as success", async (t) => {
   t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    if (_url.endsWith("/videoUpload/detail")) return videoDetail();
-    const { miniSeriesTitle } = JSON.parse(String(init.body));
-    return new Response(
-      JSON.stringify({
-        result: 1,
-        successful: true,
-        data: {
-          data:
-            miniSeriesTitle === "测试短剧"
-              ? [
-                  {
-                    miniSeriesId: 1,
-                    courseName: miniSeriesTitle,
-                    auditStatus: 2,
-                    saleType: 3, seriesPackageSaleType: [0],
-                  },
-                ]
-              : [],
-        },
-      }),
-    );
+    if (_url.endsWith("/info/episodeInfo")) return videoDetail();
+    const request = JSON.parse(String(init.body));
+    if (_url.endsWith("/suggest")) return suggestResponse(request.keyword, request.keyword === "测试短剧" ? 1 : null);
+    assert.ok(_url.endsWith("/query/list"));
+    assert.deepEqual(request.seriesIdList, [1]);
+    return listResponse("测试短剧", 1, 2);
   });
   let preparations = 0;
   await assert.rejects(
@@ -171,17 +182,22 @@ for (const [count, missingVersion] of [[1, 0], [13, 0], [13, 8]]) {
     const titles = Array.from({ length: count }, (_, i) => `重名短剧${i + 1}`);
     const task = { ...taskConfig, publishType: "广告多版本" as const, title: titles[0], adVersionCount: count, adVersionTitles: titles.slice(1) };
     const queried: number[] = [];
+    const suggestionCounts = new Map<string, number>();
     t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
       const request = JSON.parse(String(init.body));
-      if (url.endsWith("/videoUpload/detail")) {
-        queried.push(request.miniSeriesId);
-        return videoDetail(request.miniSeriesId === missingVersion ? 4 : -1);
+      if (url.endsWith("/info/episodeInfo")) {
+        queried.push(request.seriesId);
+        return videoDetail(request.seriesId === missingVersion ? 4 : -1);
       }
-      const items = request.saleType === null ? [{
-        courseName: request.miniSeriesTitle, miniSeriesId: titles.indexOf(request.miniSeriesTitle) + 1,
-        auditStatus: 3, saleType: 3, seriesPackageSaleType: [0],
-      }] : [];
-      return Response.json({ result: 1, successful: true, data: { data: items } });
+      if (url.endsWith("/suggest")) {
+        const previous = suggestionCounts.get(request.keyword) ?? 0;
+        suggestionCounts.set(request.keyword, previous + 1);
+        // Simulate a concurrent uploader creating the exact title after initial preflight.
+        return suggestResponse(request.keyword, previous === 0 ? null : titles.indexOf(request.keyword) + 1);
+      }
+      assert.ok(url.endsWith("/query/list"));
+      const id = request.seriesIdList[0];
+      return listResponse(titles[id - 1]!, id, 3);
     });
     function duplicatePage() {
       const page = pageWithoutUpload();

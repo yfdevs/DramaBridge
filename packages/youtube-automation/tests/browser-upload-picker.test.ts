@@ -19,8 +19,8 @@ test("retry recovers the saved first episode by ID, title and visibility without
     await page.route(`https://studio.youtube.com/channel/${channel}/videos/upload`, route => route.fulfill({
       contentType:"text/html; charset=utf-8", body:`<style>ytcp-video-row{display:block}</style>
         <ytcp-navigation-drawer><span id="channel-name">MXS-CID</span><a href="/channel/${channel}">频道</a></ytcp-navigation-drawer>
-        <ytcp-video-row><a href="/video/another0001/edit">${title}</a><span>私享</span></ytcp-video-row>
-        <ytcp-video-row><a href="/video/${videoId}/edit">${title}</a><span>私享</span><span>草稿</span></ytcp-video-row>`,
+        <ytcp-video-row><a href="/video/another0001/edit">${title}</a><div class="tablecell-visibility"><span>私享</span></div></ytcp-video-row>
+        <ytcp-video-row><a href="/video/${videoId}/edit">${title}</a><div class="tablecell-visibility"><span>私享</span><span>草稿</span></div></ytcp-video-row>`,
     }));
     const recovery = reconcileYoutubeUpload(page, channel, videoId,
       {file:"",title,description:"",tags:[],privacy:"private",uploadKey:"ep1"}, async()=>{});
@@ -89,17 +89,18 @@ test("real browser selects a file through the custom component's button", async 
         <div id="description-textarea"><div contenteditable="true">频道默认说明</div></div>
         <tp-yt-paper-radio-button name="VIDEO_MADE_FOR_KIDS_NOT_MFK" role="radio">不，内容不是面向儿童的</tp-yt-paper-radio-button>
         <a id="video-url">视频链接</a>
-        <ytcp-video-upload-progress id="status">正在上传 42%</ytcp-video-upload-progress>
+        <ytcp-stepper id="ytcp-uploads-dialog-stepper"><button role="tab" test-id="DETAILS" aria-selected="true">详细信息</button></ytcp-stepper>
+        <ytcp-video-upload-progress><span id="uploading-badge" role="img" aria-label="正在上传 42%"></span><span>检查完毕。未发现任何问题。</span></ytcp-video-upload-progress>
         <fieldset id="rights" hidden>
           <select aria-label="资产类型"><option>电视剧集</option><option>网络</option></select>
-          <input aria-label="剧集标题（必填）" value="文件名 静音版">
+          <ytcms-asset-metadata-editor><ytcp-form-textarea id="metadata-title-input"><span>剧集标题（必填）</span><textarea aria-label="添加剧集标题">文件名 静音版</textarea></ytcp-form-textarea></ytcms-asset-metadata-editor>
         </fieldset>
-        <button id="next-button">继续</button>
+        <ytcp-button id="next-button" style="display:block;width:400px"><button>继续</button></ytcp-button>
         <tp-yt-paper-radio-button name="PRIVATE" role="radio" hidden>私享</tp-yt-paper-radio-button>
         <button id="done-button" hidden>保存</button>
       </section></ytcp-uploads-dialog><script>{
       const dialog=document.querySelector('ytcp-uploads-dialog');const input=dialog.querySelector('input');
-      dialog.workflowStep='DETAILS';let audience=false;
+      let audience=false;
       document.querySelector('#title-textarea').oninput=()=>{
         if(document.querySelector('#title-textarea').innerText==='测试标题'){
           setTimeout(()=>document.querySelector('#video-url').href='https://www.youtube.com/shorts/abcdefghijk',100);
@@ -110,18 +111,19 @@ test("real browser selects a file through the custom component's button", async 
       document.querySelector('#select-files-button button').onclick=()=>input.click();
       input.onchange=()=>{document.querySelector('ytcp-uploads-file-picker').hidden=true;document.querySelector('#metadata').hidden=false;};
       document.querySelector('[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]').onclick=()=>audience=true;
-      let step=0;document.querySelector('#next-button').onclick=()=>{
+      let step=0;document.querySelector('#next-button button').onclick=()=>{
         if(!audience)throw new Error('audience missing');
         const rights=document.querySelector('#rights');
         if(!rights.hidden && (rights.querySelector('select').value!=='网络' ||
-            rights.querySelector('input').value!=='测试标题')) throw new Error('版权资产资料错误');
-        setTimeout(()=>{dialog.workflowStep=['ELEMENTS','CHECKS','VISIBILITY'][step++];
+            rights.querySelector('textarea').value!=='测试标题')) throw new Error('版权资产资料错误');
+        setTimeout(()=>{document.querySelector('[role="tab"]').setAttribute('test-id',['RIGHTS_MANAGEMENT','CHECKS','REVIEW'][step++]);
           rights.hidden=step!==1;
           if(step===3){document.querySelector('[name="PRIVATE"]').hidden=false;document.querySelector('#done-button').hidden=false;
-            setTimeout(()=>document.querySelector('#status').textContent='上传完成',1800);}
+            setTimeout(()=>document.querySelector('#uploading-badge').setAttribute('aria-label','上传完毕'),1800);}
         },100);
       };
       document.querySelector('#done-button').onclick=()=>{
+        if(document.querySelector('#uploading-badge').getAttribute('aria-label')!=='上传完毕')throw new Error('checks completion must not allow saving before transfer completes');
         window.savedDescription=document.querySelector('#description-textarea').innerText;
         dialog.hidden=true;const result=document.createElement('div');result.setAttribute('role','dialog');
         const shadow=result.attachShadow({mode:'open'});
@@ -131,8 +133,11 @@ test("real browser selects a file through the custom component's button", async 
       };
       }</script>`);
     const checkpoints:YoutubeUploadCheckpoint[]=[];const progress:(number|undefined)[]=[];
+    const uploadChannel='UC'+'a'.repeat(22);
+    const fixture=(await page.content()).replace(/ytcp-uploads-dialog hidden(?:="")?/, 'ytcp-uploads-dialog');
+    await page.route(`https://studio.youtube.com/channel/${uploadChannel}/videos/upload?*`,route=>route.fulfill({contentType:'text/html; charset=utf-8',body:fixture}));
     const result=await uploadYoutubeInBrowser(page,{file,title:'测试标题',description:'',tags:[],privacy:'private',uploadKey:'one',rightsManagement:true,episode:true}, {
-      assertActive:async()=>{},progress:async(percent)=>{progress.push(percent);},checkpoint:value=>checkpoints.push(value),
+      channelId:uploadChannel,revalidateChannel:async()=>{},assertActive:async()=>{},progress:async(percent)=>{progress.push(percent);},checkpoint:value=>checkpoints.push(value),
     });
     assert.equal(result.videoId,'abcdefghijk');
     assert.deepEqual(checkpoints.map(c=>c.confirmed),[false,true]);

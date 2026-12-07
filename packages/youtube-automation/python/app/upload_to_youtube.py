@@ -123,7 +123,8 @@ def separation_signature(fast=False):
 
 
 def clean_processing_suffix(name: str) -> str:
-    return re.sub(r"[\s_-]+(?:静音版|人声版)$", "", name.strip()).rstrip() or name
+    # Processing labels belong to local filenames, never to public titles.
+    return re.sub(r"(?:[\s_-]*[（(【\[]?(?:静音版|人声版)[）)】\]]?)+$", "", name.strip()).rstrip() or name
 
 
 def default_title(path: Path) -> str:

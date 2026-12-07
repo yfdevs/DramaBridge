@@ -20,7 +20,25 @@ const writes = new Map<string, Promise<void>>();
 export async function persistKuaishouCredentials(context: BrowserContext, file: string) {
   const previous = writes.get(file) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(async () => {
-    const state = await context.storageState({ indexedDB: true });
+    // storageState opens a visible temporary tab for every previously visited
+    // origin without a live page (including login redirects). Never use it in
+    // the background saver. The persistent profile already retains IndexedDB.
+    const stored = await readFile(file, "utf8").catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    });
+    const previousState = stored ? JSON.parse(stored) as Awaited<ReturnType<BrowserContext["storageState"]>> : undefined;
+    const origins = new Map((previousState?.origins ?? []).map(origin => [origin.origin, origin]));
+    for (const page of context.pages()) {
+      if (page.isClosed() || !/^https?:/.test(page.url())) continue;
+      const storage = await page.evaluate(() => ({
+        origin: location.origin,
+        localStorage: Object.keys(localStorage).map(name => ({ name, value: localStorage.getItem(name)! })),
+      })).catch(() => undefined);
+      // A navigation can destroy the execution context; keep the last snapshot.
+      if (storage) origins.set(storage.origin, { ...origins.get(storage.origin), ...storage });
+    }
+    const state = { cookies: await context.cookies(), origins: [...origins.values()] };
     await mkdir(path.dirname(file), { recursive: true });
     const temporary = `${file}.${randomUUID()}.tmp`;
     try {

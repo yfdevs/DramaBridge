@@ -17,6 +17,8 @@ from web_service import validate_task, Store, Worker
 
 class EpisodeTests(unittest.TestCase):
     def test_processing_labels_stay_out_of_upload_titles(self):
+        for label in ['静音版', '（静音版）', '_人声版_静音版', '【人声版】']:
+            self.assertEqual(pipeline.default_title(Path(f"剧名{label}.mp4")), "剧名")
         self.assertEqual(pipeline.default_title(Path("一张旧票断七年情 第1集 静音版.mp4")), "一张旧票断七年情 第1集")
         self.assertEqual(pipeline.episode_title("一张旧票断七年情_人声版-MXS", 1), "一张旧票断七年情 - 第1集 - MXS")
 
