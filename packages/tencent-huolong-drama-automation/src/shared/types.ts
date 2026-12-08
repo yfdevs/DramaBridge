@@ -29,6 +29,8 @@ export const tencentHuolongTaskPayloadSchema = z.object({
 }).passthrough();
 
 export const claimedTencentHuolongDramaTaskSchema = z.object({
+  workerId: z.string().min(1).max(128).refine((value) => value.trim() === value),
+  attemptCount: z.number().int().positive(),
   accountTaskId: z.coerce.number().int().positive(),
   dramaId: z.coerce.number().int().positive().optional(),
   originalTitle: requiredText,
@@ -70,6 +72,7 @@ export type TencentHuolongRuntimeStatus = {
 };
 
 export type TencentHuolongRuntimeOptions = {
+  workerId?: string;
   canClaimTask?: () => boolean;
   accountProfileName?: string;
   accountDir?: string;

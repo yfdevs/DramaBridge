@@ -11,6 +11,7 @@ export const electronRequireBanner = [
 ].join("\n");
 
 const electronMainExternalPatterns = [
+  /^@echogarden\/fvad-wasm$/,
   /^@huggingface\/transformers(?:\/.*)?$/,
   /^@folio\/sdk(?:\/.*)?$/,
   // Electron provides this built-in; ASAR readers need its unpatched file I/O.

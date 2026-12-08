@@ -19,6 +19,7 @@ const windowsCrtFiles = ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(rootDir, ".cache", "playwright-browsers");
 // Keep this aligned with Electron externals and dependencies loaded through dynamic require.
 const runtimeDependencyNames = [
+  "@echogarden/fvad-wasm",
   "@folio/sdk",
   "@huggingface/transformers",
   "@modelcontextprotocol/server-filesystem",

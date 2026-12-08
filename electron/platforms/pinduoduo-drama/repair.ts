@@ -63,6 +63,15 @@ export function registerPinduoduoRepairHandlers(deps: { outputRoot: () => string
     const parsed = z.object({ key: z.string().min(1), values: z.record(z.string(), z.string().max(30000)) }).parse(input);
     await editRepairRecord(await getPinduoduoRepairTable(), parsed.key, parsed.values);
   });
+  trpcIpc.handle("pinduoduo-drama:repair:requeue", async (_event, input: unknown) => {
+    const key = z.string().regex(/^\d+$/).parse(input);
+    const table = await getPinduoduoRepairTable();
+    const snapshot = await table.read();
+    const row = repairRows(snapshot).find(record => record.fields["视频ID"] === key);
+    if (!row || !["待人工复核", "处理失败", "待修改"].includes(row.fields["处理状态"]!)) throw new Error("当前状态无法重新分析，请刷新记录");
+    const saved = await table.client.updateRecords(table.worksheetId, [{ rowNumber: row.number, values: { 处理状态: "待分析" } }], { expectedWorksheetRevision: snapshot.revision });
+    if (saved.conflicts.length) throw new Error("任务记录已更新，请刷新后重试");
+  });
   const downloading = new Set<string>();
   trpcIpc.handle("pinduoduo-drama:repair:download", async (_event, input: unknown) => {
     const key = z.string().regex(/^\d+$/).parse(input);

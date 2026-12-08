@@ -29,6 +29,7 @@ export async function publishAllUploadedVideos(
   await publishButton.waitFor({ state: "visible", timeout: 60_000 });
 
   let acknowledged = false;
+  let agreementClicked = false;
   let responseError: Error | undefined;
   let requestObserved = false;
   const onResponse = (response: Response) => {
@@ -62,11 +63,16 @@ export async function publishAllUploadedVideos(
       if (await validation.count()) {
         throw new Error(`PINDUODUO_PUBLISH_VALIDATION: ${(await validation.first().innerText()).trim()}`);
       }
-      // The native agreement is displayed on a new upload page, including later batches.
-      const agreement = page.getByRole("button", { name: "同意并发布", exact: true }).filter({ visible: true });
+      const agreementButton = page.getByRole("button", { name: "同意并发布", exact: true }).filter({ visible: true });
+      const agreement = await agreementButton.count()
+        ? agreementButton
+        : page.getByText("同意并发布", { exact: true }).filter({ visible: true });
       if (await agreement.count() === 1) {
-        await agreement.click();
-        onFinalSubmit?.();
+        if (!agreementClicked) {
+          await agreement.click();
+          agreementClicked = true;
+          onFinalSubmit?.();
+        }
       } else {
         const confirm = page.locator('[role="dialog"], [data-testid="beast-core-modal"]').filter({ visible: true })
           .getByRole("button", { name: /^(确定|确认|确认发布|发布)$/ }).filter({ visible: true });

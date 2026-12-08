@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { runToolProcess } from "@dramabridge/drama-script-ai";
 import { resolveFfmpegExecutablePath, readVideoStreamMetadata } from "@dramabridge/media-assets";
+import { writeRepairReport } from "../src/video-review/repair-report.js";
 import { editRepairVideo } from "../src/repair/video-editor.js";
 
 test("agent tool calls edit the source timeline once and export a separate verified silent MP4", async () => {
@@ -31,17 +32,37 @@ test("agent tool calls edit the source timeline once and export a separate verif
     await writeFile(report, "核实需要裁切和替换字幕");
     const original = await readFile(source);
     const actions = [
-      ["CutSegment", { start: 1, end: 2 }],
+      ["RemoveIssue", { start: 1, end: 2 }],
       ["CoverRegion", { start: 0, end: 1, x: 0, y: 0, width: 0.2, height: 0.2 }],
       ["ReplaceCaption", { start: 2, end: 3, x: 0, y: 0.7, width: 1, height: 0.3, text: "测试" }],
       ["ExportVideo", {}],
     ] as const;
+    const findings = actions.slice(0, 3).map(([tool, args]) => ({
+      status: "confirmed", type: "画面问题", startSeconds: "start" in args ? args.start : 0,
+      endSeconds: "end" in args ? args.end : 1, evidence: "测试素材中的目标片段", action: "按指定范围修复", requiresAudio: false, tool,
+    }));
+    const findingsResponse = { choices: [{ index: 0, delta: { role: "assistant", content: JSON.stringify({ findings }) }, finish_reason: "stop" }] };
+    const extension: import("../src/repair/video-editor.js").RepairTool = {
+      name: "RemoveIssue", description: "剪除已确认的问题段落",
+      parameters: { type: "object", properties: { start: { type: "number" }, end: { type: "number" } }, required: ["start", "end"] },
+      execute: async () => ({ text: "此工具需要剪辑上下文", isError: true }),
+      edit: async (args, _signal, context) => {
+        assert.equal(context.source, source);
+        context.addOperation({ name: "CutSegment", start: Number(args.start), end: Number(args.end) });
+        return { text: "裁切已加入时间线" };
+      },
+    };
+    const planned = await writeRepairReport(dir, { metadata: await readVideoStreamMetadata(source), instructions: "按测试要求改剧",
+      observations: [], warnings: [], transcript: "", intervalSeconds: 1, sampleCount: 3 }, {
+      source: "workbuddy", model: "test", tools: [extension], fetch: async () => new Response(`data: ${JSON.stringify(findingsResponse)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    }, new AbortController().signal);
+    assert.match(planned.text, /RemoveIssue/);
     let round = 0;
     const result = await editRepairVideo(
       report,
       {
         source: "workbuddy",
-        model: "test",
+        model: "test", tools: [extension],
         fetch: async (_url, init) => {
           const request = JSON.parse(String(init?.body));
           assert.ok(
@@ -54,6 +75,7 @@ test("agent tool calls edit the source timeline once and export a separate verif
               (tool: { function: { name: string } }) => tool.function.name === "Bash",
             ),
           );
+          assert.ok(!request.tools.some((tool: { function: { name: string } }) => tool.function.name === "MuteSegment"));
           const action = actions[round++];
           const delta = action
             ? {
@@ -89,7 +111,7 @@ test("agent tool calls edit the source timeline once and export a separate verif
     );
     assert.deepEqual(
       log.operations.map((item: { name: string }) => item.name),
-      actions.slice(0, 3).map((item) => item[0]),
+      ["CutSegment", "CoverRegion", "ReplaceCaption"],
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

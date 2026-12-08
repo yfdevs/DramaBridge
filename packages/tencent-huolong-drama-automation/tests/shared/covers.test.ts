@@ -92,7 +92,7 @@ test("exhausted image budget reports the observed defect and keeps the rejected 
   assert.match(failure.message, /榜单封面校验未通过.*左上角有字.*last-rejected.jpg/);
   let received = false;
   await reportTencentHuolongDramaTaskErrorApi({
-    accountTaskId: 89, failStage: "OTHER", errorMessage: failure.message,
+    accountTaskId: 89, workerId: "test-worker", attemptCount: 2, failStage: "OTHER", errorMessage: failure.message,
     client: { async post<T>(_endpoint: string, body: unknown) {
       const payload = body as { errorMessage: string; resultJson: { aiFailureMaterials: Array<{ files: Array<{ name: string; dataUrl: string }> }> } };
       const files = payload.resultJson.aiFailureMaterials[0]!.files;

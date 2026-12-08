@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -114,6 +116,8 @@ const defaults: TencentHuolongDramaConfig = {
 };
 
 const controller = new RuntimeController<PlatformRuntime>();
+const workerId = `tencent-${createHash("sha256").update(hostname()).digest("hex").slice(0, 32)}-${randomUUID()}`;
+
 let store: Store<{ config: TencentHuolongDramaConfig }> | null = null;
 
 function configStore(): Store<{ config: TencentHuolongDramaConfig }> {
@@ -246,6 +250,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
       const paths = storagePaths(config, account.accountId);
       ensureDirectories(paths);
       const runtime = await startTencentHuolongDramaRuntime({
+        workerId,
         canClaimTask,
         accountProfileName: account.accountId,
         accountId: account.accountId,

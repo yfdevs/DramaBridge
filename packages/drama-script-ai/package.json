@@ -18,6 +18,7 @@
     "smoke": "tsx scripts/smoke.ts"
   },
   "dependencies": {
+    "@earendil-works/pi-agent-core": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@modelcontextprotocol/server-filesystem": "2.4.0"

@@ -33,6 +33,8 @@ export type ClaimNextTencentHuolongDramaTaskOptions = TencentHuolongTaskApiOptio
 export type TencentHuolongTaskSuccessReport = TencentHuolongTaskApiOptions & {
   runtimeOptions?: TencentHuolongRuntimeOptions;
   accountTaskId: number;
+  workerId: string;
+  attemptCount: number;
   externalId?: string;
   platformDramaId?: string;
   resultJson?: Record<string, unknown>;
@@ -41,6 +43,8 @@ export type TencentHuolongTaskSuccessReport = TencentHuolongTaskApiOptions & {
 export type TencentHuolongTaskErrorReport = TencentHuolongTaskApiOptions & {
   runtimeOptions?: TencentHuolongRuntimeOptions;
   accountTaskId: number;
+  workerId: string;
+  attemptCount: number;
   failStage: TencentHuolongTaskFailStage;
   errorMessage: string;
   resultJson?: Record<string, unknown>;
@@ -81,7 +85,9 @@ const accountTaskPageResponseSchema = apiResponseBaseSchema.extend({
     .nullish(),
 });
 
-const claimResponseDataSchema = z.object({
+const claimIdentitySchema = claimedTencentHuolongDramaTaskSchema.pick({ workerId: true, attemptCount: true });
+
+const claimResponseDataSchema = claimIdentitySchema.extend({
   accountTaskId: z.coerce.number().int().positive(),
   originalTitle: nullableText,
   accountId: nullableText,
@@ -187,6 +193,9 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
   }
 
   const payload = parsePayloadJson(claimed.payloadJson);
+  if (!Number.isInteger(payload.payloadSchemaVersion) || Number(payload.payloadSchemaVersion) < 4) {
+    throw new Error("TENCENT_HUOLONG_DRAMA_PAYLOAD_SCHEMA_VERSION_REQUIRED: 合同材料版本必须 >= 4");
+  }
   const payloadPlaylet = recordValue(
     payload.tencentHuolongPlaylet ?? payload.huolongPlaylet ?? payload.playlet,
   );
@@ -206,6 +215,8 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
 
   const result = claimedTencentHuolongDramaTaskSchema.safeParse({
     accountTaskId: claimed.accountTaskId,
+    workerId: claimed.workerId,
+    attemptCount: claimed.attemptCount,
     dramaId: listedTask?.dramaId,
     originalTitle:
       stringValue(claimed.originalTitle) ??
@@ -287,6 +298,8 @@ async function fetchReadyTasks(options: ClaimNextTencentHuolongDramaTaskOptions)
 
 async function reportTencentHuolongDramaTask(options: TencentHuolongTaskApiOptions & {
   taskId: number;
+  workerId: string;
+  attemptCount: number;
   success: boolean;
   externalId?: string;
   platformDramaId?: string;
@@ -294,9 +307,12 @@ async function reportTencentHuolongDramaTask(options: TencentHuolongTaskApiOptio
   errorMessage?: string;
   resultJson?: Record<string, unknown>;
 }) {
+  claimIdentitySchema.parse(options);
   const payload = reportResponseSchema.parse(
     await taskClient(options).post(taskEndpoints(options).reportTask, {
       taskId: options.taskId,
+      workerId: options.workerId,
+      attemptCount: options.attemptCount,
       success: options.success,
       externalId: options.externalId,
       platformDramaId: options.platformDramaId,
@@ -317,10 +333,13 @@ async function claimTask(
   listedTask?: ReadyAccountTask,
 ) {
   const payload = claimResponseSchema.parse(
-    await taskClient(options).post(taskEndpoints(options).claimTask, { accountTaskId }),
+    await taskClient(options).post(taskEndpoints(options).claimTask, { accountTaskId, workerId: options.runtimeOptions!.workerId }),
   );
   assertApiSuccess(payload, "TENCENT_HUOLONG_DRAMA_ACCOUNT_TASK_CLAIM_FAILED");
   if (!payload.data) return null;
+  if (payload.data.workerId !== options.runtimeOptions!.workerId) {
+    throw new Error("TENCENT_HUOLONG_DRAMA_CLAIMED_WORKER_MISMATCH");
+  }
   if (payload.data.accountTaskId !== accountTaskId) {
     throw new Error(
       `TENCENT_HUOLONG_DRAMA_CLAIMED_TASK_ID_MISMATCH: expected=${accountTaskId} ` +
@@ -339,6 +358,8 @@ async function claimTask(
     await reportTencentHuolongDramaTask({
       ...options,
       taskId: payload.data.accountTaskId,
+      workerId: payload.data.workerId,
+      attemptCount: payload.data.attemptCount,
       success: false,
       failStage: classifyClaimedTaskFailStage(error),
       errorMessage: message,
@@ -360,6 +381,7 @@ async function claimTask(
 export async function claimNextTencentHuolongDramaTaskApi(
   options: ClaimNextTencentHuolongDramaTaskOptions,
 ): Promise<ClaimedTencentHuolongDramaTask | null> {
+  claimIdentitySchema.shape.workerId.parse(options.runtimeOptions?.workerId);
   const readyTasks = await fetchReadyTasks(options);
   if (readyTasks.length === 0) return null;
 

@@ -1,3 +1,4 @@
+import { RepairReplayLink } from "./repair-replay-link";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
@@ -80,7 +81,7 @@ export function PinduoduoScriptAiPage() {
   }
   async function copyReport() {
     try { await navigator.clipboard.writeText(result?.report ?? ""); setNotice("报告已复制"); }
-    catch { setError("无法复制，请打开输出目录查看 report.md"); }
+    catch { setError("无法复制，请打开输出目录查看分析报告"); }
   }
   const action = (work: () => Promise<unknown>) => { void work().catch(error => setError(error instanceof Error ? error.message : String(error))); };
 
@@ -153,7 +154,7 @@ export function PinduoduoScriptAiPage() {
         <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">画面间隔约 {result.intervalSeconds}s</Badge><Badge variant={result.audioReviewed ? "secondary" : "outline"}>{result.audioReviewed ? "已识别对白" : "音频未完成检查"}</Badge><Button variant="ghost" size="sm" onClick={() => void copyReport()}><CopyIcon className="size-3.5" />复制报告</Button><Button variant="ghost" size="sm" onClick={() => action(() => service.openReviewOutput())}><FolderOpenIcon className="size-3.5" />输出目录</Button></div>
         {result.warnings.map(warning => <Alert key={warning}><AlertTitle>检查范围说明</AlertTitle><AlertDescription>{warning}</AlertDescription></Alert>)}
         <article className="review-markdown min-w-0 max-w-none text-sm leading-7 [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_h1]:mb-4 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mt-8 [&_h2]:mb-3 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:font-semibold [&_p]:my-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_table]:w-full [&_table]:text-left [&_th]:border-b [&_th]:p-2 [&_th]:font-medium [&_td]:border-b [&_td]:p-2 [&_td]:align-top [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-4 [&_code]:break-words [&_blockquote]:border-l [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ table: ({ children }) => <div className="my-4 w-full overflow-x-auto"><table>{children}</table></div>, img: ({ alt }) => <span>{alt}</span>, a: ({ children, href }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>{result.report}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ table: ({ children }) => <div className="my-4 w-full overflow-x-auto"><table>{children}</table></div>, img: ({ alt }) => <span>{alt}</span>, a: ({ children, href }) => href?.startsWith("#replay/") ? <RepairReplayLink href={href}>{children}</RepairReplayLink> : <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>{result.report}</ReactMarkdown>
         </article>
       </MessageContent></Message>
       <div className="space-y-3 border-t pt-5"><div className="flex items-center justify-between"><h2 className="text-sm font-medium">画面证据</h2>{result.evidence.length > 3 && <Button variant="ghost" size="sm" onClick={() => setShowEvidence(value => !value)}>{showEvidence ? "收起" : `查看全部 ${result.evidence.length} 组`}</Button>}</div><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{(showEvidence ? result.evidence : result.evidence.slice(0, 3)).map(item => <button key={item.id} type="button" onClick={() => action(() => service.openReviewEvidence(item.id))} className="group min-w-0 overflow-hidden rounded-lg border text-left outline-none transition-colors hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-ring"><img src={item.thumbnail} alt={`${seconds(item.startSeconds)} 至 ${seconds(item.endSeconds)} 的取样画面`} loading="lazy" className="aspect-video w-full bg-muted object-contain" /><span className="flex justify-between gap-2 px-3 py-2 text-xs text-muted-foreground"><span className="tabular-nums">{seconds(item.startSeconds)}–{seconds(item.endSeconds)}</span><span>打开原图</span></span></button>)}</div></div>

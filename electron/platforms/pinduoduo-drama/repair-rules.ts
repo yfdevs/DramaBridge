@@ -32,8 +32,9 @@ export function buildRepairInstructions(snapshot: TableSnapshot, fields: Record<
     const [type, keywords, focus, edit] = columns.map(index => row.values[index]?.trim() || "");
     if (!type || !focus || !edit) throw new Error(`规则引擎第 ${row.number} 行缺少问题类型、重点分析或修改方法`);
     if (!pinduoduoRepairProblemTypes.some(option => option === type)) throw new Error(`请在规则引擎第 ${row.number} 行从问题类型下拉框选择改剧表已有类型`);
-    const matched = tags.includes(type) || [type, ...(keywords ?? "").split(/[|｜\n]/)].some(word => word.trim() && reason.includes(word.trim()));
-    return { type, matched, focus, edit };
+    const keyword = [type, ...(keywords ?? "").split(/[|｜\n]/)].map(word => word.trim()).find(word => word && reason.includes(word));
+    const basis = tags.includes(type) ? "平台类型" : keyword ? `反馈含“${keyword}”` : "";
+    return { type, matched: !!basis, basis, focus, edit };
   });
   if (!rules.length) throw new Error("请先在 Folio 规则引擎中填写分析规则");
   const priority = rules.filter(rule => rule.matched);
@@ -41,7 +42,7 @@ export function buildRepairInstructions(snapshot: TableSnapshot, fields: Record<
     `视频ID ${fields["视频ID"]}，剧名 ${fields["剧名"] || fields["视频标题"]}，集数 ${fields["第几集"] || "未知"}。`,
     `平台反馈（仅供定位，不作为证据）：${reason || "未提供"}`,
     priority.length ? "优先核对以下命中规则：" : "未匹配到具体规则，按以下规则通查：",
-    ...(priority.length ? priority : rules).map(rule => `【${rule.type}】${rule.focus} 修改建议参考：${rule.edit}`),
+    ...(priority.length ? priority : rules).map(rule => `【${rule.type}】${rule.basis ? `（${rule.basis}）` : ""}${rule.focus} 修改建议参考：${rule.edit}`),
     "通用成片要求：" + (snapshot.rows.map(row => row.values[snapshot.headers.indexOf(deliveryHeader)]?.trim()).filter(Boolean).join("\n") || deliveryRule),
     "同时留意其他可见或可听的问题，即使没有对应规则也要记录。",
   ].join("\n");

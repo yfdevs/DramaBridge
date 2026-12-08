@@ -15,11 +15,21 @@ async function invoke<T>(action: string, ...args: unknown[]): Promise<T> {
   if (!window.ipcRenderer) throw new Error("改剧采集仅在桌面应用内可用");
   return window.ipcRenderer.invoke(`pinduoduo-drama:repair:${action}`, ...args) as Promise<T>;
 }
-export type RepairQueueState = { running: boolean; message: string; completed: number; failed: number };
+export type RepairStage = "source" | "analysis" | "report" | "edit" | "save";
+export type RepairQueueState = { running: boolean; message: string; completed: number; failed: number;
+  accountIds?: string[]; model?: string; once?: boolean;
+  task?: { resumeEdit: boolean; account: string; key: string; title: string; model: string; report?: string;
+    events: Array<{ stage?: RepairStage; time: number; title: string; status: "running" | "completed" | "warning" | "failed"; detail?: string }> };
+};
 export const pinduoduoRepairService = {
   queueState: () => invoke<RepairQueueState>("queue-state"),
-  startQueue: (once: boolean, accountIds: string[]) => invoke<RepairQueueState>("queue-start", { once, accountIds }),
+  startQueue: (once: boolean, accountIds: string[], model?: string) => invoke<RepairQueueState>("queue-start", { once, accountIds, model }),
   stopQueue: () => invoke<RepairQueueState>("queue-stop"),
+  requeue: (key: string) => invoke<void>("requeue",key),
+  replay: (run: string, seconds: number, key?: string) => invoke<void>("replay", { run, seconds, key }),
+  openAssets: (key: string) => invoke<void>("open-assets", key),
+  trace: (key: string) => invoke<string>("trace", key),
+  report: (key: string) => invoke<string>("report", key),
   editVideo: (key: string) => invoke<void>("edit-video", key),
   analyze: (key: string, local: boolean) => invoke<{ reviewUrl: string } | null>("analyze", { key, local }),
   list: (input: { search?: string; status?: string; offset?: number }) => invoke<RepairList>("list", input),

@@ -3,7 +3,8 @@ import test from "node:test";
 import { mkdtemp, writeFile, utimes, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createPinduoduoUploadManifest, verifyPinduoduoPublishedPrefix } from "../src/app/upload-manifest.js";
+import type { BrowserContext } from "playwright";
+import { createPinduoduoUploadManifest, reconcilePinduoduoLegacyCheckpoint, verifyPinduoduoPublishedPrefix } from "../src/app/upload-manifest.js";
 import { checkPinduoduoUploadCheckpoint, CONTENT_MANIFEST_PREFIX } from "../src/storage/upload-checkpoint.js";
 
 test("content checkpoint survives redownload timestamps but detects same-size changed bytes and batch boundaries",async()=>{
@@ -15,6 +16,51 @@ test("content checkpoint survives redownload timestamps but detects same-size ch
   await writeFile(file,'changed!');const changed=await createPinduoduoUploadManifest([file],50);assert.notEqual(first.manifest,changed.manifest);
   assert.notEqual(changed.manifest,(await createPinduoduoUploadManifest([file],25)).manifest);
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test("legacy reconciliation searches every result page by title before accepting one exact match", async t => {
+  const title = "春风";
+  const exact = { topic_id: "7", title, plan_count: 2, page_context: "next" };
+  const similar = { ...exact, topic_id: "8", title: "春风归来" };
+  const cases = [
+    { name: "fuzzy matches are ignored", first: similar, last: exact, accept: true },
+    { name: "same title on a later page prevents resuming", first: exact, last: { ...exact, topic_id: "9" }, accept: false },
+    { name: "episode count must match", first: similar, last: { ...exact, plan_count: 3 }, accept: false },
+  ];
+  for (const scenario of cases) await t.test(scenario.name, async () => {
+    const cursors: unknown[] = [];
+    let detailReads = 0;
+    const page = {
+      goto: async () => {},
+      getByText: () => ({ waitFor: async () => {} }),
+      waitForTimeout: async () => {},
+      close: async () => {},
+      evaluate: async (_fn: unknown, { endpoint, body }: { endpoint: string; body: Record<string, unknown> }) => {
+        assert.equal(body.anchor_uid, "123");
+        if (endpoint === "/mms/gaia/topic/list") {
+          assert.equal(body.title, title);
+          cursors.push(body.page_context);
+          const first = cursors.length === 1;
+          return { status: 200, body: { success: true, result: {
+            has_more: first, topic_list: [first ? scenario.first : scenario.last],
+          } } };
+        }
+        assert.equal(endpoint, "/mms/gaia/topic/query/detail");
+        assert.equal(body.topic_id, exact.topic_id);
+        detailReads++;
+        return { status: 200, body: { success: true, result: {
+          topic_id: exact.topic_id, topic_title: title, feeds_count: 1,
+          feed_list: [{ feed_id: "11", desc: "第1集" }],
+        } } };
+      },
+    };
+    const context = { newPage: async () => page } as unknown as BrowserContext;
+    const result = reconcilePinduoduoLegacyCheckpoint(context, "123", title, ["第1集.mp4", "第2集.mp4"], 1, { uploadedBatchCount: 1 });
+    if (scenario.accept) assert.deepEqual((await result).videoIds, ["11"]);
+    else await assert.rejects(result, /唯一且总集数一致/);
+    assert.equal(detailReads, scenario.accept ? 1 : 0);
+    assert.deepEqual(cursors, [undefined, "next"]);
+  });
 });
 
 test("legacy upgrades retain published progress and require platform evidence when metadata changed",async()=>{

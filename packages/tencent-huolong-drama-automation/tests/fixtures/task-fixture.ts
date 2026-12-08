@@ -3,6 +3,8 @@ import type { ClaimedTencentHuolongDramaTask } from "../../src/shared/types.js";
 export function createTencentHuolongTaskFixture(): ClaimedTencentHuolongDramaTask {
   return {
     accountTaskId: 88,
+    workerId: "test-worker",
+    attemptCount: 2,
     dramaId: 1465,
     originalTitle: "车位风波",
     accountId: "tencent-account-1",

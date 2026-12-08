@@ -542,19 +542,20 @@ export function registerPinduoduoDramaPlatformHandlers() {
   }), async (ids, signal, visit, progress) => {
     const all = await getUploadRecordsRepository().accounts();
     const accounts = all.filter(account => ids.includes(account.phone));
-    if (!accounts.length || accounts.length !== new Set(ids).size) throw new Error("请在启动服务页重新勾选改剧账号");
+    if (!accounts.length || accounts.length !== new Set(ids).size) throw new Error("账号列表已变更，请重新选择改剧账号");
     const config = readConfig();
     for (const account of accounts) {
       signal.throwIfAborted();
       const paths = storagePaths({ ...config, accountProfileName: account.phone });
       let finished = false;
+      progress(`正在获取 ${account.name || account.phone} 的问题剧集`);
       await visitRepairWorks({ accountPhone: account.phone, accountProfileName: account.name,
         userDataDir: paths.userDataDir, credentialStatePath: paths.credentialStatePath,
         config: { creatorName: account.creatorName, browser: { executablePath: config.browserExecutablePath || undefined, headless: config.headless === "true" } },
       }, signal, async (video, refresh) => {
-        finished = await visit(video, refresh);
+        finished = await visit(video, refresh, account.name || account.phone);
         return finished;
-      }, progress);
+      }, message => progress(`${account.name || account.phone} · ${message}`));
       if (finished) return;
     }
   });

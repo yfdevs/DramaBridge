@@ -109,6 +109,7 @@ async function runTask(
   setLastTask: (value: LastTask) => void,
 ) {
   let baiduNetdiskResource: unknown;
+  let submitted = false;
   setLastTask({
     accountTaskId: task.accountTaskId,
     originalTitle: task.originalTitle,
@@ -116,7 +117,7 @@ async function runTask(
     updatedAt: new Date().toISOString(),
   });
   try {
-    await runWithLogContext(
+    const result = await runWithLogContext(
       {
         accountId: task.accountId,
         accountName: task.accountName,
@@ -127,13 +128,17 @@ async function runTask(
         if (page.isClosed()) {
           throw new Error("素材准备结束时任务页已关闭：Target page, context or browser has been closed");
         }
-        await runTencentHuolongPublishTask(page, context, task, options);
+        return await runTencentHuolongPublishTask(page, context, task, options);
       },
     );
+    submitted = true;
     await reportTencentHuolongDramaTaskSuccessApi({
       apiConfig: options.apiConfig,
       runtimeOptions: options,
       accountTaskId: task.accountTaskId,
+      workerId: task.workerId,
+      attemptCount: task.attemptCount,
+      ...result,
       resultJson: { activeUrl: page.url(), accountId: task.accountId },
     });
     await options.cleanupBaiduNetdiskResourceAfterTaskSuccess?.(baiduNetdiskResource).catch(
@@ -167,10 +172,12 @@ async function runTask(
       errorMessage: message,
       updatedAt: new Date().toISOString(),
     });
-    await reportTencentHuolongDramaTaskErrorApi({
+    if (!submitted) await reportTencentHuolongDramaTaskErrorApi({
       apiConfig: options.apiConfig,
       runtimeOptions: options,
       accountTaskId: task.accountTaskId,
+      workerId: task.workerId,
+      attemptCount: task.attemptCount,
       failStage: stage,
       errorMessage: message,
       resultJson: { activeUrl: page.url(), accountId: task.accountId },
@@ -191,6 +198,9 @@ export async function startTencentHuolongDramaRuntime(
   options: TencentHuolongRuntimeOptions = {},
 ): Promise<TencentHuolongRuntime> {
   if (!options.userDataDir) throw new Error("Tencent Huolong drama userDataDir is required.");
+  if (!options.workerId || options.workerId.length > 128 || options.workerId.trim() !== options.workerId) {
+    throw new Error("Tencent Huolong drama workerId is required (1–128 characters).");
+  }
   configureTencentHuolongLogger(options);
   await cleanupOldLogFiles(options);
 

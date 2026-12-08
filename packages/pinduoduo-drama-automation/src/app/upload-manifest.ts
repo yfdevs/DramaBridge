@@ -48,7 +48,15 @@ export async function reconcilePinduoduoLegacyCheckpoint(context: BrowserContext
     let cursor: string | undefined; const matches: Array<{id:string; count:number}> = [], seen = new Set<string>();
     for (;;) {
       signal?.throwIfAborted();
-      const response = await requestPinduoduoPageApi(page, "/mms/gaia/topic/list", { anchor_uid: uid, include_status:[0,3,1,2],tab_type:1,need_show_offline:false,wait_online:false,...(cursor?{page_context:cursor}:{}) });
+      const response = await requestPinduoduoPageApi(page, "/mms/gaia/topic/list", {
+        anchor_uid: uid,
+        title,
+        include_status: [0, 3, 1, 2],
+        tab_type: 1,
+        need_show_offline: false,
+        wait_online: false,
+        ...(cursor ? { page_context: cursor } : {}),
+      });
       const body = response.body as {success?:boolean; result?:{has_more:boolean; topic_list:Array<{topic_id:string|number;title:string;plan_count:number;page_context?:string}>}};
       if (response.status !== 200 || body.success !== true || !Array.isArray(body.result?.topic_list)) throw new Error("平台短剧目录读取失败，未改变旧断点");
       const result=body.result!, fingerprint=result.topic_list.map(topic=>String(topic.topic_id)).join(",");

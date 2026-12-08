@@ -47,3 +47,12 @@
 运行时从账号配置接口加载 `ON` 状态账号，按账号查询 `READY` 任务，领取后消费
 `payloadJson`，并以 `{ taskId, success, failStage, resultJson, errorMessage }` 契约回写结果。
 账号和任务均来自真实后端，不再生成本地模拟数据。
+
+
+### 多电脑领取
+
+每个桌面应用进程生成独立的 `workerId`（电脑名哈希 + 进程 UUID，最长 128 字符）。仅查询本账号 READY 任务，使用原 `/dramaAiRpa/tencent/rpa/claim` 接口发送 `{ accountTaskId, workerId }`；领取失败跳过该候选任务。
+
+领取成功必须返回匹配的任务和 workerId，以及正整数 attemptCount。合同材料 payloadSchemaVersion 必须 >= 4。所有成功、失败及领取后材料校验失败的回写，均通过原 `/dramaAiRpa/tencent/rpa/report` 接口原样携带本次领取身份。失败重试必须重新领取，不复用旧轮次。成功结果使用已核实保存完整剧集的专辑 cid 回填 externalId、platformDramaId。
+
+后台负责原子领取及同轮同结果回写幂等；客户端不在成功回写异常后改报相反结果。旧版未携带领取身份的回写不再支持。

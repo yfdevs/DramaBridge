@@ -16,6 +16,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "@echogarden/fvad-wasm": "0.2.0",
     "@dramabridge/automation-logging": "workspace:*",
     "@dramabridge/axios": "workspace:*",
     "@dramabridge/browser-window": "workspace:*",

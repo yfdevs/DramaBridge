@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { FolioTable } from "@dramabridge/folio";
 import type { ScriptAiConfig } from "@dramabridge/drama-script-ai";
 import { editRepairVideo } from "@dramabridge/pinduoduo-drama-automation";
+import { checkedRepairRun, publishRepairEdit } from "./repair-assets";
 import { repairRows } from "./repair-table";
 
 const lease = /^\[本地剪辑 (\d+) [\da-f-]+\]$/m;
@@ -12,12 +13,24 @@ export function canEditRepair(fields: Record<string, string>) {
   const stamp = lease.exec(fields["处理备注"] || "");
   return !!(fields["处理状态"] === "修改中" && stamp && Number(stamp[1]) + 30 * 60000 < Date.now());
 }
+export async function resolveRepairReport(fields: Record<string, string>, outputRoot: string, key: string) {
+  const matches = [...(fields["分析与修改方案"] || "").matchAll(/^分析报告：[ \t]*(.+)$/gm)];
+  const raw = matches[matches.length - 1]?.[1]?.trim();
+  if (!raw) throw new Error("此集尚无分析报告");
+  const root = await checkedRepairRun(outputRoot, key, path.dirname(raw));
+  const file = await realpath(raw);
+  if (path.dirname(file) !== root || path.basename(file) !== "report.md")
+    throw new Error("报告位置不属于此集的分析目录");
+  return file;
+}
+
 export async function editRepairRecordVideo(
   table: FolioTable,
   key: string,
   outputRoot: string,
   ai: ScriptAiConfig,
   signal: AbortSignal,
+  onSaved?: (status: string, note: string) => void,
 ) {
   const snapshot = await table.read();
   const row = repairRows(snapshot).find((r) => r.fields["视频ID"] === key);
@@ -43,20 +56,13 @@ export async function editRepairRecordVideo(
     note = "",
     failure: unknown;
   try {
-    const reports = [...(row.fields["分析与修改方案"] || "").matchAll(/^分析报告：[ \t]*(.+)$/gm)];
-    const raw = reports[reports.length - 1]?.[1]?.trim();
-    if (!raw) throw new Error("此集没有分析报告路径，请先分析");
-    const root = await realpath(path.join(outputRoot, "改剧分析", key));
-    const report = await realpath(raw);
-    for (const file of [report, await realpath(path.join(path.dirname(report), "source.mp4"))]) {
-      const relative = path.relative(root, file);
-      if (relative.startsWith("..") || path.isAbsolute(relative))
-        throw new Error("报告和原片必须在此集的分析目录内");
-    }
+    const report = await resolveRepairReport(row.fields, outputRoot, key);
+    const source = await realpath(path.join(path.dirname(report), "source.mp4"));
+    if (path.dirname(source) !== path.dirname(report)) throw new Error("原片必须在此集的报告目录内");
     const result = await editRepairVideo(report, ai, signal);
-    output = result.output;
-    note = result.review;
-    status = output ? "待补传" : "待人工复核";
+    output = result.output ? await publishRepairEdit(path.dirname(report), result.output) : "";
+    note = [result.summary, result.review].filter(Boolean).join("。");
+    status = output && !result.review ? "待补传" : "待人工复核";
   } catch (error) {
     failure = error;
     note = signal.aborted
@@ -84,6 +90,7 @@ export async function editRepairRecordVideo(
     );
     if (saved.conflicts.length) continue;
     if (failure) throw failure;
+    onSaved?.(status, [note, output].filter(Boolean).join("\n"));
     return true;
   }
   throw new Error(`剪辑结果回写时记录已变更，请核对该集。${output}`);
