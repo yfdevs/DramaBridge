@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { Cause, Effect, Fiber } from "effect";
 
 export const externalDownloadSchema = z
   .object({
@@ -14,7 +15,9 @@ export const externalDownloadSchema = z
         "请输入有效的百度网盘分享链接",
       )
       .refine(
-        value => /[?&]pwd=[^&#\s]+/u.test(value) || /(?:提取码|密码|pwd)[:：\s]*[a-zA-Z0-9]{4}/u.test(value),
+        (value) =>
+          /[?&]pwd=[^&#\s]+/u.test(value) ||
+          /(?:提取码|密码|pwd)[:：\s]*[a-zA-Z0-9]{4}/u.test(value),
         "请在百度网盘分享链接中携带 pwd 参数，或在分享文本中提供提取码",
       ),
     resourceName: z
@@ -101,14 +104,12 @@ export function isExternalTaskActive(task: ExternalDownloadTask) {
 }
 
 export class ExternalDownloads {
-  private pending: string[] = [];
-  private processing = false;
+  private readonly slots: Effect.Semaphore;
+  private readonly jobs = new Map<string, Fiber.RuntimeFiber<void, never>>();
   private closed = false;
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private aborters = new Map<string, AbortController>();
   private listeners = new Map<string, Set<(task: ExternalDownloadTask) => void>>();
-  private notifying = new Set<string>();
-  private callbackTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly callbackJobs = new Map<string, Fiber.RuntimeFiber<void, never>>();
 
   constructor(
     readonly store: ExternalDownloadTaskStore,
@@ -117,10 +118,14 @@ export class ExternalDownloads {
       signal: AbortSignal,
       requesterPlatform?: "youtube-drama",
     ) => Promise<unknown>,
-    private readonly notify?: (task: ExternalDownloadTask) => Promise<void>,
+    private readonly notify?: (task: ExternalDownloadTask, signal: AbortSignal) => Promise<void>,
     private readonly callbackRetryDelayMs = 1_000,
     private readonly resultAvailable: (task: ExternalDownloadTask) => boolean = () => true,
+    concurrency = 1,
   ) {
+    if (!Number.isInteger(concurrency) || concurrency < 1)
+      throw new RangeError("下载并发数必须是正整数");
+    this.slots = Effect.runSync(Effect.makeSemaphore(concurrency));
     // An application restart cannot prove that an in-flight workflow completed.
     for (const task of store.list().filter(isExternalTaskActive)) {
       this.finish(task.taskId, "interrupted", {
@@ -169,8 +174,9 @@ export class ExternalDownloads {
   retry(taskId: string, requesterPlatform?: "youtube-drama") {
     if (this.closed) throw new ExternalApiError(503, "SERVICE_STOPPED", "服务已停止");
     const task = this.get(taskId);
-    if (isExternalTaskActive(task) || (task.status === "completed" && this.resultAvailable(task))) return task;
-    if (this.aborters.has(taskId))
+    if (isExternalTaskActive(task) || (task.status === "completed" && this.resultAvailable(task)))
+      return task;
+    if (this.jobs.has(taskId))
       throw new ExternalApiError(409, "TASK_STOPPING", "任务正在结束旧操作，请稍后重试");
     const now = Date.now();
     const next: ExternalDownloadTask = {
@@ -199,7 +205,7 @@ export class ExternalDownloads {
     const task = this.get(taskId);
     if (task.status !== "completed" || this.resultAvailable(task) || this.closed) return task;
     // Do not race a completion callback while its original workflow is unwinding.
-    if (this.aborters.has(taskId)) return { ...task, status: "running" as const, result: undefined };
+    if (this.jobs.has(taskId)) return { ...task, status: "running" as const, result: undefined };
     return this.retry(taskId);
   }
 
@@ -244,27 +250,156 @@ export class ExternalDownloads {
       });
       this.aborters.get(task.taskId)?.abort(new Error("APPLICATION_STOPPED"));
     }
-    for (const timer of this.timers.values()) clearTimeout(timer);
-    this.timers.clear();
-    for (const timer of this.callbackTimers) clearTimeout(timer);
-    this.callbackTimers.clear();
+    for (const fiber of this.jobs.values()) Effect.runFork(Fiber.interruptFork(fiber));
+    for (const fiber of this.callbackJobs.values()) Effect.runFork(Fiber.interruptFork(fiber));
   }
 
   private enqueue(task: ExternalDownloadTask) {
-    const timer = setTimeout(
-      () => {
-        const error = {
-          code: "DOWNLOAD_TIMEOUT",
-          message: `下载任务超过 ${task.request.timeoutSeconds} 秒，已超时（包含排队时间）`,
-        };
-        this.finish(task.taskId, "timed_out", error);
-        this.aborters.get(task.taskId)?.abort(new Error(error.code));
-      },
-      Math.max(1, Date.parse(task.deadlineAt) - Date.now()),
+    const worker = this.slots.withPermits(1)(this.runDownload(task));
+    const deadline = Effect.sleep(Math.max(0, Date.parse(task.deadlineAt) - Date.now()));
+    const program = Effect.scoped(
+      Effect.gen(this, function* () {
+        // Register the handle before a synchronous completion can remove it.
+        yield* Effect.yieldNow();
+        const work = yield* Effect.fork(worker);
+        yield* Effect.forkScoped(
+          deadline.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                this.finish(
+                  task.taskId,
+                  "timed_out",
+                  {
+                    code: "DOWNLOAD_TIMEOUT",
+                    message: `下载任务超过 ${task.request.timeoutSeconds} 秒，已超时（包含排队时间）`,
+                  },
+                  undefined,
+                  task.attempt,
+                );
+                this.aborters.get(task.taskId)?.abort(new Error("DOWNLOAD_TIMEOUT"));
+              }),
+            ),
+            Effect.zipRight(Fiber.interrupt(work)),
+          ),
+        );
+        yield* Fiber.join(work);
+      }),
+    ).pipe(
+      Effect.catchAllCause((cause) =>
+        Effect.sync(() => {
+          this.finish(
+            task.taskId,
+            "failed",
+            {
+              code: "DOWNLOAD_FAILED",
+              message: String(Cause.squash(cause)),
+            },
+            undefined,
+            task.attempt,
+          );
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.jobs.delete(task.taskId);
+        }),
+      ),
     );
-    this.timers.set(task.taskId, timer);
-    this.pending.push(task.taskId);
-    void this.pump();
+    this.jobs.set(task.taskId, Effect.runFork(program));
+  }
+
+  private runDownload(task: ExternalDownloadTask): Effect.Effect<void> {
+    return Effect.gen(this, function* () {
+      if (this.closed || !isExternalTaskActive(this.get(task.taskId))) return;
+      if (Date.now() >= Date.parse(task.deadlineAt)) {
+        this.finish(
+          task.taskId,
+          "timed_out",
+          {
+            code: "DOWNLOAD_TIMEOUT",
+            message: "任务排队已超时",
+          },
+          undefined,
+          task.attempt,
+        );
+        return;
+      }
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const aborter = new AbortController();
+          this.aborters.set(task.taskId, aborter);
+          return aborter;
+        }),
+        (aborter) =>
+          Effect.suspend(() => {
+            this.store.save({ ...task, status: "running", updatedAt: new Date().toISOString() });
+            // Promise cancellation is cooperative. Keep the permit until the native
+            // workflow has actually unwound, even if it ignores its AbortSignal.
+            const operation = Effect.async<unknown, unknown>((resume) => {
+              let pending: Promise<unknown>;
+              try {
+                pending = this.download(task.request, aborter.signal, task.requesterPlatform);
+              } catch (error) {
+                resume(Effect.fail(error));
+                return;
+              }
+              pending.then(
+                (value) => resume(Effect.succeed(value)),
+                (error) => resume(Effect.fail(error)),
+              );
+              return Effect.sync(() => aborter.abort(new Error("DOWNLOAD_INTERRUPTED"))).pipe(
+                Effect.zipRight(
+                  Effect.promise(() =>
+                    pending.then(
+                      () => undefined,
+                      () => undefined,
+                    ),
+                  ),
+                ),
+              );
+            });
+            return operation.pipe(
+              Effect.match({
+                onFailure: (error) => {
+                  const timedOut = Date.now() >= Date.parse(task.deadlineAt);
+                  this.finish(
+                    task.taskId,
+                    timedOut ? "timed_out" : "failed",
+                    {
+                      code: timedOut ? "DOWNLOAD_TIMEOUT" : "DOWNLOAD_FAILED",
+                      message: timedOut
+                        ? "下载任务已超时"
+                        : error instanceof Error
+                          ? error.message
+                          : String(error),
+                    },
+                    undefined,
+                    task.attempt,
+                  );
+                },
+                onSuccess: (result) => {
+                  if (Date.now() >= Date.parse(task.deadlineAt)) {
+                    this.finish(
+                      task.taskId,
+                      "timed_out",
+                      {
+                        code: "DOWNLOAD_TIMEOUT",
+                        message: "下载任务已超时",
+                      },
+                      undefined,
+                      task.attempt,
+                    );
+                  } else this.finish(task.taskId, "completed", undefined, result, task.attempt);
+                },
+              }),
+            );
+          }),
+        () =>
+          Effect.sync(() => {
+            this.aborters.delete(task.taskId);
+          }),
+      );
+    });
   }
 
   private finish(
@@ -272,9 +407,11 @@ export class ExternalDownloads {
     status: ExternalDownloadTask["status"],
     error?: ExternalDownloadTask["error"],
     result?: unknown,
+    attempt?: number,
   ) {
     const task = this.store.get(taskId);
-    if (!task || !isExternalTaskActive(task)) return;
+    if (!task || !isExternalTaskActive(task) || (attempt !== undefined && task.attempt !== attempt))
+      return;
     const next: ExternalDownloadTask = {
       ...task,
       status,
@@ -284,93 +421,64 @@ export class ExternalDownloads {
       callback: task.request.callbackUrl ? { status: "pending", attempts: 0 } : undefined,
     };
     this.store.save(next);
-    clearTimeout(this.timers.get(taskId));
-    this.timers.delete(taskId);
     for (const listener of [...(this.listeners.get(taskId) ?? [])]) listener(next);
     if (next.callback) void this.deliver(taskId);
   }
 
-  private async deliver(taskId: string) {
-    if (this.closed || !this.notify || this.notifying.has(taskId)) return;
-    const task = this.get(taskId);
-    if (task.callback?.status !== "pending") return;
-    if (task.callback.attempts >= 3) {
-      this.store.save({ ...task, callback: { ...task.callback, status: "failed" } });
-      return;
-    }
-    this.notifying.add(taskId);
-    const attempts = task.callback.attempts + 1;
-    this.store.save({ ...task, callback: { status: "pending", attempts } });
-    try {
-      await this.notify(task);
-      const current = this.get(taskId);
-      if (current.attempt === task.attempt)
-        this.store.save({ ...current, callback: { status: "delivered", attempts } });
-    } catch (error) {
-      const current = this.get(taskId);
-      if (current.attempt !== task.attempt) return;
-      this.store.save({
-        ...current,
-        callback: {
-          status: attempts >= 3 ? "failed" : "pending",
-          attempts,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      });
-      if (attempts < 3 && !this.closed) {
-        const timer = setTimeout(() => {
-          this.callbackTimers.delete(timer);
-          void this.deliver(taskId);
-        }, this.callbackRetryDelayMs * attempts);
-        this.callbackTimers.add(timer);
-      }
-    } finally {
-      this.notifying.delete(taskId);
-      const current = this.get(taskId);
-      if (current.attempt !== task.attempt && current.callback?.status === "pending")
-        void this.deliver(taskId);
-    }
-  }
-
-  private async pump() {
-    if (this.processing || this.closed) return;
-    this.processing = true;
-    try {
-      while (this.pending.length && !this.closed) {
-        const taskId = this.pending.shift()!;
+  private deliver(taskId: string) {
+    if (this.closed || !this.notify) return;
+    const original = this.get(taskId);
+    if (original.callback?.status !== "pending") return;
+    const key = `${taskId}:${original.attempt}`;
+    if (this.callbackJobs.has(key)) return;
+    const notify = this.notify;
+    const delivery = Effect.gen(this, function* () {
+      yield* Effect.yieldNow();
+      for (;;) {
         const task = this.get(taskId);
-        if (!isExternalTaskActive(task)) continue;
-        if (Date.now() >= Date.parse(task.deadlineAt)) {
-          this.finish(taskId, "timed_out", { code: "DOWNLOAD_TIMEOUT", message: "任务排队已超时" });
-          continue;
+        if (this.closed || task.attempt !== original.attempt || task.callback?.status !== "pending")
+          return;
+        if (task.callback.attempts >= 3) {
+          this.store.save({ ...task, callback: { ...task.callback, status: "failed" } });
+          return;
         }
-        const aborter = new AbortController();
-        this.aborters.set(taskId, aborter);
-        this.store.save({ ...task, status: "running", updatedAt: new Date().toISOString() });
-        try {
-          const result = await this.download(task.request, aborter.signal, task.requesterPlatform);
-          if (Date.now() >= Date.parse(task.deadlineAt)) {
-            this.finish(taskId, "timed_out", {
-              code: "DOWNLOAD_TIMEOUT",
-              message: "下载任务已超时",
-            });
-          } else this.finish(taskId, "completed", undefined, result);
-        } catch (error) {
-          const timedOut = Date.now() >= Date.parse(task.deadlineAt);
-          this.finish(taskId, timedOut ? "timed_out" : "failed", {
-            code: timedOut ? "DOWNLOAD_TIMEOUT" : "DOWNLOAD_FAILED",
-            message: timedOut
-              ? "下载任务已超时"
-              : error instanceof Error
-                ? error.message
-                : String(error),
-          });
-        } finally {
-          this.aborters.delete(taskId);
+        const attempts = task.callback.attempts + 1;
+        const sending: ExternalDownloadTask = {
+          ...task,
+          callback: { status: "pending", attempts },
+        };
+        this.store.save(sending);
+        const result = yield* Effect.either(
+          Effect.tryPromise({
+            try: (signal) => notify(sending, signal),
+            catch: (error) => error,
+          }),
+        );
+        const current = this.get(taskId);
+        // A late response from a previous attempt must never overwrite a retry.
+        if (current.attempt !== original.attempt) return;
+        if (result._tag === "Right") {
+          this.store.save({ ...current, callback: { status: "delivered", attempts } });
+          return;
         }
+        this.store.save({
+          ...current,
+          callback: {
+            status: attempts >= 3 ? "failed" : "pending",
+            attempts,
+            error: result.left instanceof Error ? result.left.message : String(result.left),
+          },
+        });
+        if (attempts >= 3) return;
+        yield* Effect.sleep(this.callbackRetryDelayMs * attempts);
       }
-    } finally {
-      this.processing = false;
-    }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.callbackJobs.delete(key);
+        }),
+      ),
+    );
+    this.callbackJobs.set(key, Effect.runFork(delivery));
   }
 }

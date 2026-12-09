@@ -1,5 +1,9 @@
 import { measureTimeline, inspectAudioWindow, type MediaTimeline } from "../video-review/media-evidence.js";
 import { traceRepair } from "../video-review/trace.js";
+import { refineCaptionCut, videoFrameRate } from "../video-review/caption-boundaries.js";
+import { verifyCaptionRepair } from "../video-review/verify-caption-repair.js";
+import { captionCropRegion, type CaptionBox } from "./caption-crop.js";
+import { captionOverlaySvg, captionStyleSchema, type CaptionStyle } from "./caption-overlay.js";
 import { createNumberedDirectory } from "../video-review/directories.js";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -30,9 +34,12 @@ const schemas = {
   CutSegment: z.strictObject(span),
   MuteSegment: z.strictObject(span),
   CoverRegion: z.strictObject({ ...span, ...region }),
+  CropRegion: z.strictObject({ ...span, ...region }),
+  HideCaption: z.strictObject({ ...span, caption: z.strictObject(region) }),
+  RestoreCaption: z.strictObject({ ...span, caption: z.strictObject(region), text: z.string().trim().min(1).max(80), style: captionStyleSchema }),
   ReplaceCaption: z.strictObject({ ...span, ...region, text: z.string().trim().min(1).max(80) }),
 };
-type Operation = {
+export type Operation = {
   name: keyof typeof schemas;
   start: number;
   end: number;
@@ -41,11 +48,18 @@ type Operation = {
   width?: number;
   height?: number;
   text?: string;
+  caption?: CaptionBox;
+  style?: CaptionStyle;
+  textStart?: number;
+  textEnd?: number;
 };
 export const repairToolDescriptions: Record<keyof typeof schemas, string> = {
   CutSegment: "剪掉原片指定时间段，同时裁切音视频。所有时间都用原片秒数。",
   MuteSegment: "将原片指定时间段的声音静音，其余声音保留。",
   CoverRegion: "在指定时间段用黑色矩形遮挡局部画面。x/y/width/height 为相对画幅的 0 到 1 坐标。",
+  CropRegion: "在指定时间段放大裁切画面。x/y/width/height 是要保留的画面区域（0到1）；保留画幅比例与音轨，不添加黑块。",
+  HideCaption: "仅通过放大裁切把整条原字幕移出画面，保留音轨，不补新字幕、不盖黑块。caption 是包含整条字幕及描边的归一化矩形。先查看原帧，覆盖字幕出现的所有镜头。",
+  RestoreCaption: "先裁掉整条原字幕，再透明叠加报告correctedCaption中的正确整句，保留原声、不加黑底。text必须逐字等于报告，不能猜字。caption填写原字幕整条矩形；style参照InspectFrame原帧，匹配字体、粗细、颜色、描边、位置，fontSize及outlineWidth为原画面高度比例。补字时机由精修后的textStart/textEnd锁定，不随整镜头放大时间延长。",
   ReplaceCaption: "在原字幕区域用黑底白字替换字幕。填写与已核实对白一致的文字和相对画幅坐标。",
 };
 
@@ -80,8 +94,14 @@ async function hasAudioTrack(file: string, dir: string, signal: AbortSignal) {
     ).trim();
 }
 
-async function render(source: string, dir: string, ops: Operation[], signal: AbortSignal) {
+export async function renderRepairOperations(source: string, dir: string, ops: Operation[], signal: AbortSignal) {
   const meta = await readVideoStreamMetadata(source, signal);
+  const fps = await videoFrameRate(source, signal);
+  // Audio and video must share the same cut grid, otherwise concat can shift later captions by a frame.
+  for (const op of ops) if (op.name === "CutSegment") {
+    op.start = Math.max(0, Math.floor(op.start * fps + 1e-6) / fps);
+    op.end = Math.min(meta.durationSeconds, Math.ceil(op.end * fps - 1e-6) / fps);
+  }
   const hasAudio = await hasAudioTrack(source, dir, signal);
   const graph: string[] = [],
     inputs = ["-i", source];
@@ -93,6 +113,21 @@ async function render(source: string, dir: string, ops: Operation[], signal: Abo
       if (!hasAudio) throw new Error("此原片没有音轨，无法静音");
       graph.push(`[${sound}]volume=0:${enable}[a${i}]`);
       sound = "a" + i;
+    } else if (op.name === "CropRegion" || op.name === "HideCaption" || op.name === "RestoreCaption") {
+      const x = Math.floor(op.x! * meta.width), y = Math.floor(op.y! * meta.height);
+      const w = Math.max(2, Math.floor(op.width! * meta.width / 2) * 2);
+      const h = Math.max(2, Math.floor(op.height! * meta.height / 2) * 2);
+      graph.push(`[${video}]split=2[base${i}][cropin${i}]`);
+      graph.push(`[cropin${i}]crop=${w}:${h}:${x}:${y},scale=${meta.width}:${meta.height}:force_original_aspect_ratio=increase,crop=${meta.width}:${meta.height},setsar=1[cropout${i}]`);
+      graph.push(`[base${i}][cropout${i}]overlay=0:0:${enable}[v${i}]`);
+      video = "v" + i;
+      if (op.name === "RestoreCaption") {
+        const file = path.join(dir, `restored-caption-${i}.png`);
+        await sharp(Buffer.from(captionOverlaySvg(meta.width, meta.height, op.caption!, op.text!, op.style!))).png().toFile(file);
+        const input = inputs.length / 2; inputs.push("-i", file);
+        graph.push(`[${video}][${input}:v]overlay=0:0:enable='gte(round(t*${fps}),${Math.ceil(op.textStart! * fps - 1e-6)})*lt(round(t*${fps}),${Math.ceil(op.textEnd! * fps - 1e-6)})'[restored${i}]`);
+        video = `restored${i}`;
+      }
     } else if (op.name === "CoverRegion" || op.name === "ReplaceCaption") {
       const x = Math.floor(op.x! * meta.width),
         y = Math.floor(op.y! * meta.height);
@@ -152,7 +187,7 @@ async function render(source: string, dir: string, ops: Operation[], signal: Abo
       );
       if (hasAudio)
         graph.push(
-          `[${keep.length > 1 ? "sa" + i : sound}]atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS[ta${i}]`,
+          `[${keep.length > 1 ? "sa" + i : sound}]atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS,afade=t=in:d=0.008,afade=t=out:st=${Math.max(0, end - start - 0.008)}:d=0.008[ta${i}]`,
         );
     });
     graph.push(
@@ -231,10 +266,11 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
       if (error.code !== "ENOENT") throw error;
       return undefined;
     }) : undefined;
-  const report = structured ?? await readFile(reportPath, "utf8");
+  let report = structured ?? await readFile(reportPath, "utf8");
   const document = structured ? JSON.parse(structured) : undefined;
   const plan = document?.schemaVersion === 2 ? z.array(z.object({
     tool: z.string(), start: z.number().nullable(), end: z.number().nullable(),
+    finding: z.number().optional(),
   })).parse(document.toolPlan) : undefined;
   const meta = await readVideoStreamMetadata(source, signal);
   const specs = z.array(z.object({ name: z.string(), status: z.string(), target: z.string() })).parse(document?.specs ?? []);
@@ -243,30 +279,96 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
   const minRate = specs.some(s => s.name === "视频平均码率" && s.target === "≥6 Mbps") ? 6000 : 0;
   const dir = await createNumberedDirectory(parent, "剪辑");
   const ops: Operation[] = [];
+  const operationFailures: string[] = [];
   let output = "",
     review = "";
   const applied = new Set<number>();
+  const locked = new Map<number, { start: number; end: number; quote: string }>();
+  const captionRanges = new Map<number, { start: number; end: number; quote: string; textStart?: number; textEnd?: number; correctedCaption?: string }>();
   function addOperation(tool: string, name: keyof typeof schemas, raw: Record<string, unknown>) {
     signal.throwIfAborted();
     const parsed = schemas[name]?.safeParse(raw);
     if (!parsed?.success) throw new Error("参数格式错误，请核对工具定义");
     const op: Operation = { ...parsed.data, name };
-    if (output || review || ops.length >= 20 || op.end <= op.start || op.end > meta.durationSeconds ||
+    if (name === "HideCaption" || name === "RestoreCaption") {
+      if (!captionRanges.size) throw new Error("缺少已确认的字幕范围，请重新分析后裁切");
+      Object.assign(op, captionCropRegion(op.caption!));
+    }
+    if (output || ops.length >= 20 || op.end <= op.start || op.end > meta.durationSeconds ||
       (op.x !== undefined && (op.x + op.width! > 1.000001 || op.y! + op.height! > 1.000001))) {
       throw new Error("操作范围越界、数量过多或任务已结束");
     }
-    const index = plan?.findIndex(step => step.tool === tool && step.start !== null && step.end !== null &&
-      op.start >= step.start && op.end <= step.end);
+    const index = plan?.findIndex((step, i) => step.tool === tool && step.start !== null && step.end !== null &&
+      op.start + 1e-6 >= step.start && op.end <= step.end + 1e-6 &&
+      ((!locked.has(i) && !captionRanges.has(i)) || (Math.abs(op.start - step.start) < 1e-6 && Math.abs(op.end - step.end) < 1e-6)));
     if (index === -1) throw new Error("操作超出本集报告的工具或时间范围，请核对计划或提交人工复核");
+    if (op.name === "RestoreCaption") {
+      const expected = index === undefined ? undefined : captionRanges.get(index);
+      if (!expected?.correctedCaption || op.text !== expected.correctedCaption || expected.textStart === undefined || expected.textEnd === undefined)
+        throw new Error("补字必须使用独立校对确认的正确整句与原字幕时机，不能自行改写");
+      op.textStart = expected.textStart; op.textEnd = expected.textEnd;
+    }
+    if (op.name === "HideCaption" || op.name === "RestoreCaption") {
+      const previous = ops.find(existing => existing.name === op.name && Math.abs(existing.start - op.start) < 1e-6 && Math.abs(existing.end - op.end) < 1e-6);
+      if (previous?.caption) {
+        const box = op.caption!;
+        op.caption = { x: Math.min(previous.caption.x, box.x), y: Math.min(previous.caption.y, box.y),
+          width: Math.max(previous.caption.x + previous.caption.width, box.x + box.width) - Math.min(previous.caption.x, box.x),
+          height: Math.max(previous.caption.y + previous.caption.height, box.y + box.height) - Math.min(previous.caption.y, box.y) };
+        Object.assign(op, captionCropRegion(op.caption));
+        Object.assign(previous, op);
+        for (const [i, range] of captionRanges) if (Math.abs(range.start - op.start) < 1e-6 && Math.abs(range.end - op.end) < 1e-6) applied.add(i);
+        return;
+      }
+      for (const [i, range] of captionRanges) if (Math.abs(range.start - op.start) < 1e-6 && Math.abs(range.end - op.end) < 1e-6) applied.add(i);
+    }
     if (index !== undefined) applied.add(index);
+    if (ops.some(existing => JSON.stringify(existing) === JSON.stringify(op))) return;
     ops.push(op);
+  }
+  for (const [index, step] of (plan ?? []).entries()) {
+    const item = document?.findings?.[(step.finding ?? 0) - 1];
+    if (item?.status === "confirmed" && step.tool === "ReplaceCaption" && /字幕.*(?:错|用字|人名)/.test(item.type)) step.tool = "HideCaption";
+    const hide = step.tool === "HideCaption" || step.tool === "RestoreCaption";
+    const quote = hide ? item?.captionQuote : item?.spokenQuote;
+    if (step.start === null || step.end === null || item?.status !== "confirmed" ||
+      (!hide && (step.tool !== "CutSegment" || !/词项|台词|字幕|言论|金额|钱财|辱骂|脏话|贬损|不礼貌|羞辱/.test(item.type)))) continue;
+    try {
+      if (typeof quote !== "string" || !quote.trim()) throw new Error("缺少已核实的原帧字幕原文");
+      const prior = hide ? [...captionRanges.values()].find(range => range.quote === quote && range.start <= step.start! && range.end >= step.end!) : undefined;
+      if (prior) { step.start = prior.start; step.end = prior.end; captionRanges.set(index, prior); continue; }
+      ai.onEvent?.({ type: "tool-start", name: "RefineCaptionBoundary", text: "逐帧定位字幕消失位置并对齐完整对白" });
+      const data = JSON.parse(await readFile(path.join(parent, "media-timeline.json"), "utf8"));
+      const evidence = z.object({ cues: z.array(z.object({ start: z.number(), end: z.number() })), cuts: z.array(z.number()) }).parse(data);
+      const refined = await refineCaptionCut(source, path.join(dir, `边界精修-${index + 1}`), { start: step.start, end: step.end },
+        quote, meta.durationSeconds, evidence.cues, evidence.cuts, ai, signal, hide);
+      step.start = refined.start; step.end = refined.end;
+      if (hide) captionRanges.set(index, { ...refined, correctedCaption: item.correctedCaption });
+      else locked.set(index, refined);
+      ai.onEvent?.({ type: "tool-end", name: "RefineCaptionBoundary", text: `精修后 ${step.start.toFixed(3)}–${step.end.toFixed(3)} 秒` });
+    } catch (error) {
+      signal.throwIfAborted();
+      step.tool = "RequestReview";
+      review = "字幕边界未确认：" + (error instanceof Error ? error.message : String(error));
+      ai.onEvent?.({ type: "tool-end", name: "RefineCaptionBoundary", text: review, isError: true });
+    }
+  }
+  for (const [index, cut] of locked) {
+    addOperation("CutSegment", "CutSegment", { start: cut.start, end: cut.end });
+    applied.add(index);
+  }
+  if (plan) {
+    report = JSON.stringify({ ...document, toolPlan: plan, preAppliedCuts: [...locked.values()], captionRanges: [...captionRanges.values()],
+      editNote: "preAppliedCuts 已按逐帧证据加入剪辑，不得缩短或重复猜测其范围。HideCaption/RestoreCaption必须使用toolPlan精修后的完整范围，先InspectFrame识别原字幕矩形与样式。RestoreCaption仅能补correctedCaption的已校对整句，匹配原字体、字号、颜色和描边，不加黑底、不删音轨；textStart/textEnd由系统控制。HideCaption仅裁字不补。" });
+    await writeFile(path.join(dir, "边界精修计划.json"), report);
   }
   const tools: ScriptAiTool[] = Object.entries(schemas).map(([name, schema]) => ({
     name,
     description: repairToolDescriptions[name as keyof typeof schemas],
     parameters: parameters(schema),
     execute: async raw => {
-      addOperation(name, name as keyof typeof schemas, raw);
+      try { addOperation(name, name as keyof typeof schemas, raw); }
+      catch (error) { operationFailures.push(error instanceof Error ? error.message : String(error)); throw error; }
       return { text: `已加入本次剪辑，第 ${ops.length} 项。请调用 ExportVideo 渲染。` };
     },
   }));
@@ -350,8 +452,8 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
     description: "将已选择的剪辑一次渲染为本地 MP4，并检查成片。",
     parameters: parameters(z.strictObject({})),
     execute: async (_, sig) => {
-      if (!ops.length || review) return { text: "请先添加有证据的剪辑操作", isError: true };
-      output ||= await render(source, dir, ops, sig);
+      if (!ops.length) return { text: "请先添加有证据的剪辑操作", isError: true };
+      output ||= await renderRepairOperations(source, dir, ops, sig);
       return { text: "成片已通过媒体校验并保存在本地" };
     },
   });
@@ -363,17 +465,17 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
     execute: async (args) => {
       if (output) return { text: "已经导出", isError: true };
       review = reason.parse(args).reason;
-      return { text: "已标记待人工复核" };
+      return { text: "已记录待人工复核；已确认并加入的剪辑仍可导出，其余疑点不得直接剪辑。" };
     },
   });
   try {
     const transcript = await readFile(path.join(parent, "transcript.txt"), "utf8").catch(() => "");
-    const hasContentEdits = !plan || plan.some(step => !["NormalizeDelivery","RequestReview"].includes(step.tool));
-    if (hasContentEdits || !normalize) await runScriptAi(
+    const hasContentEdits = !plan || plan.some((step, index) => !locked.has(index) && !["NormalizeDelivery","RequestReview"].includes(step.tool));
+    if (hasContentEdits || (!normalize && !locked.size)) await runScriptAi(
       {
         ...ai,
         tools: tools.filter(tool => !plan ||
-          ["InspectFrame", "InspectAudioWindow", "RequestReview", "ExportVideo"].includes(tool.name) || plan.some(step => step.tool === tool.name)),
+          ["InspectFrame", "InspectAudioWindow", "RequestReview", "ExportVideo"].includes(tool.name) || plan.some((step, index) => step.tool === tool.name && !locked.has(index))),
         shell: undefined,
         filesystem: undefined,
         imageDirectories: undefined,
@@ -389,11 +491,26 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
     ).catch((error) => {
       signal.throwIfAborted();
       if (!output && !review) {
-        if (!normalize) throw error;
+        if (!normalize && !ops.length) throw error;
         review = "内容剪辑未完成：" + (error instanceof Error ? error.message : String(error));
       }
     });
+    if (!output && ops.length) output = await renderRepairOperations(source, dir, ops, signal);
     const contentExported = !!output;
+    let playbackScale = 1;
+    if (output && specs.some(s => s.name === "时长" && s.target === "≥30 秒")) {
+      const before = await readVideoStreamMetadata(output, signal);
+      if (before.durationSeconds < 30 && before.durationSeconds >= 24) {
+        playbackScale = 30.1 / before.durationSeconds;
+        const stretched = path.join(dir, "时长修复版.mp4");
+        await command(resolveFfmpegExecutablePath(), ["-y", "-loglevel", "error", "-i", output,
+          "-vf", `setpts=${playbackScale}*PTS`,
+          ...(await hasAudioTrack(output, dir, signal) ? ["-af", `atempo=${1 / playbackScale}`] : []),
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-movflags", "+faststart", stretched], dir, signal);
+        output = stretched;
+        await writeFile(path.join(dir, "变速校验.json"), JSON.stringify({ before, playbackScale, after: await readVideoStreamMetadata(output, signal) }, null, 2));
+      }
+    }
     if (normalize || (output && (minEdge > 2 || minRate > 0))) {
       const input = output || source;
       const before = await readVideoStreamMetadata(input, signal);
@@ -417,6 +534,19 @@ export async function editRepairVideo(reportPath: string, ai: ScriptAiConfig, si
     if (!output && !review) throw new Error("Agent 未调用导出或人工复核工具，请重试");
     if (output && plan?.some((_, index) => !applied.has(index))) {
       review ||= "已导出本地修改版，报告中仍有待核实的内容，请核对后补传。";
+    }
+    if (output && operationFailures.length) review ||= "已导出修改版，但部分剪辑调用被范围校验拒绝，请核对执行日志和未修改范围。";
+    if (output && (locked.size || captionRanges.size)) {
+      ai.onEvent?.({ type: "tool-start", name: "VerifyCutJoins", text: "逐帧检查成片切点附近的目标字幕残留" });
+      try {
+        const quotes = [...locked.values(), ...captionRanges.values()].map(cut => cut.quote);
+        const { passed } = await verifyCaptionRepair(output, dir, ops, quotes, playbackScale, ai, signal, [...captionRanges.values()]);
+        if (!passed) review = "成片切点字幕复检未通过，不能视为清理完成；详见成片切点复检.json。";
+        ai.onEvent?.({ type: "tool-end", name: "VerifyCutJoins", text: passed ? "切点附近逐帧未检出目标字幕" : review, isError: !passed });
+      } catch (error) {
+        signal.throwIfAborted();
+        review = "成片切点复检未完成：" + (error instanceof Error ? error.message : String(error));
+      }
     }
     await ai.onTrace?.("本地修改结果", JSON.stringify({ output, review, operations: contentExported ? ops : [], applied: [...applied] }, null, 2));
     const summary = output ? (contentExported ? `本地成片已保存，内容剪辑 ${ops.length} 项` : "本地成片仅调整交付规格") : "未导出成片";

@@ -56,18 +56,7 @@ export type AppUpdateProgress = {
   total: number;
 };
 
-export type AppUpdateSourceId =
-  | "gh-proxy-v4"
-  | "gh-proxy-v6"
-  | "accelerated"
-  | "github"
-  | "github-dpik-top"
-  | "gh-proxy-com"
-  | "github-tbap-top"
-  | "memory-echoes"
-  | "gh-dpik-top"
-  | "geekertao"
-  | "ghproxy-net";
+export type AppUpdateSourceId = "file-server";
 export type AppUpdateSourceMode = "auto" | "manual";
 export type AppUpdateSourceSelection = "auto" | AppUpdateSourceId;
 

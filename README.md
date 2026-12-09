@@ -6,6 +6,17 @@ macOS 适配范围、实施顺序和验收标准见 [macOS 适配修复方案](M
 
 ## Scripts
 
+### Windows 更新源过渡版
+
+本次仍通过现有 GitHub Actions 构建并发布完整安装包、blockmap 和 `latest.yml`。
+旧用户继续从原 GitHub/代理入口获取本次更新；安装本次版本后，更新源默认切换为
+`http://183.36.254.108:18080/dramabridge`（对应 `D:\FileServer\dramabridge`）。
+安装过渡版后仅使用该文件服务器更新；服务器不可用时按原重试策略重试，不回退 GitHub 或代理源。
+
+推送到 `master` 后，Actions 自动生成下一个版本号，不需要手动改 `package.json`。
+后续版本的本地文件服务器发布流程将在过渡版发布后再切换；届时需将新版安装包、
+blockmap 和 `latest.yml` 放到上述目录，并在文件就绪后发布清单。
+
 Pushes to `master` run **Build and release desktop** in GitHub Actions. It selects
 the next patch version above `package.json` and existing stable `v*` tags, checks
 types, builds the Windows x64 NSIS installer and Apple Silicon Mac DMG/ZIP, then commits the version and tag back to

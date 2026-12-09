@@ -193,9 +193,6 @@ export function normalizeClaimedTencentHuolongDramaTask(options: {
   }
 
   const payload = parsePayloadJson(claimed.payloadJson);
-  if (!Number.isInteger(payload.payloadSchemaVersion) || Number(payload.payloadSchemaVersion) < 4) {
-    throw new Error("TENCENT_HUOLONG_DRAMA_PAYLOAD_SCHEMA_VERSION_REQUIRED: 合同材料版本必须 >= 4");
-  }
   const payloadPlaylet = recordValue(
     payload.tencentHuolongPlaylet ?? payload.huolongPlaylet ?? payload.playlet,
   );

@@ -1,5 +1,6 @@
 import { recheckSpeechWindows, type SpeechCheck, inspectTransitions, inspectAudioWindow, measureTimeline, inspectionTimes, readTimedFrames, alignReading, type MediaTimeline } from "./media-evidence.js";
 import { traceRepair } from "./trace.js";
+import { commonContentSafetyInstructions } from "./content-safety.js";
 import { writeRepairReport } from "./repair-report.js";
 import { copyFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -21,6 +22,9 @@ export async function reviewPinduoduoDramaVideo(input: PinduoduoVideoReviewInput
   const sourceUrl = options.localVideo ? pathToFileURL(options.localVideo).href : validateReviewUrl(input.url).href;
   if (!path.isAbsolute(options.outputRoot)) throw new Error("请先配置有效的运行数据目录");
   if ((input.promptTemplate?.length ?? 0) > 20000 || (input.instructions?.length ?? 0) > 12000) throw new Error("提示词或补充要求过长");
+  if (!input.instructions?.includes(commonContentSafetyInstructions)) {
+    input = { ...input, instructions: commonContentSafetyInstructions + "\n" + (input.instructions || "") };
+  }
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(20 * 60 * 1000)]) : AbortSignal.timeout(20 * 60 * 1000);
   const directory = options.dedicatedOutput ? options.outputRoot : path.join(options.outputRoot, `video-review-${id}`);
   await mkdir(directory, { recursive: true });

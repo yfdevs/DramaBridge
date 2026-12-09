@@ -983,7 +983,7 @@ def process_video(video: Path, args, work_dir: Path) -> Path:
         else:
             print("① 检测到完整音轨缓存，跳过重复提取")
         print("② Demucs 人声分离…")
-        separate_vocals(wav_path, separate_out, args.fast)
+        coordinated_separate_vocals(args, wav_path, separate_out)
         checkpoints.mkdir(parents=True, exist_ok=True)
         separated_done.write_text(signature, encoding="utf-8")
     else:
@@ -1069,6 +1069,14 @@ def request_stage(args, stage):
     if sys.stdin.readline().strip() != 'ready':
         raise PipelineStopped('任务调度已停止')
     ensure_running()
+
+
+def coordinated_separate_vocals(args, wav_path, separate_out):
+    request_stage(args, 'separation')
+    try:
+        return separate_vocals(wav_path, separate_out, args.fast)
+    finally:
+        request_stage(args, 'media')
 
 
 def _get_youtube_service(args, script_dir: Path, current=None):
@@ -1230,7 +1238,7 @@ def _main_batch(directory: Path, args, work_dir: Path, script_dir: Path):
                 print("① 检测到全集音轨缓存，跳过重复提取")
             print("② Demucs 分离全集人声…（只加载一次模型）")
             separation_manifest.unlink(missing_ok=True)
-            separate_vocals(wav_path, separate_out, args.fast)
+            coordinated_separate_vocals(args, wav_path, separate_out)
             separation_manifest.write_text(processing_signature, encoding="utf-8")
         else:
             print("② 检测到全集分离缓存，跳过 Demucs（--force 可重做）")

@@ -184,6 +184,9 @@ importers:
       debug:
         specifier: 4.4.3
         version: 4.4.3
+      effect:
+        specifier: 3.22.1
+        version: 3.22.1
       electron-store:
         specifier: ^11.0.2
         version: 11.0.2

@@ -1,8 +1,4 @@
-/** Called only after manifest consistency checks and cooldown filtering. */
+/** Only the managed file server may be used for application updates. */
 export function preferredUpdateSource<T extends { source: { id: string } }>(results: T[]): T | undefined {
-  for (const id of ["gh-proxy-v4", "gh-proxy-v6", "github"]) {
-    const found = results.find(result => result.source.id === id);
-    if (found) return found;
-  }
-  return undefined;
+  return results.find(result => result.source.id === "file-server");
 }

@@ -22,7 +22,10 @@ export function publicExternalDownloadTask(task: ExternalDownloadTask) {
   };
 }
 
-export async function postExternalDownloadCallback(task: ExternalDownloadTask) {
+export async function postExternalDownloadCallback(
+  task: ExternalDownloadTask,
+  signal?: AbortSignal,
+) {
   const event = {
     eventId: `${task.taskId}:${task.attempt}`,
     event: `download.${task.status}`,
@@ -35,7 +38,9 @@ export async function postExternalDownloadCallback(task: ExternalDownloadTask) {
     headers: {
       "Content-Type": "application/json",
     },
-    signal: AbortSignal.timeout(10_000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+      : AbortSignal.timeout(10_000),
     redirect: "error",
   });
   await response.body?.cancel();
@@ -81,7 +86,7 @@ export function createExternalDownloadRoutes(options: {
         return {
           data: {
             ...publicTask(task),
-          progress: task.status === "running" ? options.progress(task) : undefined,
+            progress: task.status === "running" ? options.progress(task) : undefined,
           },
         };
       }

@@ -26,70 +26,10 @@ const AUTOMATIC_UPDATE_RETRY_DELAYS_MS = [2, 5, 15, 30].map((minutes) => minutes
 
 const appUpdateSources = [
   {
-    id: "gh-proxy-v4",
-    label: "GH-Proxy v4（默认）",
-    description: "优先使用 v4.gh-proxy.org 下载更新",
-    url: "https://v4.gh-proxy.org/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "gh-proxy-v6",
-    label: "GH-Proxy v6（备用）",
-    description: "通过 v6.gh-proxy.org 下载更新",
-    url: "https://v6.gh-proxy.org/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "accelerated",
-    label: "down.mxw.xx.kg",
-    description: "通过 down.mxw.xx.kg 获取 GitHub Release，国内网络通常更快",
-    url: "https://down.mxw.xx.kg/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "github",
-    label: "GitHub 官方源",
-    description: "直接连接 GitHub Release，适合可稳定访问 GitHub 的网络",
-    url: "https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "github-dpik-top",
-    label: "github.dpik.top",
-    description: "通过 github.dpik.top 加速获取 GitHub Release",
-    url: "https://github.dpik.top/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "gh-proxy-com",
-    label: "gh-proxy.com",
-    description: "通过 gh-proxy.com 加速获取 GitHub Release",
-    url: "https://gh-proxy.com/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "github-tbap-top",
-    label: "github.tbap.top",
-    description: "通过 github.tbap.top 加速获取 GitHub Release",
-    url: "https://github.tbap.top/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "memory-echoes",
-    label: "github-proxy.memory-echoes.cn",
-    description: "通过 github-proxy.memory-echoes.cn 加速获取 GitHub Release",
-    url: "https://github-proxy.memory-echoes.cn/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "gh-dpik-top",
-    label: "gh.dpik.top",
-    description: "通过 gh.dpik.top 加速获取 GitHub Release",
-    url: "https://gh.dpik.top/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "geekertao",
-    label: "ghfile.geekertao.top",
-    description: "通过 ghfile.geekertao.top 加速获取 GitHub Release",
-    url: "https://ghfile.geekertao.top/https://github.com/yfdevs/DramaBridge/releases/latest/download",
-  },
-  {
-    id: "ghproxy-net",
-    label: "ghproxy.net",
-    description: "通过 ghproxy.net 加速获取 GitHub Release",
-    url: "https://ghproxy.net/https://github.com/yfdevs/DramaBridge/releases/latest/download",
+    id: "file-server",
+    label: "国内文件服务器（默认）",
+    description: "从 DramaBridge 文件服务器直接下载更新",
+    url: "http://183.36.254.108:18080/dramabridge",
   },
 ] as const;
 
@@ -195,14 +135,14 @@ function getStore() {
     store = createValidatedStore<AppUpdateStore>({
       name: "app-update-config",
       defaults: {
-        sourceId: "gh-proxy-v4",
+        sourceId: "file-server",
         sourceMode: "auto",
         sourceHealth: {},
       },
     });
     // Manual source selection is a session diagnostic option. Normal launches
     // always return to automatic failover, including existing installations.
-    store.set("sourceMode", "auto");
+    store.set({ sourceMode: "auto", sourceId: "file-server" });
   }
 
   return store;
@@ -363,42 +303,6 @@ async function probeUpdateSources(sources: readonly AppUpdateSource[], signal?: 
   return results;
 }
 
-function sourceProbeScore(result: UpdateSourceProbeResult) {
-  const health = sourceHealth(result.source.id);
-  const observedLatency = health.averageLatencyMs
-    ? result.latencyMs * 0.7 + health.averageLatencyMs * 0.3
-    : result.latencyMs;
-  const reliabilityPenalty = 1 + health.failures / Math.max(health.successes + 1, 1) * 0.25;
-  const throughputBonus = Math.min((health.averageBytesPerSecond ?? 0) / 1024 / 1024, 20) * 8;
-  return observedLatency * reliabilityPenalty - throughputBonus;
-}
-
-function chooseBestUpdateSource(results: UpdateSourceProbeResult[]) {
-  if (results.length === 0) return undefined;
-  const official = results.find((result) => result.source.id === "github");
-  const fingerprintCounts = new Map<string, number>();
-  for (const result of results) {
-    fingerprintCounts.set(
-      result.fingerprint,
-      (fingerprintCounts.get(result.fingerprint) ?? 0) + 1,
-    );
-  }
-  const preferredFingerprint = official?.fingerprint
-    ?? [...fingerprintCounts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0];
-  const consistentResults = results.filter(
-    (result) => result.fingerprint === preferredFingerprint,
-  );
-  const preferred = preferredUpdateSource(consistentResults);
-  if (preferred) return preferred;
-  const ranked = consistentResults.sort((left, right) => sourceProbeScore(left) - sourceProbeScore(right));
-  const best = ranked[0];
-  const current = ranked.find((result) => result.source.id === getSelectedUpdateSource().id);
-  if (best && current && sourceProbeScore(current) <= sourceProbeScore(best) * 1.2) {
-    return current;
-  }
-  return best;
-}
-
 function isSourceCoolingDown(source: AppUpdateSource) {
   const cooldownUntil = sourceHealth(source.id).cooldownUntil;
   return cooldownUntil ? Date.parse(cooldownUntil) > Date.now() : false;
@@ -406,13 +310,12 @@ function isSourceCoolingDown(source: AppUpdateSource) {
 
 async function selectAutomaticUpdateSource(excluded = new Set<AppUpdateSourceId>(), signal?: AbortSignal) {
   const availableSources = appUpdateSources.filter(
-    (source) => ["gh-proxy-v4", "gh-proxy-v6", "github"].includes(source.id)
-      && !excluded.has(source.id) && !isSourceCoolingDown(source),
+    source => !excluded.has(source.id) && !isSourceCoolingDown(source),
   );
   const candidates = availableSources.length > 0
     ? availableSources
-    : appUpdateSources.filter((source) => ["gh-proxy-v4", "gh-proxy-v6", "github"].includes(source.id) && !excluded.has(source.id));
-  const selected = chooseBestUpdateSource(await probeUpdateSources(candidates, signal));
+    : appUpdateSources.filter(source => !excluded.has(source.id));
+  const selected = preferredUpdateSource(await probeUpdateSources(candidates, signal));
   signal?.throwIfAborted();
   if (!selected) {
     throw new Error("所有自动更新源当前均不可用");
@@ -663,7 +566,7 @@ async function performAppUpdateDownload(automatic: boolean, signal: AbortSignal)
         const result = await autoUpdater.checkForUpdates();
         if (result?.isUpdateAvailable) target = result.updateInfo;
         signal.throwIfAborted();
-        if (!result?.isUpdateAvailable) throw new Error("备用更新源没有返回可下载的新版本");
+        if (!result?.isUpdateAvailable) throw new Error("更新服务器没有返回可下载的新版本");
         latestUpdateInfo = target;
         setStatus(statusFromUpdateInfo(target));
       }

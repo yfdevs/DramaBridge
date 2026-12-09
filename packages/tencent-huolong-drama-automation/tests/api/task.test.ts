@@ -311,12 +311,14 @@ test("old clients cannot claim or report without a worker identity", async () =>
 });
 
 
-test("requires contract payload version 4 or higher", () => {
+test("accepts complete task materials regardless of contract payload version", () => {
   const fixture = createTencentHuolongTaskFixture();
-  for (const payloadSchemaVersion of [undefined, 3]) {
-    assert.throws(() => normalizeClaimedTencentHuolongDramaTask({ claimed: {
+  for (const payloadSchemaVersion of [undefined, 3, 4]) {
+    const task = normalizeClaimedTencentHuolongDramaTask({ claimed: {
       accountTaskId: fixture.accountTaskId, workerId: fixture.workerId, attemptCount: fixture.attemptCount,
       payloadJson: { payloadSchemaVersion, tencentHuolongPlaylet: fixture.playlet },
-    } }), /PAYLOAD_SCHEMA_VERSION_REQUIRED/);
+    } });
+    assert.deepEqual(task.playlet.costAnalysisFiles, fixture.playlet.costAnalysisFiles);
+    assert.deepEqual(task.playlet.copyrightProofFiles, fixture.playlet.copyrightProofFiles);
   }
 });

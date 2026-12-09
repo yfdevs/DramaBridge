@@ -1,11 +1,13 @@
 import type { TableSnapshot } from "@dramabridge/folio";
+import { commonContentSafetyInstructions } from "../../../packages/pinduoduo-drama-automation/src/video-review/content-safety";
 
 import { pinduoduoRepairProblemTypes } from "../../../packages/pinduoduo-drama-automation/src/repair/records";
 
 export const ruleHeaders = ["问题类型", "原因关键词", "重点分析", "修改方法"];
 export const deliveryHeader = "通用成片要求";
 export const deliveryRule = "平均视频码率 ≥6 Mbps，分辨率 ≥1080P，单集时长 ≥30 秒。低于 30 秒可尝试变速，导出后重新检查。";
-// Based on the operations team's 问题修改参照表, C3:C8. Keywords come from platform rejection text.
+// Rechecked 2026-12-08: Feishu OhVAwmwMEiQXkakuuYfc46hYnpd, sheet 78d2f6, A1:C8.
+// C3/C5 explicitly include impolite dialogue; apply it to every task below.
 const contentFocus = "逐段定位以下内容：脏话（如“他妈的”“傻逼”“死”）及不良言论（如“断子绝孙”“不下蛋的母鸡”），对照字幕与对白；穿着暴露；政府机构名称、警徽、国旗、国徽、枪支或棍棒；钱财画面及“多少万”等金额字幕和对白；全片出现马赛克的位置。";
 const speechEdit = "删掉脏话或不良言论的字幕及对应音频。";
 const symbolEdit = "删掉出现政府机构名称、警徽、国旗、国徽、枪支或棍棒的画面。";
@@ -41,6 +43,7 @@ export function buildRepairInstructions(snapshot: TableSnapshot, fields: Record<
   const instructions = [
     `视频ID ${fields["视频ID"]}，剧名 ${fields["剧名"] || fields["视频标题"]}，集数 ${fields["第几集"] || "未知"}。`,
     `平台反馈（仅供定位，不作为证据）：${reason || "未提供"}`,
+    commonContentSafetyInstructions,
     priority.length ? "优先核对以下命中规则：" : "未匹配到具体规则，按以下规则通查：",
     ...(priority.length ? priority : rules).map(rule => `【${rule.type}】${rule.basis ? `（${rule.basis}）` : ""}${rule.focus} 修改建议参考：${rule.edit}`),
     "通用成片要求：" + (snapshot.rows.map(row => row.values[snapshot.headers.indexOf(deliveryHeader)]?.trim()).filter(Boolean).join("\n") || deliveryRule),

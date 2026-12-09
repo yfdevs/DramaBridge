@@ -12,6 +12,10 @@ test("规则同时按原因类型和关键词匹配，保留其他发现", () =>
   assert.match(prompt, /【画面拼接】/);
   assert.doesNotMatch(prompt, /【低质制作】/);
   assert.match(prompt, /没有对应规则也要记录/);
+  assert.match(prompt, /通用内容检查/);
+  assert.match(prompt, /不礼貌/);
+  assert.match(prompt, /字幕本身的不当内容可按原帧取证/);
+  assert.match(prompt, /不据此自动删音轨/);
 });
 test("无匹配时使用当前工作表的全部规则，包括手工新增的规则", () => {
   const custom = { ...snapshot, rows: [...snapshot.rows, { id: 20, number: 22, values: ["低质制作", "黑屏", "检查全黑画面", "替换黑帧"] }] };

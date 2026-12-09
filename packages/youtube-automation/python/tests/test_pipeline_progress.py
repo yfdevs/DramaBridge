@@ -179,15 +179,14 @@ class PipelineProgressTests(unittest.TestCase):
         self.assertNotIn('shareText', saved['payload'])
         self.assertNotIn('下方', saved['error'])
 
-    def test_resumed_pipeline_has_a_stage_and_closed_stdin_before_child_output(self):
+    def test_resumed_pipeline_has_a_stage_and_dedicated_stdin_before_child_output(self):
         import web_service
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'app').mkdir()
-            # An actual child reads stdin; an inherited bridge input would block it.
+            # The child receives its own coordination pipe, never the desktop bridge input.
             (root / 'app' / 'upload_to_youtube.py').write_text(
                 "import sys,json\n"
-                "assert sys.stdin.read() == ''\n"
                 "print('child-started', flush=True)\n"
                 "print('DRAMAVOX_EVENT '+json.dumps({'stage':'scanning','message':'scan resumed materials'}),flush=True)\n",
                 encoding='utf-8')
@@ -210,7 +209,7 @@ class PipelineProgressTests(unittest.TestCase):
             observed = []
             def launch(*args, **kwargs):
                 observed.append(store.get(task['id'])['progress'])
-                self.assertEqual(kwargs.get('stdin'), subprocess.DEVNULL)
+                self.assertEqual(kwargs.get('stdin'), subprocess.PIPE)
                 return original_popen(*args, **kwargs)
             with patch.object(web_service, 'ROOT', root), patch.object(web_service.subprocess, 'Popen', side_effect=launch):
                 worker.run_pipeline(task, root)

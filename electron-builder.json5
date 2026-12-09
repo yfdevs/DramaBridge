@@ -73,14 +73,8 @@
     publish: [
       {
         provider: "generic",
-        url: "https://v4.gh-proxy.org/https://github.com/yfdevs/DramaBridge/releases/latest/download",
+        url: "http://183.36.254.108:18080/dramabridge",
         channel: "latest",
-      },
-      {
-        provider: "github",
-        owner: "yfdevs",
-        repo: "DramaBridge",
-        releaseType: "release",
       },
     ],
   },

@@ -42,18 +42,24 @@ class MemoryTasks implements ExternalDownloadTaskStore {
   }
 }
 
-test("cleaned completed downloads automatically requeue once and keep their original task identity", async t => {
+test("cleaned completed downloads automatically requeue once and keep their original task identity", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "redownload-cache-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = path.join(root, "source");
   let attempts = 0;
-  const manager = new ExternalDownloads(new MemoryTasks(), async () => {
-    attempts++;
-    await mkdir(source, { recursive: true });
-    await writeFile(path.join(source, "1.mp4"), "episode 1");
-    await writeFile(path.join(source, "2.mp4"), "episode 2");
-    return { localPath: source, episodeCount: 2 };
-  }, undefined, 1000, downloadResultAvailable);
+  const manager = new ExternalDownloads(
+    new MemoryTasks(),
+    async () => {
+      attempts++;
+      await mkdir(source, { recursive: true });
+      await writeFile(path.join(source, "1.mp4"), "episode 1");
+      await writeFile(path.join(source, "2.mp4"), "episode 2");
+      return { localPath: source, episodeCount: 2 };
+    },
+    undefined,
+    1000,
+    downloadResultAvailable,
+  );
   t.after(() => manager.close());
   const first = manager.submit(request).task;
   await until(() => manager.get(first.taskId).status === "completed");
@@ -152,7 +158,10 @@ test("Express API accepts unauthenticated local requests and validates /api pref
     assert.equal((await api.call(prefix, { ...request, resourceName: "../other" })).status, 400);
     assert.equal((await api.call(prefix, { ...request, callbackUrl: "invalid" })).status, 400);
     assert.equal((await api.call(prefix, { ...request, timeoutSeconds: 0 })).status, 400);
-    assert.equal((await api.call(prefix, { ...request, shareText: "https://pan.baidu.com/s/test" })).status, 400);
+    assert.equal(
+      (await api.call(prefix, { ...request, shareText: "https://pan.baidu.com/s/test" })).status,
+      400,
+    );
     assert.equal(downloads, 0);
   } finally {
     await api.close();
@@ -321,17 +330,25 @@ test("explicit retry gets a new callback event identity and cannot be deduplicat
   let downloads = 0;
   const events: string[] = [];
   const store = new MemoryTasks();
-  const manager = new ExternalDownloads(store, async () => {
-    if (++downloads === 1) throw new Error("first attempt failed");
-    return { ok: true };
-  }, async task => { events.push(`${task.taskId}:${task.attempt}:${task.status}`); });
+  const manager = new ExternalDownloads(
+    store,
+    async () => {
+      if (++downloads === 1) throw new Error("first attempt failed");
+      return { ok: true };
+    },
+    async (task) => {
+      events.push(`${task.taskId}:${task.attempt}:${task.status}`);
+    },
+  );
   try {
     const { task } = manager.submit({ ...request, callbackUrl: "http://127.0.0.1:1234/done" });
     await until(() => store.get(task.taskId)?.callback?.status === "delivered");
     manager.retry(task.taskId);
     await until(() => events.length === 2);
     assert.deepEqual(events, [`${task.taskId}:1:failed`, `${task.taskId}:2:completed`]);
-  } finally { manager.close(); }
+  } finally {
+    manager.close();
+  }
 });
 
 test("switching off closes HTTP waiters but existing download continues and can be queried after reenabling", async () => {
@@ -388,7 +405,10 @@ test("desktop YouTube download origin survives task retries and manager restarts
   let first = true;
   const manager = new ExternalDownloads(store, async (_request, _signal, origin) => {
     origins.push(origin);
-    if (first) { first = false; throw new Error("temporary failure"); }
+    if (first) {
+      first = false;
+      throw new Error("temporary failure");
+    }
     return { localPath: "global-materials/drama" };
   });
   const submitted = manager.submit(request, "youtube-drama");
@@ -404,11 +424,234 @@ test("desktop YouTube download origin survives task retries and manager restarts
 
 test("only trusted bridge metadata selects YouTube material placement", async () => {
   const manager = new ExternalDownloads(new MemoryTasks(), async () => ({}));
-  assert.throws(() => manager.submit({ ...request, requesterPlatform: "youtube-drama" }), /requesterPlatform|Unrecognized|未知|参数/);
-  const handler = createExternalDownloadRoutes({ manager: () => manager, status: async () => ({}), start: async () => ({}), control: async () => ({}), progress: () => ({}) });
-  const response = await handler({ method: "POST", url: new URL("http://localhost" + prefix), body: request, signal: new AbortController().signal, requesterPlatform: "youtube-drama" });
+  assert.throws(
+    () => manager.submit({ ...request, requesterPlatform: "youtube-drama" }),
+    /requesterPlatform|Unrecognized|未知|参数/,
+  );
+  const handler = createExternalDownloadRoutes({
+    manager: () => manager,
+    status: async () => ({}),
+    start: async () => ({}),
+    control: async () => ({}),
+    progress: () => ({}),
+  });
+  const response = await handler({
+    method: "POST",
+    url: new URL("http://localhost" + prefix),
+    body: request,
+    signal: new AbortController().signal,
+    requesterPlatform: "youtube-drama",
+  });
   const taskId = (response.data as { taskId: string }).taskId;
   assert.equal(manager.get(taskId).requesterPlatform, "youtube-drama");
   assert.throws(() => manager.submit(request), /相同 requestId/);
   manager.close();
+});
+
+test("two download slots refill immediately while the other download is still running", async (t) => {
+  const entered: string[] = [];
+  const release = new Map<string, () => void>();
+  const manager = new ExternalDownloads(
+    new MemoryTasks(),
+    async (value) => {
+      entered.push(value.resourceName);
+      await new Promise<void>((resolve) => release.set(value.resourceName, resolve));
+      return {};
+    },
+    undefined,
+    1000,
+    () => true,
+    2,
+  );
+  t.after(() => {
+    for (const done of release.values()) done();
+    manager.close();
+  });
+  const tasks = Array.from(
+    { length: 6 },
+    (_, i) =>
+      manager.submit({
+        ...request,
+        requestId: `parallel-${i}`,
+        resourceName: `parallel-${i}`,
+      }).task,
+  );
+  await until(() => entered.length === 2);
+  assert.deepEqual(entered, ["parallel-0", "parallel-1"]);
+  release.get("parallel-0")!();
+  await until(() => entered.length === 3);
+  assert.equal(manager.get(tasks[1].taskId).status, "running");
+  assert.equal(entered[2], "parallel-2");
+  for (let i = 1; i < 6; i++) {
+    await until(() => release.has(`parallel-${i}`));
+    release.get(`parallel-${i}`)!();
+  }
+  await until(() => tasks.every((task) => manager.get(task.taskId).status === "completed"));
+});
+
+test("timed out native work keeps its permit until cleanup and cannot overlap an explicit retry", async (t) => {
+  let finishOld!: () => void;
+  let oldSignal!: AbortSignal;
+  const started: string[] = [];
+  const manager = new ExternalDownloads(new MemoryTasks(), async (value, signal) => {
+    started.push(value.requestId);
+    if (value.requestId === "old") {
+      oldSignal = signal;
+      await new Promise<void>((resolve) => {
+        finishOld = resolve;
+      });
+    }
+    return {};
+  });
+  t.after(() => {
+    finishOld?.();
+    manager.close();
+  });
+  const old = manager.submit({ ...request, requestId: "old", timeoutSeconds: 0.05 }).task;
+  const next = manager.submit({ ...request, requestId: "next" }).task;
+  const expired = await manager.wait(old.taskId);
+  assert.equal(expired.status, "timed_out");
+  assert.equal(oldSignal.aborted, true);
+  assert.throws(() => manager.retry(old.taskId), { code: "TASK_STOPPING" });
+  await delay(20);
+  assert.deepEqual(started, ["old"]);
+  assert.equal(manager.get(next.taskId).status, "queued");
+  finishOld();
+  await until(() => manager.get(next.taskId).status === "completed");
+  assert.deepEqual(started, ["old", "next"]);
+  assert.equal(manager.get(old.taskId).status, "timed_out");
+});
+
+test("a synchronous download failure releases the Effect permit for the next task", async (t) => {
+  let count = 0;
+  const manager = new ExternalDownloads(new MemoryTasks(), () => {
+    if (++count === 1) throw new Error("native submission failed");
+    return Promise.resolve({ done: true });
+  });
+  t.after(() => manager.close());
+  const first = manager.submit({ ...request, requestId: "sync-failure" }).task;
+  const second = manager.submit({ ...request, requestId: "after-failure" }).task;
+  assert.equal((await manager.wait(first.taskId)).status, "failed");
+  assert.equal((await manager.wait(second.taskId)).status, "completed");
+  assert.equal(count, 2);
+});
+
+test("closing the manager aborts active work and never starts queued work", async (t) => {
+  const started: string[] = [];
+  let activeSignal!: AbortSignal;
+  const manager = new ExternalDownloads(new MemoryTasks(), async (value, signal) => {
+    started.push(value.requestId);
+    activeSignal = signal;
+    await new Promise<void>((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+    );
+  });
+  t.after(() => manager.close());
+  const first = manager.submit(request).task;
+  const second = manager.submit({ ...request, requestId: "queued-close" }).task;
+  await until(() => started.length === 1);
+  const waiter = manager.wait(second.taskId);
+  manager.close();
+  assert.equal((await waiter).status, "interrupted");
+  await delay(20);
+  assert.equal(activeSignal.aborted, true);
+  assert.equal(manager.get(first.taskId).status, "interrupted");
+  assert.deepEqual(started, [request.requestId]);
+});
+
+test("closing cancels callback backoff and in-flight callback signals", async (t) => {
+  let sends = 0;
+  let callbackSignal!: AbortSignal;
+  const manager = new ExternalDownloads(
+    new MemoryTasks(),
+    async () => ({}),
+    async (_task, signal) => {
+      sends++;
+      callbackSignal = signal;
+      await new Promise<void>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    },
+    5,
+  );
+  t.after(() => manager.close());
+  const task = manager.submit({ ...request, callbackUrl: "http://127.0.0.1:1234/done" }).task;
+  await until(() => sends === 1);
+  manager.close();
+  await until(() => callbackSignal.aborted);
+  assert.equal(manager.get(task.taskId).callback?.status, "pending");
+  assert.equal(sends, 1);
+
+  let failures = 0;
+  const waiting = new ExternalDownloads(
+    new MemoryTasks(),
+    async () => ({}),
+    async () => {
+      failures++;
+      throw new Error("offline");
+    },
+    50,
+  );
+  t.after(() => waiting.close());
+  const queued = waiting.submit({ ...request, callbackUrl: "http://127.0.0.1:1234/done" }).task;
+  await until(() => waiting.get(queued.taskId).callback?.attempts === 1);
+  waiting.close();
+  await delay(100);
+  assert.equal(failures, 1);
+});
+
+test("a late callback from an old download attempt cannot overwrite the retry callback", async (t) => {
+  let downloads = 0;
+  let finishOld!: () => void;
+  const events: number[] = [];
+  const manager = new ExternalDownloads(
+    new MemoryTasks(),
+    async () => {
+      if (++downloads === 1) throw new Error("first attempt fails");
+      return {};
+    },
+    async (task) => {
+      events.push(task.attempt);
+      if (task.attempt === 1)
+        await new Promise<void>((resolve) => {
+          finishOld = resolve;
+        });
+    },
+  );
+  t.after(() => {
+    finishOld?.();
+    manager.close();
+  });
+  const first = manager.submit({ ...request, callbackUrl: "http://127.0.0.1:1234/done" }).task;
+  await until(() => events.length === 1);
+  await delay(10);
+  manager.retry(first.taskId);
+  await until(
+    () =>
+      manager.get(first.taskId).attempt === 2 &&
+      manager.get(first.taskId).callback?.status === "delivered",
+  );
+  finishOld();
+  await delay(20);
+  assert.equal(manager.get(first.taskId).attempt, 2);
+  assert.equal(manager.get(first.taskId).callback?.status, "delivered");
+  assert.equal(manager.get(first.taskId).callback?.attempts, 1);
+  assert.deepEqual(events, [1, 2]);
+});
+
+test("invalid concurrency is rejected instead of leaving downloads queued forever", () => {
+  for (const count of [0, -1, 1.5, NaN, Infinity]) {
+    assert.throws(
+      () =>
+        new ExternalDownloads(
+          new MemoryTasks(),
+          async () => ({}),
+          undefined,
+          5,
+          () => true,
+          count,
+        ),
+      RangeError,
+    );
+  }
 });

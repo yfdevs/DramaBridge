@@ -57,6 +57,7 @@ export function createBaiduNetdiskHttpApi() {
       postExternalDownloadCallback,
       1_000,
       downloadResultAvailable,
+      2,
     );
     return downloads;
   };

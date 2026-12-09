@@ -9,19 +9,21 @@ import { reportTencentHuolongDramaTaskErrorApi } from "../../src/api/task.js";
 import { prepareTencentHuolongCovers } from "../../src/shared/covers.js";
 import { createTencentHuolongTaskFixture } from "../fixtures/task-fixture.js";
 
-async function fixture(t: TestContext, rankingReplies: Array<string | Error>, retries = 2, landscapeReplies: string[] = []) {
+async function fixture(t: TestContext, rankingReplies: Array<string | Error>, retries = 2, landscapeReplies: string[] = [], portraitReplies: string[] = []) {
   const root = await mkdtemp(path.join(tmpdir(), "huolong-cover-review-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = fileURLToPath(new URL("../../../media-assets/models/clip-q8/self-test.png", import.meta.url));
   const data = await readFile(source);
   const rankingPrompts: string[] = [];
   const landscapePrompts: string[] = [];
+  const portraitPrompts: string[] = [];
   const reviewed: string[] = [];
   const aiClient: DramaAiClient = {
     async generateImage(request) {
       assert.equal(request.count, 1);
       if (request.size === "2450x800") rankingPrompts.push(request.prompt);
       if (request.size === "1920x1080") landscapePrompts.push(request.prompt);
+      if (request.size === "1024x1440") portraitPrompts.push(request.prompt);
       return { images: [{ data, mimeType: "image/png" }], model: "fixture" };
     },
     async analyzeImages(request) {
@@ -32,6 +34,8 @@ async function fixture(t: TestContext, rankingReplies: Array<string | Error>, re
         await access(image.path);
         reviewed.push(image.path);
         answer = rankingReplies.shift() ?? Error("意外的复核");
+      } else if (request.prompt.includes("竖版封面")) {
+        answer = portraitReplies.shift() ?? "PASS。";
       } else {
         answer = landscapeReplies.shift() ?? "PASS。";
       }
@@ -43,7 +47,7 @@ async function fixture(t: TestContext, rankingReplies: Array<string | Error>, re
   const run = () => prepareTencentHuolongCovers(source, createTencentHuolongTaskFixture(), {
     aiClient, aiImageModel: "fixture", assetDownloadDir: root, aiCoverGenerationRetryAttempts: retries,
   });
-  return { run, rankingPrompts, landscapePrompts, reviewed };
+  return { run, rankingPrompts, landscapePrompts, portraitPrompts, reviewed };
 }
 
 test("landscape generation and redraw explicitly typeset the task title", async t => {
@@ -108,4 +112,21 @@ test("exhausted image budget reports the observed defect and keeps the rejected 
   });
   assert.ok(received);
   assert.equal(f.rankingPrompts.length, 1);
+});
+
+ test("portrait requires a visible title and redraws a titleless result", async t => {
+  const title = createTencentHuolongTaskFixture().playlet.title;
+  const f = await fixture(t, ["PASS"], 1, [], [
+    JSON.stringify({ verdict: "fail", visibleText: "", reason: "缺少目标剧名" }),
+    JSON.stringify({ verdict: "pass", visibleText: title, reason: "剧名完整" }),
+  ]);
+  await f.run();
+  assert.equal(f.portraitPrompts.length, 2);
+  for (const prompt of f.portraitPrompts) {
+    assert.ok(prompt.startsWith("交付带标题的竖版成品海报。"));
+    assert.ok(prompt.includes(`「${title}」内的文字逐字绘入画面`));
+    assert.match(prompt, /不能只留空白标题区/);
+  }
+  assert.match(f.portraitPrompts[1]!, /缺少目标剧名/);
+  assert.match(f.portraitPrompts[1]!, /重绘时先排好标题/);
 });

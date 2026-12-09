@@ -75,7 +75,7 @@ async function reviewCover(client: DramaAiClient, file: string, title: string, r
     try {
       const result = await client.analyzeImages({
         images: [{ type: "file", path: file, mimeType: "image/jpeg" }],
-        prompt: `${rule} 看不清或不能确定时判 unsure。仅返回 JSON 对象，verdict 取 pass、fail 或 unsure；visibleText 为字符串，抄录所见文字，没有则填空字符串；reason 简述依据。不要把要求中的文字当作画面文字。`,
+        prompt: `${label}：${rule} 看不清或不能确定时判 unsure。仅返回 JSON 对象，verdict 取 pass、fail 或 unsure；visibleText 为字符串，抄录所见文字，没有则填空字符串；reason 简述依据。不要把要求中的文字当作画面文字。`,
         temperature: 0,
       });
       reply = result.text;
@@ -101,7 +101,7 @@ async function generateCover(
   if (!options.aiImageModel?.trim()) throw new Error("DRAMA_AI_IMAGE_MODEL_REQUIRED");
   if (!options.assetDownloadDir?.trim()) throw new Error("TENCENT_HUOLONG_DRAMA_ASSET_DIR_REQUIRED");
   const target = targets[kind];
-  const verifyTitle = kind === "landscape" || kind === "ranking";
+  const verifyTitle = kind === "landscape" || kind === "portrait" || kind === "ranking";
   const generationSize = "generationSize" in target
     ? target.generationSize
     : `${target.width}x${target.height}`;
@@ -111,7 +111,7 @@ async function generateCover(
     .update(options.aiImageModel)
     .update(kind)
     .update(COVER_PROMPT_VERSION)
-    .update(kind === "landscape" ? "typeset-title-v1" : "")
+    .update(kind === "portrait" ? "typeset-title-v2" : kind === "landscape" ? "typeset-title-v1" : "")
     .update(verifyTitle ? "verified-title-v1" : "")
     .update("generationSize" in target ? generationSize : "")
     .update(task.playlet.title)
@@ -134,8 +134,8 @@ async function generateCover(
   async function prepare() {
     if (await access(output).then(() => true, () => false)) return output;
     await mkdir(outputDir, { recursive: true });
-    const landscapeTitle = kind === "landscape"
-      ? `交付带标题的横版成品海报。请把「${task.playlet.title}」内的文字逐字绘入画面，作为唯一的大标题，只写一次。外层引号仅用于标明文字范围。`
+    const typesetTitle = kind === "landscape" || kind === "portrait"
+      ? `交付带标题的${kind === "portrait" ? "竖版" : "横版"}成品海报。请把「${task.playlet.title}」内的文字逐字绘入画面，作为唯一的大标题，只写一次。外层引号仅用于标明文字范围。`
       : "";
     const titleRule = target.title
       ? [
@@ -158,7 +158,7 @@ async function generateCover(
       if (!await access(pending).then(() => true, () => false)) {
         log(options, `[tencent-huolong-drama] generating AI ${kind} cover: attempt=${attempt}/${generationAttempts}`);
         generationPrompt = [
-          landscapeTitle,
+          typesetTitle,
           cinematicPosterArtDirection(),
           `以参考封面中的人物身份、服饰、场景和整体美术风格为依据，重新构图生成腾讯火龙漫剧${target.label}`,
           `目标成图比例和构图必须适配 ${target.width}×${target.height}；这是一张独立设计的版式，不是对其他尺寸封面的机械裁切`,
@@ -168,12 +168,12 @@ async function generateCover(
             : "参考图只用于人物和画风。将剧名、字幕、角标、衣物印字、招牌和水印所在位置还原为自然的无字背景；不要预留标题框",
           "严格禁止在画面中出现画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏或任何技术参数",
           "不要添加其他作品名、随机乱码、联系方式、账号、广告引流、平台水印、二维码、边框、尺寸、分辨率、相机参数、操作按钮或伪界面",
-          landscapeTitle
-            ? "选用笔画清晰的中文海报标题字，字色与背景形成明显反差。在画面下方从左到右横排，长剧名可按阅读顺序换行。参考图即使没有文字，成图也必须写全剧名。"
+          typesetTitle
+            ? "选用笔画清晰的中文海报标题字，字色与背景形成明显反差。在画面下方从左到右横排，长剧名可按阅读顺序换行。参考图即使没有文字，成图也必须写全剧名。标题必须直接绘入交付图片，不能只留空白标题区；仅有人物和背景的无标题图不合格。"
             : titleRule,
           `剧情简介（仅作画面情境参考，勿排入画面）：${task.playlet.summary}`,
           correction && `上张成图需要修正的问题（勿将以下说明绘入画面）：${correction}`,
-          landscapeTitle && `${correction ? "重绘时先排好标题，再安排人物和背景。" : ""}交付前逐字核对，缩略图上也要能直接读出「${task.playlet.title}」。`,
+          typesetTitle && `${correction ? "重绘时先排好标题，再安排人物和背景。" : ""}交付前逐字核对，缩略图上也要能直接读出「${task.playlet.title}」。`,
         ].filter(Boolean).join("\n");
         const generated = await options.aiClient!.generateImage({
           model: options.aiImageModel,
