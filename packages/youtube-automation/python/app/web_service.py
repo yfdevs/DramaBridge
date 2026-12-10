@@ -483,6 +483,11 @@ class Worker:
         self.upload_gate = StageSlots(5)
         self.separation_gate = StageSlots(1)
         self.held_gate = None
+        self.remote_control_locks = {}
+
+    def remote_control_lock(self, task_id):
+        with self.process_lock:
+            return self.remote_control_locks.setdefault(task_id, threading.RLock())
 
     def acquire_stage(self, task, gate, waiting_stage, message):
         if self.held_gate is gate:
@@ -535,16 +540,24 @@ class Worker:
                 raise RuntimeError('暂停请求已登记，但处理进程未能退出，请停止服务后重试') from exc
 
     def pause_remote(self, task):
-        if not task or not task["remote_id"] or task["local_path"]:
+        if not task:
             return
-        try:
-            self.client_factory(task["remote_base"] or self.store.settings()["netdiskUrl"]).call(
-                "/baidu-netdisk/downloads/" + task["remote_id"] + "/pause", {})
+        with self.remote_control_lock(task['id']):
+            # A finalizer may hold a snapshot taken before the user resumed.
+            task = self.store.get(task['id'])
+            if (not task or task['status'] not in {'paused', 'deleted', 'cancelled'}
+                    or not task['remote_id'] or local_download_available(task['local_path'], task['payload'].get('episodeCount'))):
+                return
+            # A timeout can mean the native pause succeeded but its response was lost.
+            # Persist the intent before sending, so the next run must reconcile it.
             self.store.update(task["id"], remote_paused=1)
-        except Exception as exc:
-            # Native queued/completed tasks cannot be paused. Local stop remains authoritative.
-            if "TASK_NOT_RUNNING" not in str(exc):
-                self.store.log(task["id"], f"本地已停止后续处理，网盘暂停请求未成功：{exc}\n")
+            try:
+                self.client_factory(task["remote_base"] or self.store.settings()["netdiskUrl"]).call(
+                    "/baidu-netdisk/downloads/" + task["remote_id"] + "/pause", {})
+            except Exception as exc:
+                # Keep resume intent even when a queued/expired API task cannot be paused.
+                if "TASK_NOT_RUNNING" not in str(exc):
+                    self.store.log(task["id"], f"本地已停止后续处理，网盘暂停请求未成功：{exc}\n")
 
     def control(self, task_id, action):
         with self.process_lock:
@@ -553,14 +566,15 @@ class Worker:
             return delegate[0].control(task_id, action)
         if action == 'delete':
             return self.delete_task(task_id)
-        with self.process_lock:
-            task = self.store.action(task_id, action)
+        with self.remote_control_lock(task_id):
+            with self.process_lock:
+                task = self.store.action(task_id, action)
+                if action in {"pause", "delete", "cancel"}:
+                    if self.current_id == task_id:
+                        self.current_abort.set()
+                        self._terminate_locked()
             if action in {"pause", "delete", "cancel"}:
-                if self.current_id == task_id:
-                    self.current_abort.set()
-                    self._terminate_locked()
-        if action in {"pause", "delete", "cancel"}:
-            self.pause_remote(task)
+                self.pause_remote(task)
         return task
 
     def delete_task(self, task_id):
@@ -629,6 +643,7 @@ class Worker:
                     child.upload_gate = self.upload_gate
                     child.separation_gate = self.separation_gate
                     child.process_lock = self.process_lock
+                    child.remote_control_locks = self.remote_control_locks
                     with self.process_lock:
                         self.children[task['id']] = (child, thread)
                         thread.start()
@@ -647,19 +662,14 @@ class Worker:
         waiting_logged = False
         evaluate_retries = 0
         missing_material_retries = 0
+        missing_task_retries = 0
+        # Also reconcile legacy/interrupted runs whose local pause marker was lost.
+        resume_pending = bool(task.get('remote_id'))
         deadline = time.monotonic() + payload["timeoutSeconds"] + 300
         while not self.halted(task):
             if time.monotonic() > deadline:
                 raise RuntimeError("等待百度接口超过下载时限，请检查客户端后重试；原下载编号已保留")
             try:
-                if task.get("remote_paused") and task["remote_id"]:
-                    try:
-                        client.call("/baidu-netdisk/downloads/" + task["remote_id"] + "/resume", {})
-                    except RuntimeError as exc:
-                        if "TASK_NOT_RUNNING" not in str(exc):
-                            raise
-                    self.store.update(task["id"], remote_paused=0)
-                    task["remote_paused"] = 0
                 if task["remote_id"]:
                     remote = client.call("/baidu-netdisk/downloads/" + task["remote_id"])
                 else:
@@ -674,6 +684,24 @@ class Worker:
                     remote = client.call("/baidu-netdisk/downloads", params)
                     task["remote_id"] = remote["taskId"]
                     self.store.update(task["id"], remote_id=remote["taskId"])
+                current = self.store.get(task['id'])
+                resume_pending = resume_pending or bool(current and current.get('remote_paused'))
+                if remote['status'] == 'running' and resume_pending:
+                    with self.remote_control_lock(task['id']):
+                        if self.halted(task):
+                            return None
+                        try:
+                            client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/resume', {})
+                        except RuntimeError as exc:
+                            # Queue state can change between GET and POST. Keep intent
+                            # until the restarted API attempt is actually running.
+                            if 'TASK_NOT_RUNNING' not in str(exc):
+                                raise
+                        else:
+                            self.store.update(task['id'], remote_paused=0)
+                            task['remote_paused'] = 0
+                            resume_pending = False
+                            self.store.log(task['id'], '已请求百度网盘继续原下载任务\n')
                 with self.process_lock:
                     if self.halted(task):
                         return None
@@ -710,12 +738,22 @@ class Worker:
                                           progress={'stage': 'downloading', 'message': '素材已被清理，正在重新下载',
                                                     'downloadAttempt': missing_material_retries + 1})
                         task.update(remote_id=None, local_path=None, remote_paused=0, download_generation=generation, _retry_remote=False)
+                        resume_pending = False
                         continue
-                    self.store.update(task["id"], local_path=str(path), status='processing', error=None,
+                    self.store.update(task["id"], local_path=str(path), remote_paused=0, status='processing', error=None,
                                       progress={'stage': 'waiting_resources', 'message': '素材已就绪，等待处理'})
                     return path
                 if status in {"failed", "timed_out", "interrupted"}:
                     message = (remote.get('error') or {}).get('message', '')
+                    if '[download-task-missing]' in message:
+                        if missing_task_retries >= 2:
+                            raise RuntimeError('[download-task-missing] 客户端未创建下载记录，自动恢复2次后仍不存在；请检查百度网盘登录和下载目录后重试')
+                        client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
+                        missing_task_retries += 1
+                        self.store.log(task['id'], f'客户端没有对应下载记录，正在恢复原网盘任务（{missing_task_retries}/2）\n')
+                        resume_pending = True
+                        task['_retry_remote'] = False
+                        continue
                     if 'Runtime.evaluate' in message and ('超时' in message or 'timeout' in message.lower()):
                         if evaluate_retries >= 3:
                             raise RuntimeError('DramaBridge 网盘脚本 Runtime.evaluate 连续超时，已停止自动恢复；'
@@ -727,11 +765,13 @@ class Worker:
                         if self.stop.wait(delay) or self.halted(task):
                             return None
                         client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
+                        resume_pending = True
                         task['_retry_remote'] = False
                         continue
                     # Retry only when explicitly requested via our failed-task retry action.
                     if task.get("_retry_remote") or status == "interrupted":
                         client.call("/baidu-netdisk/downloads/" + task["remote_id"] + "/retry", {})
+                        resume_pending = True
                         task["_retry_remote"] = False
                         self.store.log(task["id"], "已恢复百度下载任务\n")
                     else:

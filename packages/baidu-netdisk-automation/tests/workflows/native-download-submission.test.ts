@@ -10,7 +10,7 @@ import { WebSocketServer } from "ws";
 import { submitNativeDownloadTask } from "../../src/workflows/download-baidu-folder.js";
 
 test("submission survives disposed remote reads and a lost write result without duplicate downloads", async () => {
-  for (const mode of ["stale-read", "lost-submit-result", "unknown-result"]) {
+  for (const mode of ["stale-read", "lost-submit-result", "unknown-result", "existing-paused", "existing-complete"]) {
     const directory = await mkdtemp(path.join(tmpdir(), "baidu-native-submit-"));
     const task = {
       targetName: "第10集.mp4",
@@ -24,7 +24,9 @@ test("submission survives disposed remote reads and a lost write result without 
       lostReads = 0,
       reads = 0,
       connections = 0;
-    let accepted = false;
+    const reused = mode.startsWith("existing-");
+    let accepted = reused;
+    let resumes = 0;
     const server = createServer((_request, response) => {
       const port = (server.address() as { port: number }).port;
       response.setHeader("Content-Type", "application/json");
@@ -58,8 +60,8 @@ test("submission survives disposed remote reads and a lost write result without 
                       server_path: task.savedPath,
                       local_path: path.join(directory, task.targetName),
                       size: 100,
-                      finish_size: 10,
-                      status: "downloading",
+                      finish_size: mode === "existing-complete" ? 100 : 10,
+                      status: mode === "existing-complete" ? "completed" : mode === "existing-paused" ? "paused" : "downloading",
                     },
                   ]
                 : [],
@@ -74,6 +76,11 @@ test("submission survives disposed remote reads and a lost write result without 
           if (mode === "lost-submit-result")
             throw new Error("submission response lost after acceptance");
           return 0;
+        },
+        enqueueTask(ids: unknown[], cid: string) {
+          assert.deepEqual(Array.from(ids), ["native10"]);
+          assert.equal(cid, "0");
+          resumes++;
         },
       },
     };
@@ -92,7 +99,7 @@ test("submission survives disposed remote reads and a lost write result without 
                       if (name === "vm")
                         return {
                           compileFunction: (code: string, parameters: string[]) => {
-                            if (accepted && (lostReads === 0 || mode === "unknown-result")) {
+                            if (!reused && accepted && (lostReads === 0 || mode === "unknown-result")) {
                               lostReads++;
                               throw new Error(
                                 "Cannot get property 'tasks' on missing remote object 13710",
@@ -124,6 +131,13 @@ test("submission survives disposed remote reads and a lost write result without 
         (server.address() as { port: number }).port,
         task,
       );
+      if (reused) {
+        assert.equal(result.submitted, true);
+        assert.equal(result.alreadyPresent, true);
+        assert.equal(writes, 0, "reuse the existing ID instead of creating a duplicate download");
+        assert.equal(resumes, mode === "existing-paused" ? 1 : 0);
+        continue;
+      }
       assert.equal(writes, 1, "a failed read or lost response must never replay the write");
       assert.ok(connections >= 4, "reconnect for the safe read retry");
       if (mode === "unknown-result") {

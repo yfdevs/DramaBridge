@@ -1,8 +1,9 @@
 """Choose one existing stream specification and prepare only incompatible episodes."""
+import math
 from collections import Counter
 from fractions import Fraction
 
-MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v7'
+MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v8'
 
 
 def number(value):
@@ -59,6 +60,7 @@ def build_merge_plan(videos, signatures):
     indices = max(groups.values(), key=lambda group: (len(group), sum(
         number(video_streams[i].get('container_duration')) or 0 for i in group)))
     target = dict(video_streams[indices[0]])
+    target.pop('timeline_repair', None)
     target['r_frame_rate'] = fps(target)
     target['sample_aspect_ratio'] = sar(target)
     if target.get('codec_name') not in {'h264', 'hevc'} and any(video_differences(s, target) for s in video_streams):
@@ -81,18 +83,33 @@ def build_merge_plan(videos, signatures):
     episodes = []
     for index, (path, video, audio) in enumerate(zip(videos, video_streams, audio_streams), 1):
         reasons = video_differences(video, target)
+        timeline = video.get('timeline_repair')
+        if timeline and Fraction(fps(video)) != Fraction(fps(target)):
+            # Frame counts are expressed on the chosen output rate, not the
+            # minority input's grid (for example 24 fps inside a 30 fps series).
+            timeline = dict(timeline)
+            timeline['output_frames'] = math.ceil(timeline['duration_seconds'] * number(fps(target)) - 1e-4)
+            timeline['duration_seconds'] = timeline['output_frames'] / number(fps(target))
+            timeline.update(needs_repair=True, reencode_video=True)
+        if timeline and timeline['reencode_video']:
+            reasons.append('对齐音画起点并补齐首尾画面，保留完整音轨及尾帧')
         audio_changes = any(audio.get(key) != target['audio'].get(key)
                             for key in ('codec_name', 'sample_rate', 'channels', 'profile'))
+        audio_codec_changes = audio_changes
+        audio_changes = audio_changes or bool(timeline and timeline['needs_repair'])
         base_changes = number(video.get('time_base')) != number(target['time_base'])
         audio_base_changes = number(audio.get('time_base')) != number(target['audio']['time_base'])
         action = 'transcode' if reasons else 'audio' if audio_changes else 'remux' if base_changes or audio_base_changes else 'copy'
         if base_changes:
             reasons.append(f"视频时间基准 {video.get('time_base')} → {target['time_base']}（无损重封装）")
-        if audio_changes:
+        if audio_codec_changes:
             reasons.append(f"音轨 {audio.get('codec_name')}/{audio.get('sample_rate')}/{audio.get('channels')} → AAC/{rate}/{channels}")
         if audio_base_changes and not audio_changes:
             reasons.append('音频时间基准不同（无损重封装）')
-        episodes.append(dict(index=index, path=str(path), action=action, audio_changes=audio_changes, reasons=reasons))
+        if timeline and timeline['needs_repair']:
+            reasons.append(f"时间轴修复：保留音轨 {timeline['source_audio_seconds']:.3f} 秒，目标 {timeline['duration_seconds']:.3f} 秒，不裁切有效尾音")
+        episodes.append(dict(index=index, path=str(path), action=action, audio_changes=audio_changes,
+                             timeline_repair=timeline if timeline and timeline['needs_repair'] else None, reasons=reasons))
     # MP4 concat does not inject each HEVC input's VPS/SPS/PPS. Basic stream
     # dimensions/profile are insufficient to establish copy compatibility.
     hashes = [s.get('extradata_hash') for s in video_streams]

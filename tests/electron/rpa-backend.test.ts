@@ -129,14 +129,14 @@ function publishing(handle?: (path: string, body: any) => Response | undefined) 
 
 test("publish checkpoints require claim, preserve identity and explicitly clear pending batch", async () => {
   const { store, calls } = publishing();
-  await assert.rejects(store.prepareUploadBatches(123, 2, "manifest"), /尚未成功领取/);
-  assert.equal(await store.resolveResource(123), payload.baiduPanResourceLink);
-  await store.prepareUploadBatches(123, 2, "manifest");
-  await store.markPublishing(123, 1);
-  await store.markUploadBatchPublished(123, 1);
-  await assert.rejects(store.markUploaded(123), /尚未确认/);
-  await assert.rejects(store.prepareUploadBatches(123, 2, "changed"), /已变化/);
-  await store.markPublishing(123, 2); await store.markUploadBatchPublished(123, 2); await store.markUploaded(123);
+  await assert.rejects(store.prepareUploadBatches(7, 2, "manifest"), /尚未成功领取/);
+  assert.equal(await store.resolveResource(7), payload.baiduPanResourceLink);
+  await store.prepareUploadBatches(7, 2, "manifest");
+  await store.markPublishing(7, 1);
+  await store.markUploadBatchPublished(7, 1);
+  await assert.rejects(store.markUploaded(7), /尚未确认/);
+  await assert.rejects(store.prepareUploadBatches(7, 2, "changed"), /已变化/);
+  await store.markPublishing(7, 2); await store.markUploadBatchPublished(7, 2); await store.markUploaded(7);
   const progress = calls.filter(call => call.path.endsWith("/progress"));
   assert.equal(progress[1].body.resultJson.pendingPublishBatch, 1);
   assert.equal(progress[2].body.resultJson.pendingPublishBatch, null);
@@ -147,10 +147,10 @@ test("a legacy checkpoint upgrades only after platform proof and keeps its confi
   const oldManifest = "a".repeat(64), manifest = "sha256-content-v2:" + "b".repeat(64);
   const { store, calls } = publishing(path => path.endsWith("/claim") ? ok({ ...identity, pinduoduoAccountId: account.id, platformApplyId: "123", originalTitle: "测试剧", payloadJson: payload,
     resultJson: { manifest: oldManifest, totalBatchCount: 2, uploadedBatchCount: 1, pendingPublishBatch: null } }) : undefined);
-  await store.resolveResource(123);
-  await assert.rejects(store.prepareUploadBatches(123, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50, verifyLegacy: async () => { throw new Error("平台实际只有49集"); } }), /49集/);
+  await store.resolveResource(7);
+  await assert.rejects(store.prepareUploadBatches(7, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50, verifyLegacy: async () => { throw new Error("平台实际只有49集"); } }), /49集/);
   assert.equal(calls.filter(call => call.path.endsWith("/progress")).length, 0);
-  const resumed = await store.prepareUploadBatches(123, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50,
+  const resumed = await store.prepareUploadBatches(7, 2, manifest, { legacyManifest: "c".repeat(64), batchSize: 50,
     verifyLegacy: async () => ({ topicId: "923202090295", videoIds: Array.from({length:50},(_,i)=>String(7000000000000000000n+BigInt(i))), checkedAt: new Date().toISOString() }) });
   assert.equal(resumed, 1);
   const progress = calls.filter(call => call.path.endsWith("/progress")).at(-1)!;
@@ -158,7 +158,7 @@ test("a legacy checkpoint upgrades only after platform proof and keeps its confi
   assert.equal(progress.body.resultJson.manifest, manifest);
   assert.equal(progress.body.resultJson.manifestUpgrade.previousManifest, oldManifest);
   assert.equal(progress.body.workerId, identity.workerId);
-  await store.markPublishing(123, 2);await store.markUploadBatchPublished(123, 2);await store.markUploaded(123);
+  await store.markPublishing(7, 2);await store.markUploadBatchPublished(7, 2);await store.markUploaded(7);
   assert.equal(calls.at(-1)?.body.resultJson.uploadedBatchCount, 2);
   assert.equal(calls.at(-1)?.body.resultJson.pendingPublishBatch, null);
 });
@@ -194,13 +194,13 @@ test("publishing supplements synced pending tasks with Feishu full links through
   await service.repairResources();
   assert.equal(imports, 1, "tasks already in the backend must be repairable without syncing or recreating them");
   await store.upsertFromApprovedList([{ id: 123, title: "测试剧", episodeCount: 81 }]);
-  assert.equal(await store.resolveResource(123), fullLink);
+  assert.equal(await store.resolveResource(7), fullLink);
   assert.equal(imports, 1, "unchanged source links must not be imported again");
 });
 
 test("uncertain publish becomes CONFIRM_REQUIRED and recovery does not claim again", async () => {
   const { store, calls } = publishing();
-  await store.resolveResource(123); await store.prepareUploadBatches(123, 2, "manifest"); await store.markPublishing(123, 1);
+  await store.resolveResource(7); await store.prepareUploadBatches(7, 2, "manifest"); await store.markPublishing(7, 1);
   await store.recoverInterruptedRecords();
   assert.equal(calls.at(-1)?.body.rpaStatus, "CONFIRM_REQUIRED");
   assert.equal(calls.at(-1)?.body.resultJson.pendingPublishBatch, 1);
@@ -210,13 +210,82 @@ test("uncertain publish becomes CONFIRM_REQUIRED and recovery does not claim aga
 test("failed success callback is retried as success even when execution catch reports failure", async () => {
   let failSuccess = true;
   const { store, calls, journal } = publishing(path => path.endsWith("/successCallback") && failSuccess ? Response.json({ code: -1, msg: "断网" }) : undefined);
-  await store.resolveResource(123); await store.prepareUploadBatches(123, 1, "manifest"); await store.markPublishing(123, 1); await store.markUploadBatchPublished(123, 1);
-  await assert.rejects(store.markUploaded(123), /断网/);
+  await store.resolveResource(7); await store.prepareUploadBatches(7, 1, "manifest"); await store.markPublishing(7, 1); await store.markUploadBatchPublished(7, 1);
+  await assert.rejects(store.markUploaded(7), /断网/);
   assert.equal(Object.values(journal())[0].terminal, true);
-  failSuccess = false; await store.markFailed(123, "PUBLISH", "callback failed");
+  failSuccess = false; await store.markFailed(7, "PUBLISH", "callback failed");
   assert.equal(calls.filter(call => call.path.endsWith("/failCallback")).length, 0);
   assert.equal(calls.filter(call => call.path.endsWith("/successCallback")).length, 2);
   assert.deepEqual(journal(), {});
+});
+
+test("imported tasks without application IDs keep separate claims, topic IDs and publication checkpoints", async () => {
+  let journal: Record<string, PublishCheckpoint> = {};
+  const calls: Array<{ path: string; body: any }> = [];
+  const tasks = [7, 8].map(id => ({ id, pinduoduoAccountId: account.id, originalTitle: `导入剧${id}`,
+    episodeCount: 81, rpaStatus: "READY", platformApplyId: undefined, payloadJson: payload }));
+  const api = backend((path, body) => {
+    calls.push({ path, body });
+    if (path.endsWith("/list")) return ok([account]);
+    if (path.endsWith("/page")) return ok({ total: tasks.length, data: tasks });
+    if (path.endsWith("/claim")) return ok({ ...identity, accountTaskId: body.accountTaskId,
+      pinduoduoAccountId: account.id, originalTitle: `导入剧${body.accountTaskId}`, payloadJson: payload });
+    return ok(true);
+  });
+  const service = new PinduoduoBackend(api, { load: () => structuredClone(journal), save: value => { journal = structuredClone(value); } },
+    { read: async () => { throw new Error("后台导入任务不需要抓取素材表"); }, resolve: async () => { throw new Error("不能覆盖导入链接"); } });
+  const store = service.forAccount(account);
+  await service.repairResources();
+  const records = await store.findProcessableRecords();
+  assert.deepEqual(records.map(row => [row.accountTaskId, row.platformApplyId]), [[7, undefined], [8, undefined]]);
+  for (const id of [7, 8]) {
+    assert.equal(await store.resolveResource(id), payload.baiduPanResourceLink);
+    await store.markDramaCreated!(id, `92305796269${id}`);
+    await store.prepareUploadBatches(id, 1, `manifest-${id}`);
+    await store.markPublishing(id, 1);
+    await store.markUploadBatchPublished(id, 1);
+  }
+  assert.equal(Object.keys(journal).length, 2);
+  for (const id of [7, 8]) await store.markUploaded(id);
+  const success = calls.filter(call => call.path.endsWith("/successCallback"));
+  assert.deepEqual(success.map(call => [call.body.accountTaskId, call.body.resultJson.topicId, call.body.resultJson.manifest]),
+    [[7, "923057962697", "manifest-7"], [8, "923057962698", "manifest-8"]]);
+  assert.equal(calls.filter(call => call.path.endsWith("/importExcel")).length, 0);
+});
+
+test("legacy application-ID journals migrate without losing pending publication or reporting for another task", async () => {
+  const key = `${config.baseUrl}/${account.id}/123`;
+  let journal: Record<string, PublishCheckpoint> = { [key]: { claim: { ...identity, platformApplyId: "123", pinduoduoAccountId: account.id,
+    originalTitle: "旧剧", payloadJson: payload }, result: { totalBatchCount: 2, uploadedBatchCount: 1, pendingPublishBatch: 2 } } };
+  const calls: Array<{ path: string; body: any }> = [];
+  const api = backend((path, body) => { calls.push({ path, body }); return ok(true); });
+  const service = new PinduoduoBackend(api, { load: () => structuredClone(journal), save: value => { journal = structuredClone(value); } });
+  await service.forAccount(account).recoverInterruptedRecords();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.accountTaskId, 7);
+  assert.equal(calls[0].body.rpaStatus, "CONFIRM_REQUIRED");
+  assert.equal(calls[0].body.resultJson.uploadedBatchCount, 1);
+  assert.equal(calls[0].body.resultJson.pendingPublishBatch, 2);
+  assert.deepEqual(journal, {});
+});
+
+test("an imported task can be retried and publication-confirmed by backend task ID alone", async () => {
+  const calls: Array<{ path: string; body: any }> = [];
+  let status = "FAILED";
+  const api = backend((path, body) => {
+    calls.push({ path, body });
+    if (path.endsWith("/list")) return ok([account]);
+    if (path.endsWith("/page")) return ok({ total: 2, data: [7, 8].map(id => ({ id, pinduoduoAccountId: account.id,
+      originalTitle: "导入剧", rpaStatus: status, payloadJson: payload, resultJson: { pendingPublishBatch: 1 } })) });
+    if (path.endsWith("/updateStatus")) return ok([{ success: true }]);
+    return ok(true);
+  });
+  const service = new PinduoduoBackend(api, { load: () => ({}), save: () => {} });
+  assert.equal(await service.resetFailed(account.name, undefined, 7), 1);
+  assert.deepEqual(calls.at(-1)!.body.ids, [7]);
+  status = "CONFIRM_REQUIRED";
+  await service.confirmPublication(account.name, undefined, false, 8);
+  assert.equal(calls.at(-1)!.body.accountTaskId, 8);
 });
 
 for (const httpStatus of [200, 401]) {

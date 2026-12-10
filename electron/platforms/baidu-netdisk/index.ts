@@ -1147,9 +1147,11 @@ export const startBaiduNetdiskApiCdp = () => startCdp(false);
 export async function controlExternalBaiduNetdiskDownload(request: { shareText: string; resourceName: string }, action: "pause" | "resume", requesterPlatform = "external-api") {
   const record = getExternalBaiduNetdiskDownloadRecord(request, requesterPlatform);
   if (!record) throw new Error("下载尚未开始，暂时无法控制");
+  assertDisposableBaiduDownloadDir(record.downloadDir);
   const runtime = await importBaiduNetdiskDownloadRuntimePackage();
   return runBaiduCdpOperationExclusive(`external-api:${action}`, () => runtime.controlBaiduNetdiskDownloadTask({
     port: cdpPort(), targetName: record.resourceName, action, expectedDownloadRoot: record.downloadDir,
+    matchAllInDownloadRoot: true,
   }));
 }
 
@@ -1207,6 +1209,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     completedAt: undefined,
   });
 
+  let downloadStateUnconfirmed = false;
   try {
     const {
       downloadBaiduNetdiskShare,
@@ -1481,6 +1484,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     // Persist this cause on the download record and propagate it to the
     // platform task's failure feedback; no modal interrupts other tasks.
     const message = baiduDownloadFailureReason(readableError(error));
+    downloadStateUnconfirmed = message.includes("[download-task-status-unavailable]");
     upsertDownloadRecord({
       ...record,
       state: "failed",
@@ -1491,7 +1495,10 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     // The caller may retry as soon as this operation settles. Cleanup must
     // finish first, otherwise an old attempt can delete the native download
     // task created by the next attempt for the same resource.
-    await cleanupBaiduNetdiskDownloadArtifacts({
+    if (downloadStateUnconfirmed) {
+      baiduNetdiskLogger("storage", { resourceName: request.resourceName })
+        .warn("客户端状态未确认，保留原下载任务和临时文件供恢复");
+    } else await cleanupBaiduNetdiskDownloadArtifacts({
       downloadDir: uniqueDownloadDir,
       targetName: request.resourceName,
       port,

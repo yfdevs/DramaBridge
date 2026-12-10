@@ -66,7 +66,7 @@ export type PinduoduoDramaServiceStatus = {
 
 export type PinduoduoUploadRecord = {
   accountTaskId?: number;
-  platformApplyId: number;
+  platformApplyId?: number;
   title: string;
   episodeCount?: number;
   demoUrl?: string;
@@ -179,14 +179,15 @@ export const pinduoduoDramaService = {
       "pinduoduo-drama:upload-records:retry-failed",
     );
   },
-  retryUploadRecord(platformApplyId: number, accountName: string) {
+  retryUploadRecord(platformApplyId: number | undefined, accountName: string, accountTaskId?: number) {
     return invokePinduoduoDrama<{ reset: number }>(
       "pinduoduo-drama:upload-records:retry-one",
       platformApplyId,
       accountName,
+      accountTaskId,
     );
   },
-  confirmPublication(accountName: string, id: number, published: boolean) {
-    return invokePinduoduoDrama<void>("pinduoduo-drama:upload-records:confirm-publication", accountName, id, published);
+  confirmPublication(accountName: string, id: number | undefined, published: boolean, accountTaskId?: number) {
+    return invokePinduoduoDrama<void>("pinduoduo-drama:upload-records:confirm-publication", accountName, id, published, accountTaskId);
   },
 };

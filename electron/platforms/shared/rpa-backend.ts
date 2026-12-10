@@ -1,7 +1,7 @@
 export type BackendConfig = { baseUrl: string; username: string; password: string };
 export type RpaPage<T> = { total: number; data: T[] };
 export type RpaPayload = { episodeCount: number; baiduPanResourceLink: string; versions?: string[]; versionSchemaVersion?: number };
-export type PublishResult = { stage?: string; manifest?: unknown; totalBatchCount?: number; uploadedBatchCount?: number; pendingPublishBatch?: number | null; manifestUpgrade?: unknown };
+export type PublishResult = { stage?: string; topicId?: string; manifest?: unknown; totalBatchCount?: number; uploadedBatchCount?: number; pendingPublishBatch?: number | null; manifestUpgrade?: unknown };
 export type RpaTask = {
   id: number; originalTitle: string; episodeCount: number; rpaStatus: string;
   platformApplyId?: string; pinduoduoAccountId?: string;

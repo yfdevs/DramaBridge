@@ -14,6 +14,7 @@ export interface PinduoduoUploadStore {
   markResourceSource(id: number, source: NonNullable<PinduoduoUploadRecord["resourceSource"]>, rows?: number[], shareText?: string): Promise<void>;
   markReady(id: number): Promise<void>;
   markUploading(id: number): Promise<void>;
+  markDramaCreated?(id: number, topicId: string): Promise<void>;
   markInterrupted(id: number): Promise<void>;
   prepareUploadBatches(id: number, total: number, manifest: string, options?: PinduoduoUploadPlanOptions): Promise<number>;
   markPublishing(id: number, batch: number): Promise<void>;

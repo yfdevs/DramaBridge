@@ -6,33 +6,39 @@ macOS 适配范围、实施顺序和验收标准见 [macOS 适配修复方案](M
 
 ## Scripts
 
-### Windows 更新源过渡版
+### Windows 新版发布
 
-本次仍通过现有 GitHub Actions 构建并发布完整安装包、blockmap 和 `latest.yml`。
-旧用户继续从原 GitHub/代理入口获取本次更新；安装本次版本后，更新源默认切换为
-`http://183.36.254.108:18080/dramabridge`（对应 `D:\FileServer\dramabridge`）。
-安装过渡版后仅使用该文件服务器更新；服务器不可用时按原重试策略重试，不回退 GitHub 或代理源。
+运行 `pnpm release:win`，自动将版本号加一、构建并校验安装包，再复制到
+`D:\FileServer\dramabridge`。用户从 `http://183.36.254.108:18080/dramabridge`
+检查和下载更新。发布不需要 GitHub token 或代理，默认直接复制文件，也支持通过 HTTP 接口上传。
 
-推送到 `master` 后，Actions 自动生成下一个版本号，不需要手动改 `package.json`。
-后续版本的本地文件服务器发布流程将在过渡版发布后再切换；届时需将新版安装包、
-blockmap 和 `latest.yml` 放到上述目录，并在文件就绪后发布清单。
+发布前请启动现有文件服务并保持公网端口映射可用。脚本先检查本地服务和发布目录，
+校验安装包 SHA512 与大小，复制安装包和 blockmap，最后原子替换 `latest.yml`。
+每次成功发布后按版本号保留最新 5 个版本的安装包和 blockmap，自动删除更旧版本；上传发布后清理本次上传暂存文件。清理仅针对服务器发布文件，不删除本地 `release/` 构建目录或其他文件。失败时不会发布不完整的更新清单。
 
-Pushes to `master` run **Build and release desktop** in GitHub Actions. It selects
-the next patch version above `package.json` and existing stable `v*` tags, checks
-types, builds the Windows x64 NSIS installer and Apple Silicon Mac DMG/ZIP, then commits the version and tag back to
-`master`. The bot commit does not trigger another release. Each release includes
-the Windows installer, its `.blockmap`, `latest.yml` for the Windows updater, and the Mac arm64 DMG/ZIP. Files
-are uploaded to a draft before the release becomes public, and retained as an
-Actions artifact for 14 days. You can also start it from Actions → Build and
-release desktop → Run workflow on `master`.
+- `pnpm release:win`：构建并发布下一个版本。
+- `pnpm release:win:publish`：仅发布 `release/<当前版本>/` 中已经打包的文件；不会加版本号，请确认安装包对应当前代码。
 
-The workflow uses the built-in `GITHUB_TOKEN`; no personal token is needed. The
-repository must allow Actions to write contents and push to `master` (branch
-protection rules may otherwise reject the version commit). Concurrent releases
-are serialized. If another push advances `master` during a build, the version
-push fails safely without overwriting that commit; the next queued run builds
-the latest branch. After a bot version commit, run `git pull` before pushing your
-next local change. Local `pnpm release:win` remains available.
+需要从其他电脑上传时，先在文件服务器电脑执行一次 `pnpm release:server:install`，
+为现有 8080 文件服务安装上传接口并重启。安装脚本保留原服务备份和下载访问限制，
+上传处理模块从当前仓库加载，因此请保留本机仓库路径。
+上传密钥在 `%LOCALAPPDATA%\FileServer\upload-token`，不放进下载目录，也不提交 Git。
+
+```powershell
+# 默认复制到 D:\FileServer\dramabridge
+pnpm release:win
+# 构建后通过上传接口发布（默认上传到 183 公网地址）
+pnpm release:win -- --upload
+# 仅上传已打包版本；其他电脑需安全配置自己的密钥文件
+pnpm release:win:publish -- --upload --token-file C:\private\upload-token
+```
+
+上传也支持 `--url http://服务器:端口`。接口使用 `Authorization: Bearer <密钥>`：
+`GET /api/releases` 检查状态，`PUT /api/releases/<版本>/<文件名>` 流式上传安装包、
+blockmap 和 `latest.yml`，`POST /api/releases/<版本>/publish` 校验并发布。
+上传暂存在不可下载的 `.uploads` 目录；校验失败不会替换可见清单，拒绝发布更低版本。
+
+已移除 GitHub Actions 构建和发布工作流。后续在本机打包，通过上述命令复制或上传到文件服务器发布。
 
 - `pnpm dev` starts the Vite+ dev server and Electron.
 - `pnpm build:app` builds workspace packages, checks types, verifies the shared Playwright browser, and builds the renderer and Electron with Vite+ task caching.
@@ -59,17 +65,6 @@ The output directory is `release/<version>/`:
 The build bundles the matching Apple Silicon Playwright browser and verifies
 SQLite, Sharp, canvas, atomic writes and FFmpeg inside the packaged app.
 The Mac build does not enable the Windows-only in-app updater.
-
-**Build macOS Apple Silicon** can also run independently from Actions → Run
-workflow. It builds the selected commit at its existing package version and
-retains DMG/ZIP artifacts for 14 days; it does not commit, tag or publish.
-
-For automatic desktop releases, the Windows job prepares the version and shares
-its exact source commit and package manifest with the reusable Mac workflow.
-Mac runs natively on `macos-15` (arm64). The final release job commits/tags and
-publishes only after both platforms succeed, so there is only one version bump
-and one complete GitHub Release. A failed Mac build leaves the version unpushed
-and preserves the completed Windows artifact for inspection.
 
 Default Mac builds use an ad-hoc signature and do not require Apple secrets.
 They are not Developer ID signed or notarized. Public distribution that passes

@@ -352,3 +352,27 @@ test("selects 都市 from the paired secondary virtual list after audience optio
     await browser.close();
   }
 });
+
+test("scrolls a virtual category with no native range and matches invisible label spacing", async () => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<div class="cheetah-select"><div class="cheetah-select-selector">
+      <input role="combobox" readonly aria-expanded="false"></div></div>
+      <div class="cheetah-select-dropdown" hidden>
+        <div class="rc-virtual-list-holder" style="height:100px;width:200px;overflow:hidden">
+          <div class="cheetah-select-item-option">总裁</div>
+        </div>
+      </div><script>
+        const input = document.querySelector('input'), menu = document.querySelector('.cheetah-select-dropdown');
+        const row = document.querySelector('.cheetah-select-item-option');
+        document.querySelector('.cheetah-select-selector').onclick = () => {
+          menu.hidden=false; input.setAttribute('aria-expanded', 'true');
+        };
+        menu.onwheel = e => { if(e.isTrusted && e.deltaY > 0) row.textContent='逆\\u200B 袭'; };
+        row.onclick = () => {input.value=row.textContent; menu.hidden=true; input.setAttribute('aria-expanded','false');};
+      </script>`);
+    await selectDropdownOption(page, page.getByRole("combobox"), "逆袭");
+    assert.equal((await page.getByRole("combobox").inputValue()).replace(/[\s\u200B]/gu, ""), "逆袭");
+  } finally { await browser.close(); }
+});

@@ -19,6 +19,7 @@ from windows_job import hidden_process_options
 from pipeline_events import emit, ensure_running, PipelineStopped, timed_stage, progress_context
 from ffmpeg_progress import run_ffmpeg, run_media_process, input_duration
 from merge_plan import build_merge_plan, video_differences, MERGE_PIPELINE_VERSION
+from merge_timeline import analyze_timeline, audio_filter as timeline_audio_filter, video_filter as timeline_video_filter
 from pipeline_failure import PipelineFailure, describe_failure, emit_failure
 from upload_recovery import file_identity, recover_upload_state, pending_result
 from oauth_service import SCOPES
@@ -169,12 +170,55 @@ def parse_args(argv=None):
 def _run_ffmpeg(args: list[str]) -> None:
     try:
         result = run_ffmpeg(args)
+        if result.returncode and _recover_aac_input(args, result.stderr):
+            return
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
     except FileNotFoundError:
         raise SystemExit("未找到 ffmpeg，请确认它已加入 PATH")
     except subprocess.CalledProcessError as e:
         raise SystemExit(f"ffmpeg 执行失败：{e.stderr.decode(errors='replace')[-500:]}")
+
+
+def _recover_aac_input(args, stderr):
+    """Retry damaged AAC through a verified intermediate; never modify sources."""
+    detail = stderr.decode(errors='replace').lower()
+    if not any(text in detail for text in ('invalid data found', 'error decoding aac',
+                                           'error submitting packet to decoder', 'error processing packet in decoder')) or not re.search(r'\[(?:dec:)?aac\s*@', detail):
+        return False
+    if args.count('-i') != 1:
+        return False
+    index = args.index('-i') + 1
+    source = Path(args[index])
+    if not source.is_file():
+        return False
+    duration = input_duration(['-i', str(source)])
+    if not duration or duration <= 0:
+        return False
+    print(f'   检测到 AAC 损坏包，自动修复音轨后重试：{source.name}（保留原文件）', flush=True)
+    with TemporaryDirectory(prefix='youtube-aac-repair-') as directory:
+        repaired = Path(directory) / 'repaired.mp4'
+        # Timestamps retain gaps left by corrupt packets; resampling fills those
+        # gaps instead of shifting all subsequent dialogue earlier.
+        result = run_ffmpeg(['-err_detect', 'ignore_err', '-i', str(source),
+                             '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy',
+                             '-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0',
+                             '-c:a', 'aac', '-b:a', '192k', str(repaired)])
+        if result.returncode or not repaired.is_file():
+            return False
+        repaired_duration = input_duration(['-i', str(repaired)])
+        if not repaired_duration or abs(repaired_duration - duration) > .25:
+            print('   修复后时长不符，拒绝使用不完整素材', flush=True)
+            return False
+        if not _verify_video_decode(repaired):
+            return False
+        retry = list(args)
+        retry[index] = str(repaired)
+        result = run_ffmpeg(retry)
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
+        print('   音轨修复并重试成功', flush=True)
+        return True
 
 
 def extract_audio(input_video: Path, out_wav: Path, duration: float | None = None) -> None:
@@ -240,17 +284,18 @@ def _write_concat_list(paths: list[Path], list_path: Path, durations=None) -> No
 
 
 def _run_concat_copy(paths: list[Path], output: Path, list_path: Path, durations=None) -> bool:
-    """Copy prepared video/audio packets; timeline alignment happens on PCM extraction.
+    """Copy prepared video and align decoded audio in a lossless intermediate.
 
+    ALAC avoids retaining overlapping AAC priming/padding packets at joins.
     This is an intermediate file for local processing. Moving its MP4 index to
     the front would add a second full-file read/write without helping separation.
     """
     _write_concat_list(paths, list_path, durations)
     log_path = list_path.with_suffix('.ffmpeg.log')
     result = run_ffmpeg(
-        ["-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
+        ["-xerror", "-err_detect", "explode", "-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
          "-map", "0:v:0", "-map", "0:a:0",
-         "-c:v", "copy", "-c:a", "copy", str(output)],
+         "-c:v", "copy", "-af", "aresample=async=1:first_pts=0", "-c:a", "alac", str(output)],
         duration=sum(durations) if durations else None, log_path=log_path,
     )
     if result.returncode:
@@ -349,7 +394,7 @@ def _streams_are_concat_compatible(videos: list[Path], signatures=None) -> bool:
 
 
 def _verify_video_decode(output):
-    """Decode every frame, retaining the complete error log and live progress."""
+    """Decode every frame and audio sample, retaining the full error log."""
     log_path = output.with_name(output.name + '.decode.log')
     try:
         with timed_stage('validating', message='完整解码校验，检查全部拼接点'):
@@ -357,7 +402,7 @@ def _verify_video_decode(output):
                 ['ffmpeg', '-nostdin', '-hide_banner', '-v', 'error', '-nostats',
                  '-stats_period', '1', '-progress', 'pipe:1', '-xerror',
                  '-err_detect', 'explode', '-i', str(output), '-map', '0:v:0',
-                 '-an', '-f', 'null', '-'],
+                 '-map', '0:a:0?', '-f', 'null', '-'],
                 duration=input_duration(['-i', str(output)]), log_path=log_path)
             if result.returncode or log_path.stat().st_size:
                 raise subprocess.CalledProcessError(result.returncode or 1, result.args, stderr=result.stderr)
@@ -437,6 +482,12 @@ def _verify_merge(output, signatures):
         if duration is None or abs(duration - sum(durations)) > tolerance:
             print(f'   校验失败：成片{label} {duration} 秒，源片合计 {sum(durations):.3f} 秒')
             return False
+        if frame_durations is not None:
+            audio = next((s for s in actual or [] if s.get('codec_type') == 'audio'), {})
+            audio_duration = _rate(audio.get('duration'))
+            if audio_duration is None or abs(audio_duration - sum(durations)) > .05:
+                print(f'   校验失败：成片音轨 {audio_duration} 秒，完整目标 {sum(durations):.3f} 秒')
+                return False
     return _verify_video_decode(output) and _verify_frame_timeline(output, signatures)
 
 
@@ -546,7 +597,7 @@ def _select_merge_encoder(target):
 
 def _normalize_for_merge(source: Path, output: Path, width: int, height: int,
                          frame_rate: str, encoder_args: list[str], *, timescale=None,
-                         pixel_format=None, sample_aspect_ratio='1:1', audio_rate=44100, audio_channels=2) -> None:
+                         pixel_format=None, sample_aspect_ratio='1:1', audio_rate=44100, audio_channels=2, timeline=None) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     cpu = any(name in encoder_args for name in ('libx264', 'libx265'))
     pixel_format = pixel_format or 'yuv420p'
@@ -558,10 +609,13 @@ def _normalize_for_merge(source: Path, output: Path, width: int, height: int,
         f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar={aspect},"
         f"fps={frame_rate},format={pixel_format}"
     )
+    if timeline:
+        video_filter = timeline_video_filter(timeline, frame_rate) + "," + video_filter
     partial = output.with_name(output.stem + ".partial.mp4")
     _run_ffmpeg([
-        "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-vf", video_filter,
+        "-xerror", "-err_detect", "explode", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-vf", video_filter,
         *encoder_args,
+        *(["-af", timeline_audio_filter(timeline, audio_rate)] if timeline else []),
         "-c:a", "aac", "-b:a", "192k", "-ar", str(audio_rate), "-ac", str(audio_channels),
         *(["-video_track_timescale", str(timescale)] if timescale else []),
         str(partial),
@@ -593,7 +647,7 @@ def _prepare_merge_episodes(videos, plan, merge_dir, reuse_normalized, encoder_o
             ensure_running()
             stat = video.stat()
             recipe = json.dumps([MERGE_PIPELINE_VERSION, str(video.resolve()), stat.st_size,
-                                 stat.st_mtime_ns, target, episode['action'],
+                                 stat.st_mtime_ns, target, episode,
                                  encoder[2] if episode['action'] == 'transcode' else None], sort_keys=True)
             key = hashlib.sha256(recipe.encode('utf-8')).hexdigest()[:16]
             output = merge_dir / 'prepared' / f"{episode['index']:04d}-{key}.mp4"
@@ -615,7 +669,8 @@ def _prepare_merge_episodes(videos, plan, merge_dir, reuse_normalized, encoder_o
                         print(f"   转码 {encoded}/{encode_total}（原第 {episode['index']} 集）：{video.name}；原因：{reason}")
                         kwargs = dict(timescale=target['timescale'], pixel_format=target['pix_fmt'],
                                       sample_aspect_ratio=target['sample_aspect_ratio'],
-                                      audio_rate=int(target['audio']['sample_rate']), audio_channels=target['audio']['channels'])
+                                      audio_rate=int(target['audio']['sample_rate']), audio_channels=target['audio']['channels'],
+                                      timeline=episode.get('timeline_repair'))
                         try:
                             _normalize_for_merge(video, output, target['width'], target['height'],
                                                  target['r_frame_rate'], encoder[2], **kwargs)
@@ -633,12 +688,16 @@ def _prepare_merge_episodes(videos, plan, merge_dir, reuse_normalized, encoder_o
                             _normalize_for_merge(video, output, target['width'], target['height'],
                                                  target['r_frame_rate'], fallback[2], **kwargs)
                     else:
-                        print(f"   无损修复（原第 {episode['index']} 集）：{video.name}；原因：{reason}；画面复制")
+                        print(f"   保留画面修复（原第 {episode['index']} 集）：{video.name}；原因：{reason}；画面复制")
                         partial = output.with_name(output.stem + '.partial.mp4')
                         audio_args = (["-c:a", "aac", "-b:a", "192k", "-ar", target['audio']['sample_rate'],
                                        "-ac", str(target['audio']['channels'])] if episode['audio_changes'] else ["-c:a", "copy"])
-                        _run_ffmpeg(["-i", str(video), "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
-                                     *audio_args, "-video_track_timescale", str(target['timescale']), str(partial)])
+                        timeline = episode.get("timeline_repair")
+                        filters = (["-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
+                                    "-af", timeline_audio_filter(timeline, int(target["audio"]["sample_rate"]))]
+                                   if timeline else [])
+                        _run_ffmpeg(["-xerror", "-err_detect", "explode", "-i", str(video), "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
+                                     *filters, *audio_args, "-video_track_timescale", str(target['timescale']), str(partial)])
                         partial.replace(output)
                     checkpoint.write_text(key, encoding='utf-8')
             prepared.append(output)
@@ -662,7 +721,21 @@ def merge_videos(videos: list[Path], output: Path, work_dir: Path,
         signatures = []
         for index, video in enumerate(videos, 1):
             ensure_running()
-            signatures.append(_probe_stream_signature(video))
+            signature = _probe_stream_signature(video)
+            if signature and _video_signature(signature) and any(s.get('codec_type') == 'audio' for s in signature):
+                packets = subprocess.run(
+                    ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_packets',
+                     '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(video)],
+                    check=True, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                    **hidden_process_options())
+                if packets.stderr.strip():
+                    raise SystemExit(f'无法可靠读取帧时间戳：{video.name}：{packets.stderr[-500:]}')
+                points = [float(line.split(',')[0]) for line in packets.stdout.splitlines() if line.strip()]
+                try:
+                    _video_signature(signature)['timeline_repair'] = analyze_timeline(signature, points)
+                except ValueError as error:
+                    raise SystemExit(f'{video.name}：{error}') from error
+            signatures.append(signature)
             emit('probing', round(100 * index / len(videos), 1), completedItems=index,
                  totalItems=len(videos), message=f'已分析 {index}/{len(videos)} 集')
         for video, signature in zip(videos, signatures):
@@ -690,7 +763,17 @@ def merge_videos(videos: list[Path], output: Path, work_dir: Path,
         prepared_signatures = []
         for index, video in enumerate(prepared, 1):
             ensure_running()
-            prepared_signatures.append(_probe_stream_signature(video))
+            signature = _probe_stream_signature(video)
+            repair = plan['episodes'][index - 1].get('timeline_repair')
+            if repair:
+                stream = _video_signature(signature)
+                expected_frames = repair['output_frames'] if repair['reencode_video'] else repair['source_frames']
+                if (int(stream.get('nb_frames') or 0) != expected_frames or
+                        abs((_rate(stream.get('duration')) or 0) - repair['duration_seconds']) > .5 / _rate(plan['target']['r_frame_rate'])):
+                    if video.parent == merge_dir / 'prepared':
+                        video.with_suffix('.done').unlink(missing_ok=True)
+                    raise SystemExit(f'第 {index} 集修复后帧数或时长不符，已停止，保留修复报告：{plan_path}')
+            prepared_signatures.append(signature)
             emit('probing', round(100 * index / len(prepared), 1), completedItems=index,
                  totalItems=len(prepared), message=f'已复核 {index}/{len(prepared)} 集')
     if plan['target']['codec_name'] == 'hevc':
@@ -707,7 +790,7 @@ def merge_videos(videos: list[Path], output: Path, work_dir: Path,
         success = (_run_concat_copy(*concat_args, durations) if durations is not None
                    else _run_concat_copy(*concat_args))
         if not success or not _verify_merge(partial, prepared_signatures):
-            raise SystemExit(f"拼接或成片校验失败，已停止，未自动整剧转码。请提供逐集计划及上述错误：{plan_path.resolve()}")
+            raise SystemExit(f"修复后拼接或成片校验失败，已停止。请提供逐集修复计划及上述错误：{plan_path.resolve()}")
         partial.replace(output)
         print(f"   拼接完成并通过校验：画面直接复制 {len(videos) - counts.get('transcode', 0)} 集，"
               f"仅转码 {counts.get('transcode', 0)} 集")

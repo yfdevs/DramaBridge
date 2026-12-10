@@ -759,6 +759,32 @@ test("fails quickly when a submitted native download task disappears", async () 
   }
 });
 
+test("stops on unreadable native status without confusing it with an empty task list", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "baidu-status-unavailable-"));
+  try {
+    for (const empty of [false, true]) {
+      let submissions = 0, reads = 0;
+      await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
+        shareText: "https://pan.baidu.com/s/test", resourceName: "读取失败测试剧",
+        localEpisodeVideoRoot: root, episodeCount: 2, requiredPosterImages: 0,
+        timeoutMs: 2000, pollIntervalMs: 1, stableCompletePolls: 1,
+        downloadShare: async () => {
+          submissions++;
+          return { share: { link: "https://pan.baidu.com/s/test", pwd: "", name: "读取失败测试剧" },
+            localPath: path.join(root, "download"), completed: false, skippedExisting: false };
+        },
+        getDownloadTaskStatus: async () => {
+          reads++;
+          if (empty) return undefined;
+          throw new Error("客户端快照读取失败");
+        },
+      }), /\[download-task-status-unavailable\].*连续3次/);
+      assert.equal(reads, 3);
+      assert.equal(submissions, 1);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 
 test("limited downloads track individual episodes instead of failing on a missing parent task", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "drama-baidu-individual-"));

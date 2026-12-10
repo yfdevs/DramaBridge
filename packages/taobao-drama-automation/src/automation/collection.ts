@@ -80,15 +80,21 @@ async function fillTextField(page: Page, labels: string[], value: string) {
   await input.press("Tab").catch(() => undefined);
 }
 
-async function visiblePopupOption(page: Page, value: string) {
-  return firstVisible([
+async function visiblePopupOption(page: Page, value: string, timeoutMs = 0) {
+  const candidates = [
     page.getByRole("option", { name: exactText(value) }),
     page.locator("[role='menuitem'], [role='checkbox']").filter({ hasText: exactText(value) }),
     page.locator(".next-menu-item, .ant-select-item-option, .semi-select-option")
       .filter({ hasText: exactText(value) }),
     page.locator("[class*='dialog-tag--']")
       .filter({ has: page.locator("[class*='dialog-tag-label']").filter({ hasText: exactText(value) }) }),
-  ]);
+  ];
+  if (timeoutMs > 0) {
+    await candidates.reduce((all, candidate) => all.or(candidate))
+      .filter({ visible: true }).first()
+      .waitFor({ state: "visible", timeout: timeoutMs }).catch(() => undefined);
+  }
+  return firstVisible(candidates);
 }
 
 async function fieldTrigger(container: Locator) {
@@ -102,14 +108,31 @@ async function fieldTrigger(container: Locator) {
   ]);
 }
 
-async function selectFieldValue(page: Page, labels: string[], value: string, multi = false) {
+export async function selectFieldValue(page: Page, labels: string[], value: string, multi = false) {
   const container = await fieldContainer(page, labels);
   const nativeControl = await firstVisible([
     container.getByRole("radio", { name: exactText(value) }),
     container.getByRole("checkbox", { name: exactText(value) }),
   ]);
   if (nativeControl) {
-    if (!await nativeControl.isChecked().catch(() => false)) await nativeControl.click({ timeout: 15_000 });
+    await nativeControl.setChecked(true, { timeout: 15_000 });
+    return;
+  }
+  // Fusion's radio text is a sibling of the input, so it may have no accessible
+  // name. Resolve the wrapper before treating its input as a dropdown trigger.
+  const radioWrapper = await firstVisible([
+    container.locator(".next-radio-wrapper, .ant-radio-wrapper, .semi-radio")
+      .filter({ hasText: exactText(value) }),
+  ]);
+  if (radioWrapper) {
+    const radio = radioWrapper.locator("input[type='radio']");
+    if (!await radio.isChecked()) {
+      await radioWrapper.click({ timeout: 15_000 });
+      await radio.waitFor({ state: "attached", timeout: 5_000 });
+      if (!await radio.isChecked()) {
+        throw new Error(`TAOBAO_DRAMA_SELECT_NOT_CONFIRMED: labels=${labels.join("|")} value=${value}`);
+      }
+    }
     return;
   }
   const trigger = await fieldTrigger(container);
@@ -136,7 +159,7 @@ async function selectFieldValue(page: Page, labels: string[], value: string, mul
   }
   await trigger.scrollIntoViewIfNeeded({ timeout: 10_000 });
   await trigger.click({ timeout: 15_000 });
-  const option = await visiblePopupOption(page, value);
+  const option = await visiblePopupOption(page, value, 15_000);
   if (!option) throw new Error(`TAOBAO_DRAMA_SELECT_OPTION_NOT_FOUND: labels=${labels.join("|")} value=${value}`);
   await option.waitFor({ state: "visible", timeout: 15_000 });
   await option.click({ timeout: 15_000 });
@@ -490,6 +513,8 @@ export async function fillAndCreateTaobaoCollection(
   }
   await runStep("选择备案类型", () =>
     selectFieldValue(page, ["备案类型"], TAOBAO_DRAMA_FIXED_FIELDS.filingType));
+  await runStep("选择制作成本", () =>
+    selectFieldValue(page, ["制作成本"], TAOBAO_DRAMA_FIXED_FIELDS.productionCost));
   await runStep("填写制作机构", () =>
     fillTextField(page, ["制作机构"], TAOBAO_DRAMA_FIXED_FIELDS.productionCompany));
   await runStep("填写制片人", () =>

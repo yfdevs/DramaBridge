@@ -252,10 +252,10 @@ export function PinduoduoDramaUploadRecordsPage() {
 
   const handleRetryRecord = (record: PinduoduoUploadRecord) => {
     void (async () => {
-      setRetryingRecordId(record.platformApplyId);
+      setRetryingRecordId(record.accountTaskId ?? record.platformApplyId ?? null);
 
       try {
-        const { reset } = await pinduoduoDramaService.retryUploadRecord(record.platformApplyId, record.accountProfileName ?? "");
+        const { reset } = await pinduoduoDramaService.retryUploadRecord(record.platformApplyId, record.accountProfileName ?? "", record.accountTaskId);
         if (reset > 0) {
           toast.success(`《${record.title}》已加入待处理队列`, {
             description: "服务会在下一轮自动重试这部剧",
@@ -276,7 +276,7 @@ export function PinduoduoDramaUploadRecordsPage() {
 
   const handleStatus = async (record: PinduoduoUploadRecord, next: "READY" | "PAUSED") => {
     if (!record.accountTaskId) return;
-    setRetryingRecordId(record.platformApplyId);
+    setRetryingRecordId(record.accountTaskId ?? record.platformApplyId ?? null);
     try {
       const result = await pinduoduoDramaService.tasks.updateStatus([record.accountTaskId], next);
       const failed = result.filter(item => !item.success);
@@ -289,9 +289,9 @@ export function PinduoduoDramaUploadRecordsPage() {
   const handleConfirmPublication = async (record: PinduoduoUploadRecord, published: boolean) => {
     const result = published ? "已发布" : "未发布";
     if (!window.confirm(`请先核对拼多多平台。确认“${record.accountProfileName} / ${record.title}”上次提交的这一批${result}？`)) return;
-    setRetryingRecordId(record.platformApplyId);
+    setRetryingRecordId(record.accountTaskId ?? record.platformApplyId ?? null);
     try {
-      await pinduoduoDramaService.confirmPublication(record.accountProfileName ?? "", record.platformApplyId, published);
+      await pinduoduoDramaService.confirmPublication(record.accountProfileName ?? "", record.platformApplyId, published, record.accountTaskId);
       await refresh(true);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -476,7 +476,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                           disabled={retrying || retryingRecordId !== null}
                           onClick={() => handleRetryRecord(record)}
                         >
-                          {retryingRecordId === record.platformApplyId ? "重试中…" : "重试此剧"}
+                          {retryingRecordId === (record.accountTaskId ?? record.platformApplyId) ? "重试中…" : "重试此剧"}
                         </Button>
                       ) : (
                         <span className="text-xs text-muted-foreground">—</span>

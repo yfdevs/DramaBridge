@@ -1,6 +1,6 @@
 {
   "name": "dramabridge",
-  "version": "0.2.173",
+  "version": "0.2.179",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -19,6 +19,8 @@
     "preview": "vp preview",
     "playwright:install-browsers": "node scripts/install-playwright-browsers.mjs",
     "release:win": "node scripts/release-win.mjs",
+    "release:win:publish": "node scripts/publish-file-server.mjs",
+    "release:server:install": "node scripts/install-file-server-upload.mjs",
     "postinstall": "node scripts/rebuild-electron-native.mjs",
     "prepare": "vp config",
     "test:packages": "node scripts/test-packages.mjs",

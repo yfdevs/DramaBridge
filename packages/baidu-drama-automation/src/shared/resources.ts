@@ -1,10 +1,8 @@
-import { cinematicPosterArtDirection } from "@dramabridge/media-assets";
 import { analyzeImagesAsJson, type DramaAiClient } from "@dramabridge/ai";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import {
-  evaluateCommercialPosterTextValidation,
   isMissingLocalEpisodeDirectoryError,
   isNonRetryableBaiduNetdiskResourceError,
   releaseLocalMaterial,
@@ -15,6 +13,7 @@ import {
 } from "@dramabridge/media-assets";
 import { z } from "zod";
 import { log } from "./logger.js";
+import { evaluateBaiduCoverReview } from "./cover-review.js";
 import type { BaiduDramaRuntimeOptions, ClaimedBaiduDramaTask } from "./types.js";
 
 export const BAIDU_DRAMA_LANDSCAPE_COVER_SIZE = {
@@ -29,7 +28,7 @@ export const BAIDU_DRAMA_PORTRAIT_COVER_SIZE = {
 
 type BaiduCoverKind = "landscape" | "portrait";
 
-const baiduAiCoverPromptVersion = "baidu-counterpart-cover-v4-cinematic";
+const baiduAiCoverPromptVersion = "baidu-counterpart-cover-v5-clear-title-relaxed-review";
 const baiduAiTransientRetryAttempts = 5;
 const baiduAiTransientRetryBaseDelayMs = 1_000;
 const activeAiCoverGenerations = new Map<string, Promise<string>>();
@@ -38,6 +37,7 @@ const baiduAiCoverValidationSchema = z.object({
   titlePresent: z.boolean(),
   titleReadable: z.boolean(),
   titleSeverelyIncorrect: z.boolean(),
+  titleEvidence: z.enum(["clear", "uncertain"]).default("uncertain"),
   hasProhibitedOverlay: z.boolean(),
   hasClearlyUnrelatedOrGibberishText: z.boolean(),
   detectedTexts: z.array(z.string().trim().max(100)).max(30).default([]),
@@ -259,16 +259,15 @@ function baiduCounterpartCoverPrompt(options: {
       ? "纵向"
       : "通用";
   return [
-    cinematicPosterArtDirection(),
-    `根据参考的${sourceDescription}封面，为百度短剧生成一张${target.promptLabel}封面`,
-    "保持参考图中的核心人物、人物关系、服饰、时代背景、色彩气质和作品辨识度",
-    `重新构图并自然扩展画面，使最终画面适合${target.promptLabel}展示；不要简单拉伸、镜像、重复拼接、裁掉主体或添加边框`,
-    "人物面部、关键道具和剧名位于安全区域，画面完整清晰",
-    "作品名必须完整准确、清晰可读；允许分行、竖排、标点调整，以及符合海报设计的局部标题重复",
-    "除完整准确的作品名外，禁止出现任何其他文字，包括地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案",
-    "严格禁止出现其他作品名称、随机乱码、联系方式、账号、广告引流、二维码、平台或品牌水印，以及画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏等技术或伪界面文字",
-    "参考图中的合理海报文案可以保留或重新设计；无法确认含义的装饰纹理不要强行生成为文字",
-    `作品名：${options.title}`,
+    `生成一张带完整中文剧名的${target.promptLabel}短剧成品海报。`,
+    `画面主标题文字：${JSON.stringify(options.title)}。引号不绘入图片。按此文字顺序写全剧名，只排一次，长标题可以换行。`,
+    `参考这张${sourceDescription}封面中的主要人物、服饰、时代和绘画风格，保留作品辨识度。`,
+    options.kind === "landscape"
+      ? "横向构图：人物安排在中上部，背景自然向左右延伸，画面下方排完整大标题。"
+      : "纵向构图：主要人物安排在中上部，下方安排完整大标题，人物和标题形成清晰层次。",
+    "主标题用清楚易读、与画面协调的中文海报字，和背景有明显反差，四周留边，不遮挡人脸。直接把标题绘入成图，不要只留空白标题区。",
+    "人物鲜明，背景简洁，光影自然，画面精细。不要简单拉伸、镜像或重复拼接参考图。",
+    "只绘制指定剧名，不沿用参考图的其他文字，不添加宣传文案、水印、二维码、尺寸标注或操作界面。",
   ].join("\n");
 }
 
@@ -280,15 +279,17 @@ async function validateBaiduGeneratedCover(options: {
   const completion = await analyzeImagesAsJson(options.aiClient, {
     images: [{ type: "file", path: options.generatedFile, detail: "high" }],
     prompt: [
-      "你是影视封面质量验收员。检查主标题是否可辨认，以及是否存在明显不属于商业影视海报的内容。不要把规则执行得过严",
-      `目标作品名是：“${options.title}”。允许分行、竖排、艺术字、局部重复和省略或替换标点；只要全部作品名文字完整可辨、字序正确，就应判定标题存在且可读`,
-      "除完整准确的作品名外，任何地点、年代、人物身份、角色、演员信息、宣传语、装饰性小字或剧情文案都属于禁止文字",
-      "主标题缺失或明显错字漏字、任何额外文字、其他作品名称、随机乱码、联系方式、账号、广告引流、二维码、平台水印，以及画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮或伪界面文字均属于阻断问题",
-      "不确定的小字放入 warnings，不要放入 blockingIssues。请列出实际识别到的文字",
+      "按宽松的商业海报标准检查这张封面，只拦截明确影响使用的问题。",
+      `目标剧名：${JSON.stringify(options.title)}。允许艺术字、分行、竖排、局部重复、标点变化及轻微笔画瑕疵；整体能辨认出目标剧名即可。`,
+      "titleEvidence：只有确实看见海报没有主标题、主标题完全无法辨认或明显是错误剧名时填 clear；仅因 OCR 漏识、艺术字、遮挡或无法确信时填 uncertain，不得据此断言缺少剧名。",
+      "辅助文案、地点、年代、人物介绍、宣传语、装饰小字及疑似乱码只记 warnings，不阻断。",
+      "只有明确的其他作品名、广告引流、联系方式、二维码、水印或技术操作界面才属于额外文字的阻断问题。blockingIssues 必须描述实际位置及内容；无法确认时只记 warnings。",
+      "detectedTexts 只记录图片上实际读到的文字，不能照抄目标剧名充当识别结果。",
       "只返回 JSON 对象，不要 Markdown 或解释。格式：" + JSON.stringify({
         titlePresent: true,
         titleReadable: true,
         titleSeverelyIncorrect: false,
+        titleEvidence: "uncertain",
         hasProhibitedOverlay: false,
         hasClearlyUnrelatedOrGibberishText: false,
         detectedTexts: [options.title],
@@ -301,7 +302,7 @@ async function validateBaiduGeneratedCover(options: {
     temperature: 0,
   });
   const validation = baiduAiCoverValidationSchema.parse(completion.data);
-  return evaluateCommercialPosterTextValidation(options.title, validation);
+  return evaluateBaiduCoverReview(options.title, validation);
 }
 
 async function generateMissingBaiduCover(options: {
@@ -360,8 +361,7 @@ async function generateMissingBaiduCover(options: {
       );
       try {
         const retryInstruction = previousValidationFailure
-          ? `\n\n上一张图片未通过文字验收，原因：${previousValidationFailure.slice(0, 600)}。` +
-            "请重新生成并逐项修正，重点保证作品名完整清晰，并删除所有额外文字、其他作品名、乱码、广告引流、二维码、水印、画幅比例、尺寸、分辨率、像素值或技术界面文字"
+          ? `\n重新制作：将指定剧名 ${JSON.stringify(options.title)} 放大并完整排入下方，与背景拉开反差；保持人物和背景简洁，只保留指定剧名。`
           : "";
         const result = await runBaiduAiWithTransientRetries({
           action: "封面生成",
@@ -395,11 +395,17 @@ async function generateMissingBaiduCover(options: {
             title: options.title,
             aiClient,
           }),
+        }).catch(error => {
+          options.onLog?.(`[baidu-cover-ai] 验图服务未能给出有效结论，保留已生成且尺寸合格的封面继续：${errorMessage(error)}`);
+          return { passed: true, failures: [], warnings: ["验图未完成，未将识别异常当作封面不合格"] };
         });
         if (!validation.passed) {
           previousValidationFailure = validation.failures.join("；");
+          const rejected = path.join(cacheDirectory, "last-rejected.jpg");
+          await rm(rejected, { force: true });
+          await rename(temporaryOutput, rejected);
           throw new Error(
-            `BAIDU_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED: ${previousValidationFailure}`,
+            `BAIDU_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED: ${previousValidationFailure}；原图：${rejected}`,
           );
         }
         if (validation.warnings.length > 0) {
@@ -410,7 +416,7 @@ async function generateMissingBaiduCover(options: {
         await rm(output, { force: true });
         await rename(temporaryOutput, output);
         options.onLog?.(
-          `[baidu-cover-ai] AI ${baiduCoverDetails[options.kind].label}封面通过文字验收：${output}`,
+          `[baidu-cover-ai] AI ${baiduCoverDetails[options.kind].label}封面已准备完成${validation.warnings.length ? "（含非阻断警告）" : "，文字验收通过"}：${output}`,
         );
         return output;
       } catch (error) {

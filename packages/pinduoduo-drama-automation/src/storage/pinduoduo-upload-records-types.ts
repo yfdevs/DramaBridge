@@ -22,6 +22,7 @@ export type PinduoduoUploadRecordResourceSource =
   | "PINDUODUO_LIST";
 
 export type PinduoduoUploadRecord = {
+  accountTaskId?: number;
   accountProfileName?: string;
   attempts: number;
   createdAt: string;
@@ -30,7 +31,7 @@ export type PinduoduoUploadRecord = {
   gmtCreate?: number;
   errorMessage?: string;
   lastAttemptAt?: string;
-  platformApplyId: number;
+  platformApplyId?: number;
   rawJson?: string;
   resourceSource?: PinduoduoUploadRecordResourceSource;
   resourceSourceRows?: number[];
@@ -42,6 +43,13 @@ export type PinduoduoUploadRecord = {
   uploadedBatchCount?: number;
   uploadedAt?: string;
 };
+
+/** Imported backend tasks exist before Pinduoduo has assigned an application ID. */
+export function pinduoduoUploadRecordKey(record: Pick<PinduoduoUploadRecord, "accountTaskId" | "platformApplyId">): number {
+  const key = record.accountTaskId ?? record.platformApplyId;
+  if (!Number.isSafeInteger(key) || key! <= 0) throw new Error("拼多多任务缺少有效的后台任务 ID");
+  return key!;
+}
 
 export type PinduoduoUploadRecordRow = Omit<
   PinduoduoUploadRecord,

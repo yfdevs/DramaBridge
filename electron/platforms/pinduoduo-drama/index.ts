@@ -689,9 +689,10 @@ export function registerPinduoduoDramaPlatformHandlers() {
   ipcMain.handle("pinduoduo-drama:upload-records:window:open", () => {
     openUploadRecordsWindow();
   });
-  ipcMain.handle("pinduoduo-drama:upload-records:confirm-publication", async (_event, account: string, id: number, published: boolean) => {
-    if (typeof account !== "string" || !account.trim() || !Number.isSafeInteger(id) || id <= 0 || typeof published !== "boolean") throw new Error("无效的发布确认参数");
-    await getUploadRecordsRepository().confirmPublication(account, id, published);
+  ipcMain.handle("pinduoduo-drama:upload-records:confirm-publication", async (_event, account: string, id: number | undefined, published: boolean, accountTaskId?: number) => {
+    const taskKey = accountTaskId ?? id;
+    if (typeof account !== "string" || !account.trim() || !Number.isSafeInteger(taskKey) || taskKey! <= 0 || typeof published !== "boolean") throw new Error("无效的发布确认参数");
+    await getUploadRecordsRepository().confirmPublication(account, id, published, accountTaskId);
   });
 
   ipcMain.handle("pinduoduo-drama:upload-records:retry-failed", async () => ({
@@ -700,13 +701,14 @@ export function registerPinduoduoDramaPlatformHandlers() {
 
   ipcMain.handle(
     "pinduoduo-drama:upload-records:retry-one",
-    async (_event, platformApplyId: number, accountName: string) => {
-      if (!Number.isSafeInteger(platformApplyId) || platformApplyId <= 0) {
+    async (_event, platformApplyId: number | undefined, accountName: string, accountTaskId?: number) => {
+      const taskKey = accountTaskId ?? platformApplyId;
+      if (!Number.isSafeInteger(taskKey) || taskKey! <= 0) {
         throw new Error("无效的拼多多短剧记录 ID");
       }
 
       if (typeof accountName !== "string" || !accountName.trim()) throw new Error("请选择需要重试的账号任务");
-      return { reset: await getUploadRecordsRepository().resetFailed(accountName, platformApplyId) };
+      return { reset: await getUploadRecordsRepository().resetFailed(accountName, platformApplyId, accountTaskId) };
     },
   );
 }

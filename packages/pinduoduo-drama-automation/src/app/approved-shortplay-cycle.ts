@@ -17,6 +17,7 @@ import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL } from "../shared/constants.js";
 import { resolvePinduoduoCreator } from "./creator-account.js";
 import { createPinduoduoUploadManifest, reconcilePinduoduoLegacyCheckpoint } from "./upload-manifest.js";
 import type { PinduoduoUploadStore } from "../storage/upload-store.js";
+import { pinduoduoUploadRecordKey } from "../storage/pinduoduo-upload-records-types.js";
 import type {
   PinduoduoUploadRecord,
   PinduoduoUploadRecordStage,
@@ -413,7 +414,7 @@ export async function createDramaAndBindAllUploadedVideos(
   dramaTitle: string,
   coverFile: string,
   onCoverUploadProgress?: (elapsedSeconds: number, completed: boolean) => void,
-): Promise<void> {
+): Promise<string> {
   assertPinduoduoDramaTitle(dramaTitle);
   await firstCard.getByRole("button", { name: "新建短剧", exact: true }).click();
   const titleInput = page
@@ -466,7 +467,7 @@ export async function createDramaAndBindAllUploadedVideos(
 
   const confirmButton = panel.getByRole("button", { name: "确认创建", exact: true });
   await confirmButton.waitFor({ state: "visible", timeout: 10_000 });
-  await confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle);
+  return confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle);
 }
 
 async function syncApprovedUploadRecords(
@@ -494,10 +495,11 @@ async function processUploadRecord(
   repository: PinduoduoUploadStore,
   record: PinduoduoUploadRecord,
 ): Promise<boolean> {
+  const recordKey = pinduoduoUploadRecordKey(record);
   throwIfRuntimeStopped(options);
   if (!options.config?.creatorUid?.trim()) {
     await repository.markFailed(
-      record.platformApplyId,
+      recordKey,
       "OPEN_PAGE",
       "尚未自动识别主播，无法打开发布页",
     );
@@ -522,9 +524,9 @@ async function processUploadRecord(
   try {
     report({});
     throwIfRuntimeStopped(options);
-    const shareText = await repository.resolveResource(record.platformApplyId);
+    const shareText = await repository.resolveResource(recordKey);
     if (!shareText.trim()) throw new Error("后端未返回有效的全集网盘链接");
-    await repository.markDownloading(record.platformApplyId);
+    await repository.markDownloading(recordKey);
     log(options, "info", "runtime", "approved shortplay full resource resolved from backend", {
       platformApplyId: record.platformApplyId,
       title: record.title,
@@ -552,11 +554,11 @@ async function processUploadRecord(
       downloadPath = downloadResult.localPath;
     }
     throwIfRuntimeStopped(options);
-    await repository.markReady(record.platformApplyId);
+    await repository.markReady(recordKey);
 
     const files = downloadPath ? await listVideoFiles(downloadPath) : [];
     if (files.length === 0) {
-      await repository.markFailed(record.platformApplyId, "DOWNLOAD", "本地下载目录中没有可上传的视频文件");
+      await repository.markFailed(recordKey, "DOWNLOAD", "本地下载目录中没有可上传的视频文件");
       log(options, "error", "runtime", "approved shortplay upload skipped: no video files", {
         platformApplyId: record.platformApplyId,
         title: record.title,
@@ -566,12 +568,12 @@ async function processUploadRecord(
     }
     assertPinduoduoEpisodeFileCount(files, record.episodeCount);
 
-    await repository.markUploading(record.platformApplyId);
+    await repository.markUploading(recordKey);
     const fileBatches = splitPinduoduoVideoFiles(files);
     const plan = await createPinduoduoUploadManifest(files, MAX_FILES_PER_UPLOAD_PAGE,
       (baiduNetdiskResource as { materialFileModifiedTimes?: Record<string, number> } | undefined)?.materialFileModifiedTimes, options.signal);
     const completedBatchCount = await repository.prepareUploadBatches(
-      record.platformApplyId,
+      recordKey,
       fileBatches.length,
       plan.manifest,
       { legacyManifest: plan.legacyManifest, batchSize: MAX_FILES_PER_UPLOAD_PAGE,
@@ -663,7 +665,7 @@ async function processUploadRecord(
           const errorMessage = `第 ${batchIndex + 1}/${fileBatches.length} 批视频上传失败${
             platformFailure.reasons.length > 0 ? `：${platformFailure.reasons.join("；")}` : ""
           }`;
-          await repository.markRejected(record.platformApplyId, errorMessage);
+          await repository.markRejected(recordKey, errorMessage);
           log(options, "error", "runtime", "approved shortplay batch rejected by platform", {
             platformApplyId: record.platformApplyId,
             title: record.title,
@@ -702,7 +704,7 @@ async function processUploadRecord(
             throw new Error("PINDUODUO_DRAMA_COVER_ROOT_MISSING: 无法定位已下载的封面素材目录");
           }
           const coverFile = await preparePinduoduoDramaCover(downloadPath, record.title);
-          await createDramaAndBindAllUploadedVideos(
+          const topicId = await createDramaAndBindAllUploadedVideos(
             uploadPage,
             firstVideoCardLocator(uploadPage),
             record.title,
@@ -726,6 +728,7 @@ async function processUploadRecord(
             },
           );
           dramaCreatedInThisRun = true;
+          await repository.markDramaCreated?.(recordKey, topicId);
           log(options, "info", "runtime", "created missing Pinduoduo drama and bound batch", {
             platformApplyId: record.platformApplyId,
             title: record.title,
@@ -737,14 +740,14 @@ async function processUploadRecord(
         stage = "PUBLISH";
         report({ phase: "publishing" });
         throwIfRuntimeStopped(options);
-        await repository.markPublishing(record.platformApplyId, batchIndex + 1);
+        await repository.markPublishing(recordKey, batchIndex + 1);
         await publishAllUploadedVideos(uploadPage, () => {
           submittedAt = Date.now();
           options.onFinalSubmit?.();
         });
         await uploadPage.waitForTimeout(POST_PUBLISH_SETTLE_MS);
         throwIfRuntimeStopped(options);
-        await repository.markUploadBatchPublished(record.platformApplyId, batchIndex + 1);
+        await repository.markUploadBatchPublished(recordKey, batchIndex + 1);
         batchSucceeded = true;
         log(options, "info", "runtime", "approved shortplay batch published", {
           platformApplyId: record.platformApplyId,
@@ -762,7 +765,7 @@ async function processUploadRecord(
       }
     }
 
-    await repository.markUploaded(record.platformApplyId);
+    await repository.markUploaded(recordKey);
     log(options, "info", "runtime", "approved shortplay published", {
       platformApplyId: record.platformApplyId,
       title: record.title,
@@ -772,7 +775,7 @@ async function processUploadRecord(
     return true;
   } catch (error) {
     if (runtimeWasStopped(options)) {
-      await repository.markInterrupted(record.platformApplyId);
+      await repository.markInterrupted(recordKey);
       log(options, "info", "runtime", "approved shortplay upload interrupted by service stop", {
         platformApplyId: record.platformApplyId,
         title: record.title,
@@ -781,7 +784,7 @@ async function processUploadRecord(
       return false;
     }
     const errorMessage = error instanceof Error ? error.message : String(error);
-    await repository.markFailed(record.platformApplyId, stage, errorMessage);
+    await repository.markFailed(recordKey, stage, errorMessage);
     log(options, "error", "runtime", "approved shortplay upload failed", {
       platformApplyId: record.platformApplyId,
       title: record.title,
@@ -809,12 +812,17 @@ export async function runApprovedShortplayCycle(
     signal: options.signal,
     recover: () => repository.recoverInterruptedRecords(),
     read: () => repository.findProcessableRecords(),
-    key: record => record.platformApplyId,
+    key: pinduoduoUploadRecordKey,
     sync: async () => {
-      await openShortplayManagePage(page, context, options);
-      await options.onLoginState?.("logged-in");
-      const { cleaned, synced } = await syncApprovedUploadRecords(page, options, repository);
-      log(options, "info", "runtime", "approved upload records synced", { cleaned, synced });
+      try {
+        await openShortplayManagePage(page, context, options);
+        await options.onLoginState?.("logged-in");
+        const { cleaned, synced } = await syncApprovedUploadRecords(page, options, repository);
+        log(options, "info", "runtime", "approved upload records synced", { cleaned, synced });
+      } catch (error) {
+        throwIfRuntimeStopped(options);
+        log(options, "warn", "runtime", "平台申报列表同步未完成，继续读取后台导入任务", { error });
+      }
     },
     process: async record => {
       if (!uploadOptions) {

@@ -74,8 +74,29 @@ async function readUploadWindow(page: Page) {
       if (props?.value?.video_remain_num != null) saved ??= props.value.video_num;
       fiber = fiber.return;
     }
-    return { limit, saved };
+    return { limit, saved, disabled: (element as HTMLInputElement).disabled,
+      selectedFiles: (element as HTMLInputElement).files?.length ?? 0 };
   });
+}
+
+export function canRetryEmptyEpisodeSelection(error: unknown, rows: EpisodeUploadRowSnapshot[], attempt: number) {
+  return error instanceof Error && error.message.startsWith("EPISODE_UPLOAD_SELECTION_EMPTY:")
+    && rows.length === 0 && attempt < 2;
+}
+
+async function waitForUploadWindow(page: Page, saved: number, deadline: number) {
+  const readyDeadline = Math.min(deadline, Date.now() + 30_000);
+  let state;
+  do {
+    state = await readUploadWindow(page);
+    if (state.saved != null && state.limit != null) {
+      if (state.saved !== saved) throw new Error(`VIDEO_COUNT_MISMATCH: 预期已有${saved}集，上传页显示已有${state.saved}集`);
+      if (!Number.isSafeInteger(state.limit) || state.limit < 1) throw new Error(`VIDEO_UPLOAD_CAPACITY: 本页可上传${state.limit}集`);
+    }
+    if (!state.disabled && state.saved === saved && Number.isSafeInteger(state.limit) && state.limit! > 0) return state;
+    await page.waitForTimeout(500);
+  } while (Date.now() < readyDeadline);
+  throw new Error(`VIDEO_UPLOAD_NOT_READY: 预期已有${saved}集；控件状态=${JSON.stringify(state)}`);
 }
 
 async function waitForUploadedRows(page: Page, start: number, end: number, deadline: number, options: TencentHuolongRuntimeOptions) {
@@ -84,8 +105,10 @@ async function waitForUploadedRows(page: Page, start: number, end: number, deadl
   let lastLogTime = 0;
   let lastRowCount = 0;
   let lastRowAddedAt = Date.now();
+  let sawRows = false;
   while (Date.now() < deadline) {
     const rows = await readEpisodeRows(page);
+    sawRows ||= rows.length > 0;
     const failed = findFailedEpisodeUploads(rows);
     if (failed.length) {
       throw new Error(`EPISODE_UPLOAD_FAILED: ${failed.map(row => `视频${row.episodeNumber}（${row.title}）`).join("、")}`);
@@ -100,7 +123,7 @@ async function waitForUploadedRows(page: Page, start: number, end: number, deadl
       lastRowAddedAt = Date.now();
     }
     if (rows.length < batchSize && successful.length === rows.length && Date.now() - lastRowAddedAt >= 120_000) {
-      throw new Error(`EPISODE_UPLOAD_SELECTION_INCOMPLETE: ${progress}`);
+      throw new Error(`${!sawRows ? "EPISODE_UPLOAD_SELECTION_EMPTY" : "EPISODE_UPLOAD_SELECTION_INCOMPLETE"}: ${progress}`);
     }
     if (progress !== lastProgress || Date.now() - lastLogTime >= 60_000) {
       log(options, `[tencent-huolong-drama] ${progress}`);
@@ -146,15 +169,37 @@ export async function uploadTencentHuolongEpisodePages(page: Page, files: string
   const deadline = Date.now() + timeout;
   try {
     while (saved < files.length) {
-      const { saved: pageSaved, limit } = await readUploadWindow(page);
+      const { saved: pageSaved, limit } = await waitForUploadWindow(page, saved, deadline);
       if (pageSaved !== saved) throw new Error(`VIDEO_COUNT_MISMATCH: 上传页显示已有${pageSaved ?? "未知"}集`);
       if (limit == null || !Number.isSafeInteger(limit) || limit < 1) {
         throw new Error(`VIDEO_UPLOAD_CAPACITY: 本页可上传${limit ?? "未知"}集`);
       }
       const end = Math.min(files.length, saved + limit);
       log(options, `[tencent-huolong-drama] 专辑${cid}本页可上传${limit}集，选择第${saved + 1}～${end}集`);
-      await page.locator("#VideoUploader-UploadButton").setInputFiles(files.slice(saved, end), { timeout: 120_000 });
-      await waitForUploadedRows(page, saved + 1, end, deadline, options);
+      const batchUrl = page.url();
+      for (let attempt = 0; ; attempt++) {
+        // Never replace a batch that already contains rows, even if its state is uncertain.
+        if ((await readEpisodeRows(page)).length) throw new Error("EPISODE_UPLOAD_EXISTING_ROWS: 已保留页面，禁止覆盖已有视频");
+        try {
+          if (Date.now() >= deadline) throw new Error("EPISODE_UPLOAD_TIMEOUT: 已超过本次上传时限");
+          await page.locator("#VideoUploader-UploadButton").setInputFiles(files.slice(saved, end), {
+            timeout: Math.min(120_000, Math.max(1, deadline - Date.now())),
+          });
+          await waitForUploadedRows(page, saved + 1, end, deadline, options);
+          break;
+        } catch (error) {
+          const rows = await readEpisodeRows(page);
+          const state = await readUploadWindow(page);
+          log(options, `[tencent-huolong-drama] 选文件诊断：cid=${cid}，第${saved + 1}～${end}集，尝试${attempt + 1}，行数=${rows.length}，控件=${JSON.stringify(state)}；${String(error)}`);
+          if (!canRetryEmptyEpisodeSelection(error, rows, attempt) || Date.now() >= deadline
+            || page.url() !== batchUrl || state.saved !== saved) throw error;
+          log(options, `[tencent-huolong-drama] 本批始终未出现视频记录，刷新同一专辑后安全重选（恢复${attempt + 1}/2）`);
+          await page.reload({ waitUntil: "domcontentloaded", timeout: Math.min(60_000, Math.max(1, deadline - Date.now())) });
+          if (page.url() !== batchUrl) throw new Error("VIDEO_UPLOAD_RETRY_URL_CHANGED: 刷新后页面变化，停止重选");
+          const ready = await waitForUploadWindow(page, saved, deadline);
+          if (ready.limit == null || ready.limit < end - saved) throw new Error("VIDEO_UPLOAD_RETRY_CAPACITY_CHANGED: 刷新后可上传数量变化");
+        }
+      }
       saved = await submitTencentHuolongVideos(page, options, { cid, saved: end, total: files.length });
       if (saved < files.length) await openNextUploadWindow(page, cid, url.origin);
     }

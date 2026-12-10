@@ -3262,6 +3262,13 @@ export async function submitNativeDownloadTask(
     }
     if (existing?.matched) {
       log(`客户端内部下载任务已存在：${task.targetName}`);
+      // An expired API attempt can leave its native transfer paused. Reusing its
+      // ID alone must not turn the replacement workflow into an endless wait.
+      if (!existing.matched.completed) {
+        await controlBaiduNetdiskDownloadTask({
+          port, targetName: task.targetName, action: "resume", expectedDownloadRoot: task.downloadRoot,
+        });
+      }
       return { submitted: true, alreadyPresent: true };
     }
 

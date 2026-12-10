@@ -13,6 +13,12 @@ Pinduoduo short-play automation package.
 
 Business configuration is passed through runtime or API options. The package does not read business settings from environment variables.
 
+## 后台导入与上传
+
+米苏后台导入的账号任务可直接执行，不要求先从拼多多抓取申报记录。平台申报 ID 可为空；领取、上传进度、失败重试和发布确认使用后台 `accountTaskId`。任务自带的全集网盘链接优先使用，仅在链接缺失时尝试补齐素材来源。
+
+上传时先查找同名已有短剧，未找到且尚无已发布批次时创建新短剧。创建接口返回的 `topicId` 单独写入结果，不冒充平台申报 ID；已有批次继续遵循断点及发布结果确认规则。
+
 
 ## 视频分析
 

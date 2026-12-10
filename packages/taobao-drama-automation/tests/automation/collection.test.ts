@@ -11,7 +11,7 @@ import { waitForTaobaoPage } from "../../src/automation/browser-session.js";
 const workspaceRoot = path.resolve(import.meta.dirname, "../../../../");
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(workspaceRoot, ".cache/playwright-browsers");
 
-const [{ chromium }, { fillAndCreateTaobaoCollection, isTaobaoCollectionCreateSuccessSignal, selectTaobaoDramaCollectionTags, shouldRetryTaobaoCollectionCreate, uploadTaobaoCollectionCover, uploadTaobaoCostConfigMaterial }] = await Promise.all([
+const [{ chromium }, { fillAndCreateTaobaoCollection, isTaobaoCollectionCreateSuccessSignal, selectFieldValue, selectTaobaoDramaCollectionTags, shouldRetryTaobaoCollectionCreate, uploadTaobaoCollectionCover, uploadTaobaoCostConfigMaterial }] = await Promise.all([
   import("playwright"),
   import("../../src/automation/collection.js"),
 ]);
@@ -33,6 +33,100 @@ const browser = await chromium.launch({
 
 after(async () => {
   await browser.close();
+});
+
+test("selects current filing radios and accepts auto-selected disabled AI production cost", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div class="next-form-item"><label>备案类型</label><div>
+        <label class="next-radio-wrapper"><span><input id="apply" type="radio" name="filing"></span><span>平台备案申请</span></label>
+        <label class="next-radio-wrapper"><span><input type="radio" name="filing"></span><span>已有备案号报备</span></label>
+      </div></div>
+      <div class="next-form-item"><label>制作成本</label><div>
+        <label class="next-radio-wrapper"><span><input id="cost" type="radio" checked disabled></span><span>30万以下</span></label>
+      </div></div>
+    `);
+    assert.equal(TAOBAO_DRAMA_FIXED_FIELDS.filingType, "平台备案申请");
+    await selectFieldValue(page, ["备案类型"], TAOBAO_DRAMA_FIXED_FIELDS.filingType);
+    await selectFieldValue(page, ["制作成本"], TAOBAO_DRAMA_FIXED_FIELDS.productionCost);
+    assert.equal(await page.locator("#apply").isChecked(), true);
+    assert.equal(await page.locator("#cost").isChecked(), true);
+  } finally { await page.close(); }
+});
+
+test("waits for asynchronously mounted collection dropdown options", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div class="next-form-item"><label>备案类型</label><button id="trigger">请选择</button></div>
+      <script>
+        trigger.onclick = () => setTimeout(() => {
+          const option = document.createElement('div');
+          option.setAttribute('role', 'option');
+          option.textContent = '平台备案申请';
+          option.onclick = () => { trigger.textContent = option.textContent; option.remove(); };
+          document.body.append(option);
+        }, 700);
+      </script>
+    `);
+    await selectFieldValue(page, ["备案类型"], "平台备案申请");
+    assert.equal(await page.locator("#trigger").innerText(), "平台备案申请");
+  } finally { await page.close(); }
+});
+
+test("creates with the current filing form and keeps the page through the submit settle period", { timeout: 25_000 }, async () => {
+  const page = await browser.newPage();
+  const field = (label: string, control: string) => `<div class="next-form-item"><label>${label}</label>${control}</div>`;
+  const radio = (label: string, text: string, id: string) => field(label,
+    `<label class="next-radio-wrapper"><input id="${id}" type="radio"><span>${text}</span></label>`);
+  const pixel = "data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=";
+  const checkpoints: { state: string; at: number }[] = [];
+  try {
+    await page.setContent([
+      field("合集名称", '<input id="title">'),
+      radio("合集类型", "短剧合集", "type"), radio("短剧类型", "AI动漫短剧", "ai"),
+      radio("付费方式", "免费", "free"), field("短剧标签", '<button>选择</button>'),
+      radio("是否完结", "已完结", "complete"), radio("观看受众", "男", "audience"),
+      field("合集封面", '<input id="cover" type="file"><img id="cover-preview" hidden>'),
+      radio("备案类型", "平台备案申请", "filing"),
+      field("制作成本", '<label class="next-radio-wrapper"><input id="cost" type="radio" disabled><span>30万以下</span></label>'),
+      ...["制作机构", "制片人", "导演", "编剧", "主要演员", "集数", "集均时长(分钟)"].map((label, i) => field(label, `<input id="text-${i}">`)),
+      field("内容概要最低内容要求100字以上", '<textarea id="summary"></textarea>'),
+      field("成本配置材料", '<input id="proof" type="file"><div class="poster--test"><img id="proof-preview" hidden></div>'),
+      '<div id="guaranteePlanType"><label><input id="plan" type="radio">暂不参与</label></div>',
+      '<button id="create">确认创建</button><p id="success" hidden>合集创建成功</p>',
+      '<div role="dialog" id="crop" hidden><p>裁剪图片</p><canvas></canvas><button id="crop-confirm">确定</button></div>',
+      `<script>
+        const byId = id => document.getElementById(id);
+        byId('filing').onchange = () => { byId('cost').checked = true; };
+        byId('cover').onchange = () => { byId('crop').hidden = false; };
+        byId('crop-confirm').onclick = () => {
+          byId('crop').hidden = true; byId('cover-preview').src = '${pixel}'; byId('cover-preview').hidden = false;
+        };
+        byId('proof').onchange = () => { byId('proof-preview').src = '${pixel}'; byId('proof-preview').hidden = false; };
+        window.submitCount = 0;
+        byId('create').onclick = () => {
+          window.submitCount++;
+          if (!byId('filing').checked || !byId('cost').checked || !byId('plan').checked) throw Error('Incomplete filing');
+          byId('success').hidden = false;
+        };
+      </script>`,
+    ].join(""));
+    const summary = "新剧简介。".repeat(25);
+    await fillAndCreateTaobaoCollection(page, {
+      title: "新版备案验证", summary, episodeCount: 3, shortDramaType: "AI动漫短剧", shortDramaTags: [], audience: "男",
+    }, path.join(workspaceRoot, "public/taobao.png"), path.join(workspaceRoot, "public/taobao.png"), {
+      onSubmitCheckpoint: checkpoint => { checkpoints.push({ state: checkpoint.state, at: Date.now() }); },
+    });
+    assert.equal(await page.evaluate("window.submitCount"), 1);
+    assert.equal(await page.locator("#text-0").inputValue(), "明星说（北京）科技有限公司");
+    assert.equal(await page.locator("#text-5").inputValue(), "3");
+    assert.equal(await page.locator("#summary").inputValue(), summary);
+    assert.deepEqual(checkpoints.map(c => c.state), ["submitting", "confirmed"]);
+    assert.ok(checkpoints[1]!.at - checkpoints[0]!.at >= 10_000);
+    assert.equal(page.isClosed(), false);
+  } finally { await page.close(); }
 });
 
 test("keeps one homepage and one task tab through creation and all 235-episode batches", async () => {

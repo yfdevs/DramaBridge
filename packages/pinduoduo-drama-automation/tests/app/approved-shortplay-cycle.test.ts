@@ -18,6 +18,14 @@ import {
   shouldUploadApprovedShortplay,
 } from "../../src/app/shortplay-manage-page.js";
 import { createdTopicRepairState } from "../../src/storage/pinduoduo-upload-records-repository.js";
+import { pinduoduoUploadRecordKey } from "../../src/storage/pinduoduo-upload-records-types.js";
+
+test("backend imports have stable distinct queue keys before and after an application ID arrives", () => {
+  assert.equal(pinduoduoUploadRecordKey({ accountTaskId: 7 }), 7);
+  assert.equal(pinduoduoUploadRecordKey({ accountTaskId: 8 }), 8);
+  assert.equal(pinduoduoUploadRecordKey({ accountTaskId: 7, platformApplyId: 123 }), 7);
+  assert.equal(pinduoduoUploadRecordKey({ platformApplyId: 123 }), 123);
+});
 
 test("only queues approved shortplays whose topic has not been created", () => {
   const records = readShortplayApplyRecords({
@@ -305,13 +313,14 @@ test("creates a missing drama with its title, cover, batch binding and agreement
 
     const panel = page.locator(".create-panel");
     const coverProgress: Array<{ completed: boolean; elapsedSeconds: number }> = [];
-    await createDramaAndBindAllUploadedVideos(
+    const topicId = await createDramaAndBindAllUploadedVideos(
       page,
       page.locator(".first-card"),
       "我租村厂赚钱，全村上门分利润",
       fileURLToPath(import.meta.url),
       (elapsedSeconds, completed) => coverProgress.push({ completed, elapsedSeconds }),
     );
+    assert.equal(topicId, "923057962697");
 
     assert.equal(
       await panel.getByPlaceholder("请输入短剧的标题").inputValue(),

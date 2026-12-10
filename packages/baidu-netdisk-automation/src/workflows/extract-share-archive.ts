@@ -28,9 +28,32 @@ export async function extractBaiduShareArchive(source: Entry, o: {
       if (code || data.status === "failed") throw new Error("网盘解压失败：" + o.name + "；errno=" + code + " " + (data.show_msg || data.errmsg || ""));
     };
     console.log("[baidu-transfer] 开始云解压：" + o.name);
+    // copy expects paths inside the archive, not an empty selection. Listing also
+    // lets Baidu prepare the archive before the extraction is submitted.
+    const subpaths: string[] = [];
+    const limit = 100;
+    for (let start = 0; ; start += limit) {
+      const listingParams = new URLSearchParams(params);
+      for (const [key, value] of Object.entries({ path: archive.path, subpath: "/", passwd: "", start: String(start), limit: String(limit) })) {
+        listingParams.set(key, value);
+      }
+      const listing = await o.request("/api/zipfile/list?" + listingParams);
+      check(listing);
+      if (!Array.isArray(listing.list)) throw new Error("网盘未返回压缩包文件列表：" + o.name);
+      for (const entry of listing.list) {
+        if (typeof entry.file_name !== "string" || !entry.file_name.length) {
+          throw new Error("压缩包文件缺少有效路径：" + o.name);
+        }
+        const path = "/" + entry.file_name.replace(/^\/+/, "");
+        if (subpaths.includes(path)) throw new Error("压缩包文件列表分页重复：" + o.name);
+        subpaths.push(path);
+      }
+      if (listing.list.length < limit) break;
+    }
+    if (!subpaths.length) throw new Error("压缩包内容为空：" + o.name);
     const submit = await o.request("/api/zipfile/copy?" + params, {
-      method: "POST", body: new URLSearchParams({ path: archive.path, subpath: "[]", topath: output.path,
-        type: "unzip", cid: "0", passwd: "", size: "0", isdir: "1", block_list: "[]", method: "post" }),
+      method: "POST", body: new URLSearchParams({ path: archive.path, subpath: JSON.stringify(subpaths), topath: output.path,
+        type: "unzip", passwd: "" }),
     });
     check(submit);
     if (!submit.taskid) throw new Error("网盘解压未返回任务 ID：" + o.name);

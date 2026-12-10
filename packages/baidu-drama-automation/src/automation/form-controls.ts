@@ -5,6 +5,10 @@ function exactTextPattern(value: string) {
   return new RegExp(`^\\s*${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
 }
 
+function normalizeDropdownLabel(value: string) {
+  return value.normalize("NFKC").replace(/[\s\u200B-\u200D\u2060\uFEFF]+/gu, "");
+}
+
 export function baiduFormItem(page: Page, label: string) {
   return page
     .locator(".cheetah-form-item")
@@ -75,34 +79,40 @@ async function findVirtualizedDropdownOption(
   dropdown: Locator,
   value: string,
 ) {
-  const option = () => dropdown
-    .locator(".cheetah-select-item-option")
-    .filter({ hasText: exactTextPattern(value), visible: true })
-    .first();
-  if (await option().isVisible().catch(() => false)) return option();
-
+  const options = dropdown.locator(".cheetah-select-item-option:visible");
   const holder = dropdown.locator(".rc-virtual-list-holder").first();
   const seen = new Set<string>();
   const deadline = Date.now() + 5_000;
   let scrollTop = 0;
   do {
-    const labels = await dropdown.locator(".cheetah-select-item-option:visible").allTextContents();
+    const labels = await options.allTextContents();
     for (const label of labels) seen.add(label.trim());
-    if (await option().isVisible()) return option();
+    const index = labels.findIndex(label => normalizeDropdownLabel(label) === normalizeDropdownLabel(value));
+    // Bind the click to the observed label, not an index that virtualization can reuse.
+    if (index >= 0) return options.filter({ hasText: exactTextPattern(labels[index]!) }).first();
     if (await holder.count()) {
-      scrollTop = await holder.evaluate((element, previous) => {
+      const scroll = await holder.evaluate((element, previous) => {
         const max = element.scrollHeight - element.clientHeight;
-        const next = previous >= max ? 0 : Math.min(max, previous + Math.max(1, Math.floor(element.clientHeight * 0.75)));
+        const step = Math.max(32, Math.floor(element.clientHeight * 0.75));
+        const virtual = getComputedStyle(element).overflowY === "hidden";
+        // Some virtual lists expose no native scroll range. A zero wheel delta
+        // would leave the rendered slice stuck forever in that case.
+        const next = max <= 0 && virtual ? previous + step
+          : previous >= max ? 0 : Math.min(max, previous + step);
         // rc-virtual-list owns the virtual offset when native overflow is hidden.
         // Its wheel handler updates the rendered slice, including off-screen rows.
-        if (getComputedStyle(element).overflowY === "hidden") {
-          element.dispatchEvent(new WheelEvent("wheel", { deltaY: next - previous, bubbles: true, cancelable: true }));
-          return next;
+        if (virtual) {
+          return { next, delta: next - previous };
         }
         element.scrollTop = next;
         element.dispatchEvent(new Event("scroll", { bubbles: true }));
-        return next;
+        return { next, delta: 0 };
       }, scrollTop);
+      if (scroll.delta) {
+        await holder.hover({ timeout: 2_000 });
+        await page.mouse.wheel(0, scroll.delta);
+      }
+      scrollTop = scroll.next;
     }
     await page.waitForTimeout(100);
   } while (Date.now() < deadline);
@@ -110,7 +120,7 @@ async function findVirtualizedDropdownOption(
 }
 
 export async function selectDropdownOption(page: Page, trigger: Locator, value: string) {
-  if (await dropdownTriggerValue(trigger) === value) return;
+  if (normalizeDropdownLabel(await dropdownTriggerValue(trigger)) === normalizeDropdownLabel(value)) return;
   const clickTarget = await dropdownClickTarget(trigger);
   await clickTarget.waitFor({ state: "visible", timeout: 10_000 });
   // A dependent select can be replaced when the audience-specific options arrive.
@@ -126,7 +136,7 @@ export async function selectDropdownOption(page: Page, trigger: Locator, value: 
   }
   const deadline = Date.now() + 3_000;
   do {
-    if (await dropdownTriggerValue(trigger) === value) return;
+    if (normalizeDropdownLabel(await dropdownTriggerValue(trigger)) === normalizeDropdownLabel(value)) return;
     await page.waitForTimeout(100);
   } while (Date.now() < deadline);
   throw new Error(`BAIDU_DRAMA_DROPDOWN_OPTION_NOT_SELECTED: ${value}`);

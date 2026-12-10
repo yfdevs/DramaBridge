@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { readdir } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
 import { fillTaobaoGuaranteePlan } from "../../src/automation/guarantee-plan.js";
 import type { TaobaoCollectionMetadata } from "../../src/shared/types.js";
+
+const browserCache = path.resolve(import.meta.dirname, "../../../../.cache/playwright-browsers");
+const chromiumDirectory = (await readdir(browserCache))
+  .filter(name => /^chromium-\d+$/.test(name))
+  .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))[0];
+assert.ok(chromiumDirectory, "未找到仓库共享的 Chromium 测试浏览器");
 
 for (const plan of ["暂不参与", "新剧保底", "热剧保底"] as const) {
   test(`fills guarantee plan ${plan} and only uploads when participating`, async () => {
@@ -15,8 +23,12 @@ for (const plan of ["暂不参与", "新剧保底", "热剧保底"] as const) {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as import("node:net").AddressInfo;
-    const browser = await chromium.launch({ channel: "chromium", headless: true });
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
     try {
+      browser = await chromium.launch({
+        executablePath: path.join(browserCache, chromiumDirectory, "chrome-win64/chrome.exe"),
+        headless: true,
+      });
       const page = await browser.newPage();
       await page.setContent(`
         <div id="guaranteePlanType">${["新剧保底", "热剧保底", "暂不参与"].map(value => `<label><input type="radio" name="plan" value="${value}">${value}</label>`).join("")}</div>
@@ -35,6 +47,6 @@ for (const plan of ["暂不参与", "新剧保底", "热剧保底"] as const) {
       assert.equal(await page.locator('#guaranteePlanType input:checked').inputValue(), plan);
       assert.equal(downloads, plan === "暂不参与" ? 0 : 1);
       if (plan !== "暂不参与") assert.equal(await page.locator('input[type=file]').evaluate((element: HTMLInputElement) => element.files?.length), 1);
-    } finally { await browser.close(); server.close(); }
+    } finally { await browser?.close(); server.close(); }
   });
 }

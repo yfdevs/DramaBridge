@@ -998,6 +998,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   let missingPosterPolls = 0;
   let missingNativeTaskSignature: string | undefined;
   let missingNativeTaskPolls = 0;
+  let unavailableNativeTaskPolls = 0;
 
   const readEpisodes = async (paths: string[]) => {
     let files = await listCurrentDownloadEpisodeFiles(paths, options.targetRoot, options.resourceName, options.selectedEpisodeFiles);
@@ -1126,11 +1127,25 @@ async function waitForCompleteLocalEpisodeVideos(options: {
     }
 
     if (options.getDownloadTaskStatus) {
+      let statusReadError: unknown;
       const taskStatus = await options.getDownloadTaskStatus({
         targetName: options.downloadTaskName || options.resourceName,
         targetNames: options.downloadTaskNames,
         expectedDownloadRoot: options.expectedDownloadRoot,
-      }).catch(() => undefined);
+      }).catch(error => { statusReadError = error; return undefined; });
+
+      if (!taskStatus) {
+        // Unavailable is not absent: do not resubmit or cancel an unseen transfer.
+        missingNativeTaskPolls = 0;
+        missingNativeTaskSignature = undefined;
+        unavailableNativeTaskPolls += 1;
+        options.onLog?.(`[video-assets] 无法确认客户端下载状态：${options.resourceName}，连续${unavailableNativeTaskPolls}/3次；${String(statusReadError ?? "状态为空")}`);
+        if (unavailableNativeTaskPolls >= 3) {
+          throw new Error(`[download-task-status-unavailable] 连续3次无法读取百度网盘客户端下载状态；不能确认任务是否存在，已停止空等并保留原下载。${String(statusReadError ?? "状态为空")}`);
+        }
+      } else {
+        unavailableNativeTaskPolls = 0;
+      }
 
       if (taskStatus) {
         if (!taskStatus.completed && (taskStatus.status === "5" || /失败|错误|failed|error/i.test(taskStatus.status ?? ""))) {
@@ -1574,7 +1589,7 @@ export async function ensureBaiduNetdiskEpisodeVideos(
       resourceName: options.resourceName,
       downloadTaskName: result.share.name || options.downloadTaskName || options.resourceName,
       downloadTaskNames: trackEpisodeTasks ? result.episodeTaskNames ?? result.remoteVideos?.files.map(file => file.name) : undefined,
-      expectedDownloadRoot: trackEpisodeTasks ? result.downloadRoot ?? options.downloadDir : undefined,
+      expectedDownloadRoot: result.downloadRoot ?? options.downloadDir,
       expectedOwnershipImages: result.expectedOwnershipImages,
       expectedOwnershipFiles: result.expectedOwnershipFiles,
       expectedPosterImages: options.skipPosterValidation ? 0 : result.expectedPosterImages,
