@@ -138,8 +138,9 @@ export function resolveFfprobeExecutablePath() {
   // ffprobe-static is CommonJS and reads __dirname. Loading it through Node's
   // CommonJS loader keeps that variable defined instead of bundling its body
   // into the Electron ESM output.
-  const ffprobeStatic = runtimeRequire("ffprobe-static") as { path?: string };
-  const configuredPath = (ffprobeStatic as { path?: string }).path;
+  const configuredPath = process.platform === "darwin" && process.arch === "arm64"
+    ? path.join(path.dirname(runtimeRequire.resolve("@ffprobe-installer/darwin-arm64/package.json")), "ffprobe")
+    : (runtimeRequire("ffprobe-static") as { path?: string }).path;
   const executableName = process.platform === "win32" ? "ffprobe.exe" : "ffprobe";
   const candidates = [
     configuredPath?.replace("app.asar", "app.asar.unpacked"),
@@ -165,6 +166,7 @@ function runFfmpeg(
     signal?: AbortSignal;
     acceptExitCode?: (code: number | null) => boolean;
     onStderr?: (text: string) => void;
+    timeoutMs?: number;
   } = {},
 ): Promise<{ stderr: string }> {
   return runFfmpegProcess(args, options);
@@ -176,6 +178,7 @@ async function runFfmpegProcess(
     signal?: AbortSignal;
     acceptExitCode?: (code: number | null) => boolean;
     onStderr?: (text: string) => void;
+    timeoutMs?: number;
   },
 ): Promise<{ stderr: string }> {
   const subprocess = execa(resolveFfmpegExecutablePath(), args, {
@@ -184,6 +187,7 @@ async function runFfmpegProcess(
     reject: false,
     stdin: "ignore",
     windowsHide: true,
+    timeout: options.timeoutMs,
   });
   subprocess.stderr?.on("data", (chunk: Buffer | string) => {
     options.onStderr?.(chunk.toString());
@@ -767,7 +771,7 @@ async function cacheKeyFor(inputFile: string, policy: VideoSizePolicy) {
     preset: policy.preset ?? "medium",
     threadsPerJob: policy.threadsPerJob ?? 2,
     minimumShortEdge: policy.minimumShortEdge,
-    version: 3,
+    version: 4,
   });
   return {
     cacheKey: createHash("sha256").update(fingerprint).digest("hex"),
@@ -840,6 +844,7 @@ async function transcodeAttempt(options: {
   targetFileBytes: number;
   upscaleShortEdge?: number;
   videoBitrateOverrideKbps?: number;
+  preferHardware: boolean;
   policy: VideoSizePolicy;
   signal?: AbortSignal;
   onLog?: (message: string) => void;
@@ -851,6 +856,28 @@ async function transcodeAttempt(options: {
     minimumVideoBitrateKbps,
     targetTotalKbps - audioBitrateKbps - containerReserveKbps,
   );
+  if (options.preferHardware && process.platform === "darwin" && process.arch === "arm64") {
+    try {
+      const source = await readVideoDimensions(options.inputFile, options.signal);
+      const scale = options.upscaleShortEdge ? options.upscaleShortEdge / Math.min(source.width, source.height) : 1;
+      const width = Math.ceil(source.width * scale / 2) * 2;
+      const height = Math.ceil(source.height * scale / 2) * 2;
+      const encoding = ["-c:v", "h264_videotoolbox", "-allow_sw", "0", "-b:v", `${videoBitrateKbps}k`,
+        ...(options.videoBitrateOverrideKbps ? ["-constant_bit_rate", "1"] : []), "-pix_fmt", "yuv420p"];
+      await runFfmpegProcess(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", `color=s=${width}x${height}:r=30`,
+        "-frames:v", "2", ...encoding, "-f", "null", "-"], { signal: options.signal, timeoutMs: 15_000 });
+      options.onLog?.("[video-transcode] Apple VideoToolbox 硬件编码");
+      await runFfmpeg(["-y", "-hide_banner", "-hwaccel", "videotoolbox", "-i", options.inputFile, "-map", "0:v:0", ...encoding,
+        ...(options.upscaleShortEdge ? ["-vf", `scale=${width}:${height}`] : []),
+        "-map", "0:a:0?", "-c:a", "aac", "-b:a", `${audioBitrateKbps}k`,
+        "-movflags", "+faststart", options.outputFile], { signal: options.signal });
+      return;
+    } catch (error) {
+      if (options.signal?.aborted || (error as Error).name === "AbortError") throw error;
+      options.onLog?.(`[video-transcode] Apple 硬件编码未完成，回退 CPU：${String(error)}`);
+      await rm(options.outputFile, { force: true });
+    }
+  }
   const commonVideoArgs = [
     "-map", "0:v:0",
     "-c:v", "libx264",
@@ -1018,6 +1045,9 @@ async function prepareVideoFile(request: VideoTranscodeRequest): Promise<Prepare
         targetFileBytes: attemptTargets[attempt],
         upscaleShortEdge: needsUpscale ? minimumShortEdge : undefined,
         videoBitrateOverrideKbps: useTargetBitrate ? bitrateAttempts[attempt] : undefined,
+        // If hardware output misses a size/bitrate gate, the final attempt uses
+        // the existing precise software encoder rather than repeating it.
+        preferHardware: attempt === 0,
         policy: request.policy,
         signal: request.signal,
         onLog: request.onLog,

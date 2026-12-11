@@ -32,7 +32,7 @@ DramaBridge 的独立 YouTube 平台。复用 `drama-vox` 的 Python 下载、�
 
 任务列表、详情和账号授权状态可直接读取已有本地数据库，无需启动 Python 或处理队列；新增授权和执行任务仍需启动服务。
 
-配置页的“检查环境”无需启动服务即可检查 Python 版本、依赖及应用自带的 FFmpeg/FFprobe。未就绪时拒绝创建任务。macOS 当前使用 CPU 分离；未声明或验证 MPS 加速。YouTube 上传依赖账号授权、API 配额和可用网络。
+配置页的“检查环境”无需启动服务即可检查 Python 版本、依赖及应用自带的 FFmpeg/FFprobe。未就绪时拒绝创建任务。Apple Silicon macOS 自动实测 MPS 算子后用于人声分离；算子不支持或推理失败时回退 CPU。视频转码和静音压缩优先实测 Apple VideoToolbox，失败回退 CPU，日志显示实际设备/编码器。原本可以直接复制的画面继续免转码。YouTube 上传依赖账号授权、API 配额和可用网络。
 
 ## 边界与存储
 
@@ -46,7 +46,7 @@ DramaBridge 的独立 YouTube 平台。复用 `drama-vox` 的 Python 下载、�
 
 ## 源码来源与验证
 
-上游为本机 `../drama-vox`，版本及原始文件校验和见 `python/UPSTREAM.json`。桌面入口为新增的 `desktop_bridge.py`；人声设备选择改为自动探测 CUDA/XPU、回退 CPU，线程数从 CPU 数量派生；授权回调页面改为返回 DramaBridge。
+上游为本机 `../drama-vox`，版本及原始文件校验和见 `python/UPSTREAM.json`。桌面入口为新增的 `desktop_bridge.py`；人声设备选择改为自动探测 MPS/CUDA/XPU、回退 CPU，线程数从 CPU 数量派生；授权回调页面改为返回 DramaBridge。
 
 执行 `pnpm youtube-drama:check`、`pnpm youtube-drama:build`、`pnpm youtube-drama:test`。`tests/electron/youtube-bridge-smoke.test.ts` 检查实际 Electron 页面、配置 IPC、Python 生命周期和自带 FFmpeg 路径。桥接测试不调用真实百度下载、模型推理或 Google 上传；这些需要用户环境及授权后验证。
 
@@ -104,7 +104,7 @@ Effect 用于 TypeScript 调度边界；FFmpeg 和 Demucs 继续由 Python 工�
 
 ## 自动修复合并时间轴
 
-合并流水线 `merge-safe-cfr-v8` 在生成逐集计划前检查实际视频包时间戳，并比较各集音画起点与结束时间。遇到画面延迟开始、尾帧时间戳不规则或声音长于画面时，会把修复原因、原始音轨时长、目标时长和目标帧数写入任务工作目录的 `merge_plan.json`。
+合并流水线 `merge-safe-cfr-v9` 在生成逐集计划前检查实际视频包时间戳，并比较各集音画起点与结束时间。遇到画面延迟开始、尾帧时间戳不规则或声音长于画面时，会把修复原因、原始音轨时长、目标时长和目标帧数写入任务工作目录的 `merge_plan.json`。
 
 修复保留完整音轨：先以共同起点对齐音画，必要时复制首帧或尾帧补齐画面，再输出稳定帧率。需要补帧的集数重新编码，优先使用可用的显卡编码器，失败时回退 CPU；只需归零时间戳和对齐音轨的片段保留原画面编码。异常片段较多时，首次处理时间和成片总时长会增加，增加的画面用于承接原本没有对应画面的声音。
 

@@ -40,7 +40,9 @@ class MuteTests(unittest.TestCase):
                     codec = command[command.index('-c:v') + 1]
                     Path(command[-1]).write_bytes(b'x' * (4 if codec == 'copy' else compressed_size))
                     calls.append(codec)
-                with patch.object(pipeline, 'merge_videos', merge), patch.object(pipeline, '_run_ffmpeg', ffmpeg), patch.object(pipeline, '_probe_stream_signature', return_value=[{'codec_type': 'audio'}]):
+                with patch.object(pipeline, 'merge_videos', merge), patch.object(pipeline, '_run_ffmpeg', ffmpeg), patch.object(pipeline, '_probe_stream_signature', return_value=[{'codec_type': 'audio'}]), \
+                        patch.object(pipeline, '_probe_video_target', return_value=(128, 128, '24')), \
+                        patch.object(pipeline, '_select_h264_encoder', return_value=pipeline.CPU_ENCODER):
                     output = pipeline._main_batch(source, args, root / 'work', root)
                     self.assertEqual(output.stat().st_size, min(4, compressed_size))
                     self.assertEqual(output.parent, root / 'work' / 'outputs')

@@ -292,12 +292,37 @@ def _run_concat_copy(paths: list[Path], output: Path, list_path: Path, durations
     """
     _write_concat_list(paths, list_path, durations)
     log_path = list_path.with_suffix('.ffmpeg.log')
-    result = run_ffmpeg(
-        ["-xerror", "-err_detect", "explode", "-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
-         "-map", "0:v:0", "-map", "0:a:0",
-         "-c:v", "copy", "-af", "aresample=async=1:first_pts=0", "-c:a", "alac", str(output)],
-        duration=sum(durations) if durations else None, log_path=log_path,
-    )
+    if durations is not None:
+        # Decode each episode separately so AAC priming/trailing padding is
+        # discarded at *every* boundary, not only at the start of a concat input.
+        # Store audio alone to avoid another full copy of the source pictures.
+        signature = _probe_stream_signature(paths[0])
+        audio = next(s for s in signature if s.get('codec_type') == 'audio')
+        rate = int(audio['sample_rate'])
+        channels = int(audio['channels'])
+        with TemporaryDirectory(prefix='concat-audio-', dir=list_path.parent) as temp:
+            audio_paths = []
+            for index, (source, duration) in enumerate(zip(paths, durations)):
+                ensure_running()
+                target = Path(temp) / f'{index:04d}.m4a'
+                _run_ffmpeg(['-i', str(source), '-map', '0:a:0', '-vn',
+                             '-af', f'aresample={rate}:async=1:first_pts=0,apad,atrim=end_sample={round(duration * rate)},asetpts=PTS-STARTPTS',
+                             '-ac', str(channels), '-c:a', 'alac', str(target)])
+                audio_paths.append(target)
+            audio_list = Path(temp) / 'concat.txt'
+            _write_concat_list(audio_paths, audio_list)
+            result = run_ffmpeg(
+                ['-xerror', '-err_detect', 'explode', '-f', 'concat', '-safe', '0', '-auto_convert', '1', '-i', str(list_path),
+                 '-f', 'concat', '-safe', '0', '-i', str(audio_list),
+                 '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', str(output)],
+                duration=sum(durations), log_path=log_path)
+    else:
+        result = run_ffmpeg(
+            ["-xerror", "-err_detect", "explode", "-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
+             "-map", "0:v:0", "-map", "0:a:0",
+             "-c:v", "copy", "-af", "aresample=async=1:first_pts=0", "-c:a", "alac", str(output)],
+            log_path=log_path,
+        )
     if result.returncode:
         print("   拼接失败详情：" + result.stderr.decode(errors='replace')[-1500:])
     return result.returncode == 0
@@ -542,6 +567,8 @@ def _choose_video_target(videos: list[Path]) -> tuple[int, int, str]:
 
 
 H264_ENCODERS = [
+    *([("h264_videotoolbox", "Apple VideoToolbox H.264",
+        ["-c:v", "h264_videotoolbox", "-allow_sw", "0", "-q:v", "65", "-b:v", "0"]) ] if sys.platform == 'darwin' else []),
     ("h264_nvenc", "NVIDIA NVENC", ["-c:v", "h264_nvenc", "-preset", "p4",
                                      "-cq", "20", "-b:v", "0"]),
     ("h264_amf", "AMD AMF", ["-c:v", "h264_amf", "-quality", "balanced",
@@ -552,6 +579,8 @@ H264_ENCODERS = [
 CPU_ENCODER = ("libx264", "CPU libx264", ["-c:v", "libx264", "-preset", "veryfast",
                                            "-crf", "20"])
 HEVC_ENCODERS = [
+    *([("hevc_videotoolbox", "Apple VideoToolbox H.265",
+        ["-c:v", "hevc_videotoolbox", "-allow_sw", "0", "-q:v", "65", "-b:v", "0", "-tag:v", "hvc1"]) ] if sys.platform == 'darwin' else []),
     ("hevc_nvenc", "NVIDIA NVENC H.265", ["-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "22", "-b:v", "0"]),
     ("hevc_amf", "AMD AMF H.265", ["-c:v", "hevc_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22"]),
     ("hevc_qsv", "Intel Quick Sync H.265", ["-c:v", "hevc_qsv", "-preset", "veryfast", "-global_quality", "22"]),
@@ -569,7 +598,7 @@ def _encoder_works(encoder_args: list[str], width: int, height: int,
         "-frames:v", "2", "-vf", "format=nv12", *encoder_args,
         "-f", "null", "-",
         ], capture_output=True, stdin=subprocess.DEVNULL, timeout=15, **hidden_process_options())
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError):
         print(f"[编码器检查] {encoder_args[1]} 15 秒内未响应，尝试其他编码器", flush=True)
         return False
     if result.returncode:
@@ -581,6 +610,8 @@ def _encoder_works(encoder_args: list[str], width: int, height: int,
 def _select_h264_encoder(width: int, height: int,
                          frame_rate: str) -> tuple[str, str, list[str]]:
     for encoder in H264_ENCODERS:
+        if sys.platform == 'darwin' and not encoder[0].endswith('_videotoolbox'):
+            continue
         if _encoder_works(encoder[2], width, height, frame_rate):
             return encoder
     return CPU_ENCODER
@@ -589,10 +620,36 @@ def _select_h264_encoder(width: int, height: int,
 def _select_merge_encoder(target):
     if target['codec_name'] == 'hevc':
         for encoder in HEVC_ENCODERS:
+            if sys.platform == 'darwin' and not encoder[0].endswith('_videotoolbox'):
+                continue
             if _encoder_works(encoder[2], target['width'], target['height'], target['r_frame_rate']):
                 return encoder
         return CPU_HEVC_ENCODER
     return _select_h264_encoder(target['width'], target['height'], target['r_frame_rate'])
+
+
+def _compress_muted_video(source, output):
+    cpu = ('libx264', 'CPU libx264', ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20'])
+    encoder = _select_h264_encoder(*_probe_video_target(source)) if sys.platform == 'darwin' else cpu
+    if encoder[0] == 'libx264':
+        encoder = cpu
+    print(f'静音压缩编码器：{encoder[1]}', flush=True)
+
+    def compress(encoding):
+        output.unlink(missing_ok=True)
+        decoding = ['-hwaccel', 'videotoolbox'] if 'h264_videotoolbox' in encoding else []
+        _run_ffmpeg([*decoding, '-i', str(source), '-map', '0:v:0', '-an', *encoding,
+                     '-movflags', '+faststart', str(output)])
+
+    try:
+        compress(encoder[2])
+    except PipelineStopped:
+        raise
+    except SystemExit:
+        if encoder[0] == 'libx264':
+            raise
+        print(f'{encoder[1]} 失败，回退 CPU 压缩', flush=True)
+        compress(cpu[2])
 
 
 def _normalize_for_merge(source: Path, output: Path, width: int, height: int,
@@ -613,7 +670,9 @@ def _normalize_for_merge(source: Path, output: Path, width: int, height: int,
         video_filter = timeline_video_filter(timeline, frame_rate) + "," + video_filter
     partial = output.with_name(output.stem + ".partial.mp4")
     _run_ffmpeg([
-        "-xerror", "-err_detect", "explode", "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-vf", video_filter,
+        "-xerror", "-err_detect", "explode",
+        *(['-hwaccel', 'videotoolbox'] if any('videotoolbox' in arg for arg in encoder_args) else []),
+        "-i", str(source), "-map", "0:v:0", "-map", "0:a:0", "-vf", video_filter,
         *encoder_args,
         *(["-af", timeline_audio_filter(timeline, audio_rate)] if timeline else []),
         "-c:a", "aac", "-b:a", "192k", "-ar", str(audio_rate), "-ac", str(audio_channels),
@@ -1222,9 +1281,7 @@ def _process_muted(source, videos, args, work_dir, signature):
             if args.compress:
                 compressed = output.with_name(output.stem + ".compressed.partial.mp4")
                 with timed_stage("compressing", message=source.name):
-                    _run_ffmpeg(["-i", str(partial), "-map", "0:v:0", "-an",
-                                 "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                                 "-movflags", "+faststart", str(compressed)])
+                    _compress_muted_video(partial, compressed)
                     if compressed.stat().st_size < partial.stat().st_size:
                         compressed.replace(partial)
                     else:

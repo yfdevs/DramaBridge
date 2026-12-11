@@ -3,7 +3,7 @@ import math
 from collections import Counter
 from fractions import Fraction
 
-MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v8'
+MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v9'
 
 
 def number(value):

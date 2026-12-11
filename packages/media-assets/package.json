@@ -28,6 +28,9 @@
     "typescript": "7.0.2",
     "vite": "catalog:"
   },
+  "optionalDependencies": {
+    "@ffprobe-installer/darwin-arm64": "5.0.1"
+  },
   "dependencies": {
     "@dramabridge/ai": "workspace:*",
     "@dramabridge/file-utils": "workspace:*",

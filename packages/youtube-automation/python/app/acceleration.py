@@ -92,8 +92,15 @@ def kernel_check(torch, device):
         values = torch.ones(16, 16, device=device)
         assert (values @ values).mean().item() == 16
         audio = torch.ones(1, 2, 4096, device=device)
-        spectrum = torch.fft.rfft(audio)
-        restored = torch.fft.irfft(spectrum, n=4096)
+        if device.split(':')[0] == 'mps':
+            # Demucs runs its complex STFT on CPU for MPS and keeps the neural
+            # network on GPU. Test that actual path instead of requiring native
+            # complex FFT support from every supported PyTorch/macOS version.
+            from demucs.spec import spectro, ispectro
+            restored = ispectro(spectro(audio), length=4096).to(device)
+        else:
+            spectrum = torch.fft.rfft(audio)
+            restored = torch.fft.irfft(spectrum, n=4096)
         assert torch.isfinite(restored).all().item()
         torch.testing.assert_close(restored, audio, rtol=1e-5, atol=1e-6)
         torch.nn.functional.conv1d(audio, torch.ones(2, 2, 3, device=device))
@@ -106,10 +113,11 @@ def verified_device(torch, preference='auto'):
     errors = []
     if preference == 'cpu':
         return 'cpu', errors
-    for name in ('cuda', 'xpu'):
+    for name in ('mps', 'cuda', 'xpu') if sys.platform == 'darwin' else ('cuda', 'xpu'):
         if preference != 'auto' and not preference.startswith(name):
             continue
-        backend = getattr(torch, name, None)
+        backend = (getattr(torch.backends, 'mps', None) if name == 'mps'
+                   else getattr(torch, name, None))
         try:
             if backend and backend.is_available():
                 device = preference if preference.startswith(name) else name
@@ -127,7 +135,9 @@ def runtime_probe(preference='auto', model=False):
         result.update(torch_available=True, torch_version=torch.__version__)
         device, errors = verified_device(torch, preference)
         result.update(device=device, errors=errors, backend='rocm' if device.startswith('cuda') and torch.version.hip else device.split(':')[0])
-        if device != 'cpu':
+        if device == 'mps':
+            result['name'] = 'Apple Silicon (Metal / MPS)'
+        elif device != 'cpu':
             result['name'] = getattr(torch, device.split(':')[0]).get_device_name()
         if model and device != 'cpu':
             from separation_worker import prefer_cached_model, _vocal_only_model
