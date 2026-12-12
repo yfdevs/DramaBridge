@@ -12,11 +12,67 @@ import upload_to_youtube as pipeline
 
 
 class SchedulingTests(unittest.TestCase):
-    def until(self, check):
-        deadline = time.monotonic() + 8
+    def until(self, check, timeout=8):
+        deadline = time.monotonic() + timeout
         while not check() and time.monotonic() < deadline:
             time.sleep(.02)
         self.assertTrue(check())
+
+    def test_uploads_and_separation_release_media_slots_and_refill_independently(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'app').mkdir()
+            (root / 'app' / 'upload_to_youtube.py').write_text('''
+import sys,time
+from pathlib import Path
+root = Path.cwd()
+name = Path(sys.argv[1]).stem
+stage = name.split('-')[0]
+if stage != 'media':
+    print('DRAMAVOX_STAGE ' + stage, flush=True)
+    assert sys.stdin.readline().strip() == 'ready'
+(root / (name + '-entered')).touch()
+for _ in range(3000):
+    if (root / (stage + '-release')).exists(): break
+    time.sleep(.02)
+else: raise RuntimeError('release timeout')
+''', encoding='utf-8')
+            store = service.Store(root / 'data')
+            worker = service.Worker(store)
+            tasks = []
+            def create(stage, count):
+                for index in range(count):
+                    name = f'{stage}-{index}'
+                    source = root / (name + '.mp4')
+                    source.write_bytes(b'material')
+                    task = store.create(dict(resourceName=name, shareText='https://pan.baidu.com/s/test', noUpload=True))
+                    store.update(task['id'], local_path=str(source))
+                    tasks.append(task['id'])
+            def entered(stage):
+                return len(list(root.glob(stage + '-*-entered')))
+            with patch.object(service, 'ROOT', root):
+                thread = threading.Thread(target=worker.loop)
+                thread.start()
+                try:
+                    create('upload', 4)
+                    self.until(lambda: entered('upload') == 3 and len(worker.upload_gate.waiters) == 1)
+                    create('separation', 3)
+                    self.until(lambda: entered('separation') == 2 and len(worker.separation_gate.waiters) == 1)
+                    create('media', 6)
+                    self.until(lambda: entered('media') == 5 and len(worker.pipeline_gate.waiters) == 1, timeout=15)
+                    # All three stages remain active together, bounded separately.
+                    self.assertEqual((entered('upload'), entered('separation'), entered('media')), (3, 2, 5))
+                    worker.control(tasks[0], 'pause')
+                    self.until(lambda: entered('upload') == 4)
+                    self.assertEqual(store.get(tasks[0])['status'], 'paused')
+                    for stage in ('upload', 'separation', 'media'):
+                        (root / (stage + '-release')).touch()
+                    self.until(lambda: all(store.get(task)['status'] == 'completed' for task in tasks[1:]))
+                finally:
+                    for stage in ('upload', 'separation', 'media'):
+                        (root / (stage + '-release')).touch()
+                    worker.shutdown()
+                    thread.join(5)
 
     def test_six_tasks_refill_download_slots_while_processing_is_busy(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -45,11 +101,11 @@ class SchedulingTests(unittest.TestCase):
             thread = threading.Thread(target=worker.loop)
             thread.start()
             try:
-                self.until(lambda: len(entered) == 2)
+                self.until(lambda: len(entered) == 5)
                 time.sleep(.2)
-                self.assertEqual(len(entered), 2)
+                self.assertEqual(len(entered), 5)
                 releases[entered[0]].set()
-                self.until(lambda: len(entered) == 3)
+                self.until(lambda: len(entered) == 6)
                 self.until(lambda: len(processing) == 1)
                 for event in releases.values():
                     event.set()
@@ -142,15 +198,18 @@ if name.startswith('sep'):
                 try:
                     self.until(lambda: (root / 'sepA-entered').exists())
                     b = create('sepB')
+                    self.until(lambda: (root / 'sepB-entered').exists())
+                    d = create('sepD')
                     self.until(lambda: len(worker.separation_gate.waiters) == 1)
-                    self.assertIn('背景音分离', store.get(b)['progress']['message'])
+                    self.assertIn('背景音分离', store.get(d)['progress']['message'])
                     c = create('mediaC')
                     self.until(lambda: store.get(c)['status'] == 'completed')
-                    self.assertFalse((root / 'sepB-entered').exists())
+                    self.assertFalse((root / 'sepD-entered').exists())
                     worker.control(a, 'pause')
-                    self.until(lambda: (root / 'sepB-entered').exists())
+                    self.until(lambda: (root / 'sepD-entered').exists())
                     (root / 'release').touch()
                     self.until(lambda: store.get(b)['status'] == 'completed')
+                    self.until(lambda: store.get(d)['status'] == 'completed')
                     self.assertEqual(store.get(a)['status'], 'paused')
                 finally:
                     (root / 'release').touch()

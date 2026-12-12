@@ -86,7 +86,7 @@ def test_authorization(path, proxy):
                 if isinstance(error, dict) and error.get('error') in {'invalid_client', 'unauthorized_client'}:
                     return result('invalid', f"Google 客户端凭据被拒绝（{error['error']}），请检查客户端凭据后重新授权")
             if response.status_code != 200:
-                return result('error', 'Google 令牌服务暂时不可用，请检查代理或稍后重试')
+                return result('error', f'Google 令牌服务返回 HTTP {response.status_code}，请检查代理和授权设置')
             refreshed = response.json()
             if not isinstance(refreshed, dict) or not isinstance(refreshed.get('access_token'), str) or not refreshed['access_token']:
                 return result('error', 'Google 返回了无效的令牌响应，请稍后重试')
@@ -96,7 +96,7 @@ def test_authorization(path, proxy):
             if response.status_code in {400, 401}:
                 return result('invalid', 'Google 未接受当前令牌，请重新更新授权信息')
             if response.status_code != 200:
-                return result('error', 'Google 授权校验服务暂时不可用，请稍后重试')
+                return result('error', f'Google 授权校验服务返回 HTTP {response.status_code}，请检查代理和授权设置')
             info = response.json()
             if not isinstance(info, dict) or not isinstance(info.get('scope'), str):
                 return result('error', 'Google 返回了无效的校验响应，请稍后重试')

@@ -162,7 +162,7 @@ export function getWechatMiniProgramPlatformRuntimeSummary() {
   if (directBrowser.launched) {
     browserInstances.push({
       id: directUploadBrowserId,
-      label: '百度资源直传',
+      label: '视频集合上传',
       loginState: directBrowser.loginState,
       activeUrl: directBrowser.activeUrl,
     })
@@ -517,7 +517,7 @@ export function registerWechatMiniProgramPlatformHandlers() {
 
   ipcMain.handle('wechat-miniprogram-drama:service:start', async () => {
     if (directUploadCoordinator.isActive()) {
-      throw new Error('百度资源直传正在运行或浏览器尚未关闭，请先暂停队列并关闭直传浏览器')
+      throw new Error('视频集合上传正在运行或浏览器尚未关闭，请先暂停队列并关闭上传浏览器')
     }
     assertGlobalDirectoriesConfigured()
     assertWechatMiniProgramConfigReady()

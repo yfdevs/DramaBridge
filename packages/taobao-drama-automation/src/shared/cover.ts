@@ -1,19 +1,17 @@
+import { buildTaobaoCollectionCoverPrompt, taobaoCoverPromptVersion } from "@dramabridge/platform-prompts";
 import { createHash } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { prepareCroppedImageVariant } from "@dramabridge/media-assets";
+import { prepareCroppedImageVariant, readImageDimensions } from "@dramabridge/media-assets";
 import { TAOBAO_DRAMA_COVER_HEIGHT, TAOBAO_DRAMA_COVER_WIDTH } from "./constants.js";
 import { findTaobaoSourcePoster } from "./local-materials.js";
-import { buildTaobaoCollectionCoverPrompt } from "./cover-prompt.js";
 import { log } from "./logger.js";
 import type {
   TaobaoBatchUploadTask,
   TaobaoCollectionMetadata,
   TaobaoDramaRuntimeOptions,
 } from "./types.js";
-
-const promptVersion = "taobao-local-collection-cover-v3-exact-title";
 
 async function downloadSourceCover(url: string, outputDir: string) {
   const response = await fetch(url);
@@ -39,7 +37,7 @@ export async function prepareTaobaoCollectionCover(
   const cacheKey = createHash("sha256")
     .update(source)
     .update(options.aiImageModel)
-    .update(promptVersion)
+    .update(taobaoCoverPromptVersion)
     .update(metadata.title)
     .update(metadata.summary)
     .digest("hex")
@@ -49,8 +47,12 @@ export async function prepareTaobaoCollectionCover(
     "generated-covers",
     cacheKey,
   );
-  const output = path.join(outputDir, "taobao-cover-1080x1800.jpg");
-  if (await access(output).then(() => true, () => false)) return output;
+  const size = `${TAOBAO_DRAMA_COVER_WIDTH}x${TAOBAO_DRAMA_COVER_HEIGHT}`;
+  const output = path.join(outputDir, `taobao-cover-${size}.jpg`);
+  const cachedDimensions = await readImageDimensions(output).catch(() => undefined);
+  if (cachedDimensions?.width === TAOBAO_DRAMA_COVER_WIDTH && cachedDimensions.height === TAOBAO_DRAMA_COVER_HEIGHT) {
+    return output;
+  }
   await mkdir(outputDir, { recursive: true });
 
   const attempts = Math.max(
@@ -61,11 +63,11 @@ export async function prepareTaobaoCollectionCover(
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const temporary = path.join(outputDir, `.generated-${process.pid}-${Date.now()}-${attempt}`);
     try {
-      log(options, `[taobao-drama] 正在生成淘宝 3:5 合集封面：${attempt}/${attempts}`);
+      log(options, `[taobao-drama] 正在生成淘宝 3:4 合集封面（${size}，保留裁剪余量）：${attempt}/${attempts}`);
       const generated = await options.aiClientFactory().generateImage({
         model: options.aiImageModel,
         referenceImages: sourceFile ? [{ type: "file", path: sourceFile }] : undefined,
-        size: "1080x1800",
+        size,
         watermark: false,
         prompt: buildTaobaoCollectionCoverPrompt({
           title: metadata.title,

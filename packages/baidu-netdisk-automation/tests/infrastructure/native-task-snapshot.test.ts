@@ -60,6 +60,46 @@ test("main-process snapshots serialize callback objects before their remote life
   assert.equal(decodeNativeDownloadTasks(snapshot)[0].id, "10");
 });
 
+test("a rejected list or history request fails immediately instead of waiting for a callback", async () => {
+  for (const code of [12, "12"]) {
+    await assert.rejects(execute("tasks", { $downloader: {getDownloadTasks: () => code} }, true), /未接受下载列表查询，返回码 12/);
+    await assert.rejects(execute("history", { $getHistoryRecord: () => code }, true), /未接受历史记录查询，返回码 12/);
+  }
+});
+
+test("client counts prevent mistaking an unrelated empty folder callback for a missing download", async () => {
+  for (const totals of [{running:1}, {waiting:"2"}, {running:0,waiting:0}]) {
+    const payload = await execute("tasks", {
+      $downloader: {
+        getDownloadTaskCount(id: number, cid: string) {
+          assert.deepEqual([id,cid], [0,"0"]);
+          return totals;
+        },
+        getDownloadTasks(callback: Function) {
+          callback(0, 0, {tasks:[]}, 0);
+          return 0;
+        },
+      },
+    });
+    for (const items of [payload.items, "", {tasks:""}]) {
+      const decode = () => decodeNativeDownloadTasks({...payload,items});
+      if (totals.running || totals.waiting) assert.throws(decode, /仍有下载或排队任务/);
+      else assert.equal(decode().length, 0);
+    }
+  }
+});
+
+test("a missing or broken optional counter cannot suppress a valid task list", async () => {
+  const payload = await execute("tasks", { $downloader: {
+    getDownloadTaskCount() { throw new Error("unsupported"); },
+    getDownloadTasks(callback: Function) {
+      callback(0, 0, {tasks:[{name:"episode.mp4"}]}, 1);
+      return "0";
+    },
+  } });
+  assert.equal(decodeNativeDownloadTasks(payload)[0].name, "episode.mp4");
+});
+
 test("history snapshots preserve the verified native signature and plain JSON records", async () => {
   const snapshot = await execute("history", {
     $getHistoryRecord(

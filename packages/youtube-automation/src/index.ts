@@ -1,4 +1,6 @@
 import { preparePythonInstaller, type BootstrapDownload } from "./python-bootstrap.js";
+import { prepareYoutubeAcceleration } from "./acceleration.js";
+import { YoutubeStdioApi } from "./stdio-api.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, cp, mkdir, rm, statfs } from "node:fs/promises";
@@ -22,6 +24,7 @@ export type YoutubeRuntimeStatus = {
   pid?: number;
   error?: string;
   installStage?: string;
+  transport?: "stdio";
 };
 export type YoutubeRuntimeOptions = {
   sourceDirectory: string;
@@ -65,7 +68,7 @@ export class YoutubePythonRuntime {
   private child?: ChildProcessWithoutNullStreams;
   private installer?: ChildProcessWithoutNullStreams;
   private installationAbort?: AbortController;
-  private url?: string;
+  private api = new YoutubeStdioApi();
   private token = "";
   private state: YoutubeRuntimeStatus = { running: false, starting: false, installing: false };
   private starting?: Promise<void>;
@@ -188,31 +191,34 @@ export class YoutubePythonRuntime {
       child.stdin.on("error", () => {
         /* The exit/error handlers own lifecycle failures. */
       });
+      const diagnostics: string[] = [];
       await new Promise<void>((resolve, reject) => {
         let ready = false;
         const timer = setTimeout(
-          () => reject(new Error("YouTube Python 服务启动超时，请检查 Python 路径和日志")),
+          () => reject(new Error(`YouTube 本机 Python 服务启动超时。\nPython：${child.spawnfile}\n日志：${diagnostics.join("\n") || "尚无错误输出，请检查 Python 启动文件及安全软件拦截记录"}`)),
           20_000,
         );
         const fail = (error: Error) => {
           clearTimeout(timer);
           if (!ready) reject(error);
         };
-        child.once("error", fail);
+        child.once("error", error => fail(new Error(`无法启动 YouTube 本机 Python 程序。\n程序：${child.spawnfile}\n原因：${error.message}\n处理建议：检查运行环境安装结果和安全软件拦截记录。`, {cause:error})));
         child.once("exit", (code) => {
           clearTimeout(timer);
           if (this.child === child) {
             this.child = undefined;
-            this.url = undefined;
+            this.api.detach(child, "YouTube 后台进程已退出，请重新启动服务并核对上次操作结果");
             this.state.running = false;
             this.state.startedAt = undefined;
             options.onExit?.();
           }
-          if (!ready) fail(new Error(`YouTube Python 服务退出（${code ?? "signal"}），请查看日志`));
+          if (!ready) fail(new Error(`YouTube 本机 Python 服务退出（${code ?? "signal"}）。\nPython：${child.spawnfile}\n日志：${diagnostics.join("\n") || "未记录错误输出，请查看 YouTube 实时日志"}`));
         });
-        createInterface({ input: child.stderr }).on("line", (line) =>
-          options.log(line.slice(0, 4000)),
-        );
+        createInterface({ input: child.stderr }).on("line", (line) => {
+          diagnostics.push(line.slice(0, 1000));
+          if (diagnostics.length > 6) diagnostics.shift();
+          options.log(line.slice(0, 4000));
+        });
         createInterface({ input: child.stdout }).on("line", (line) => {
           let data: Record<string, unknown>;
           try {
@@ -227,18 +233,16 @@ export class YoutubePythonRuntime {
             Number(data.port) > 0 &&
             Number(data.port) <= 65535
           ) {
-            this.url = `http://127.0.0.1:${Number(data.port)}`;
-            this.state = {
-              running: true,
-              starting: false,
-              installing: false,
-              pid: child.pid,
-              startedAt: this.state.startedAt ?? Date.now(),
-            };
+            if (data.apiTransport !== "stdio-v1") {
+              fail(new Error("YouTube Python 后台版本不匹配，未启用进程管道。请停止旧服务并更新完整安装包后重试。"));
+              return;
+            }
+            this.api.attach(child);
             ready = true;
             clearTimeout(timer);
             resolve();
-          } else if (data.kind === "error")
+          } else if (this.api.receive(child,data)) return;
+          else if (data.kind === "error")
             fail(new Error(typeof data.error === "string" ? data.error : "Python 服务启动失败"));
           else if (
             (data.kind === "netdisk" || data.kind === "settings" || data.kind === "browser") &&
@@ -255,11 +259,26 @@ export class YoutubePythonRuntime {
           }) + "\n",
         );
       });
+      await this.api.request("/api/tasks", undefined, 10_000);
+      if (this.child !== child || child.exitCode !== null)
+        throw new Error("YouTube 本机 Python 服务在启动检查期间已退出，请查看实时日志");
+      this.state = {running:true,starting:false,installing:false,pid:child.pid,startedAt:Date.now(),transport:"stdio"};
+      options.log(`YouTube 后台已就绪：通信=进程管道，Python PID=${child.pid}`);
     } catch (error) {
       this.state = { running: false, starting: false, installing: false, error: message(error) };
-      this.child?.stdin.end();
-      this.child?.kill();
+      const failedChild = this.child;
       this.child = undefined;
+      this.api.detach(failedChild, "YouTube 后台启动失败，进程管道已关闭");
+      if (failedChild) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const closed = failedChild.stdout.closed && failedChild.stderr.closed
+          ? Promise.resolve() : new Promise<void>(resolve => failedChild.once("close", () => resolve()));
+        failedChild.stdin.end();
+        failedChild.kill();
+        if (failedChild.pid) await Promise.race([closed,new Promise<void>(resolve => {timer=setTimeout(resolve,5000);})]);
+        clearTimeout(timer);
+      }
+      try { options.log(`YouTube 本机服务启动失败：${message(error)}`); } catch { /* Preserve the startup failure if logging is unavailable. */ }
       throw error;
     }
   }
@@ -320,28 +339,15 @@ export class YoutubePythonRuntime {
 
   async request<T = Json>(route: string, body?: Json): Promise<T> {
     if (!allowedYoutubeRequest(route, body !== undefined)) throw new Error("不支持的 YouTube 请求");
-    if (!this.url || !this.child || !this.state.running) throw new Error("请先启动 YouTube 服务");
-    const response = await fetch(this.url + route, {
-      method: body === undefined ? "GET" : "POST",
-      headers: { "Content-Type": "application/json", "X-DramaBridge-Token": this.token },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(40_000),
-    });
-    const result: unknown = await response.json();
-    if (!response.ok)
-      throw new Error(
-        typeof object(result).error === "string"
-          ? String(object(result).error)
-          : `YouTube 服务 HTTP ${response.status}`,
-      );
-    return result as T;
+    if (!this.child || !this.state.running) throw new Error("请先启动 YouTube 服务");
+    return this.api.request<T>(route, body);
   }
 
   async stop() {
     if (this.starting) await this.starting.catch(() => undefined);
     const child = this.child;
     if (!child) return;
-    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.stdin.end(JSON.stringify({ kind: "stop" }) + "\n");
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
@@ -364,7 +370,7 @@ export class YoutubePythonRuntime {
     if (child.exitCode === null && child.signalCode === null)
       throw new Error("YouTube 进程未能退出，请检查正在处理的任务");
     this.child = undefined;
-    this.url = undefined;
+    this.api.detach(child, "YouTube 服务已停止，请重新启动后继续");
     this.state = { running: false, starting: false, installing: false };
   }
 
@@ -559,6 +565,9 @@ export class YoutubePythonRuntime {
           path.join(options.workingDirectory, "python-env"),
         ]);
       }
+      const verifyAcceleration = await prepareYoutubeAcceleration({
+        python: managed, sourceDirectory: options.sourceDirectory, execute, networkExecute, log: options.log,
+      });
       await networkExecute("安装 Python 依赖", managed, [
         "-m",
         "pip",
@@ -580,6 +589,7 @@ export class YoutubePythonRuntime {
         60000,
       );
       options.log(`Python 依赖验证完成，环境位置：${managed}`);
+      await verifyAcceleration();
       this.state = { running: false, starting: false, installing: false };
     } catch (error) {
       const failure =

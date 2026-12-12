@@ -221,7 +221,7 @@ const sections: ConfigSectionDefinition<WechatMiniProgramConfig>[] = [
         key: "episodeVideoMinimumDurationSeconds",
         label: "单集时长下限",
         type: "number",
-        description: "任一集不超过此时长则失败，填 0 不检查；普通上传和网盘直传均生效",
+        description: "任一集不超过此时长则失败，填 0 不检查；普通上传和视频集合上传均生效",
         suffix: "秒",
       },
       {

@@ -57,7 +57,7 @@ export function createBaiduNetdiskHttpApi() {
       postExternalDownloadCallback,
       1_000,
       downloadResultAvailable,
-      2,
+      5,
     );
     return downloads;
   };
@@ -66,7 +66,9 @@ export function createBaiduNetdiskHttpApi() {
     manager,
     status: getBaiduNetdiskApiStatus,
     start: startBaiduNetdiskApiCdp,
-    control: (task, action) => controlExternalBaiduNetdiskDownload(task.request, action, task.requesterPlatform ?? "external-api"),
+    control: (task, action, assertCurrent) => controlExternalBaiduNetdiskDownload(
+      task.request, action, task.requesterPlatform ?? "external-api", assertCurrent,
+    ),
     progress: (task) => {
       const record = getExternalBaiduNetdiskDownloadRecord(task.request, task.requesterPlatform ?? "external-api");
       return record?.state === "downloading"
@@ -76,6 +78,7 @@ export function createBaiduNetdiskHttpApi() {
             totalBytes: record.totalBytes,
             speedText: record.speedText,
             nativeStatus: record.nativeStatus,
+            message: record.nativeStatus?.startsWith("网盘进度暂不可用") ? record.nativeStatus : undefined,
           }
         : undefined;
     },

@@ -7,7 +7,7 @@ import { execa } from "execa";
 import { prepareBaiduCdpLauncher, prepareMacBaiduNetdiskLaunch } from "./cdp-launcher.js";
 import { findBaiduNetdiskExecutable } from "./executable-discovery.js";
 export { findBaiduNetdiskExecutable } from "./executable-discovery.js";
-import { assertBaiduNativeDownloaderReady } from "../infrastructure/native-downloader.js";
+import { assertBaiduNativeDownloaderReady, nativeCoreTargets } from "../infrastructure/native-downloader.js";
 import { log } from "../infrastructure/logging.js";
 
 import { debugHost, requestTimeoutMs } from "../domain/constants.js";
@@ -68,12 +68,14 @@ export type BaiduNetdiskLaunchResult = {
 export type BaiduNetdiskCdpOptions = {
   port?: number;
   executablePath?: string;
+  lastDetectedPath?: string;
 };
 
 export type StartBaiduNetdiskCdpOptions = BaiduNetdiskCdpOptions & {
   restart?: boolean;
   waitMs?: number;
   launcherCacheDir?: string;
+  discoverySignal?: AbortSignal;
 };
 
 async function getJson<T>(url: string, timeoutMs = requestTimeoutMs) {
@@ -181,7 +183,7 @@ export async function stopBaiduNetdiskProcesses(dependencies?: typeof windowsPro
   dependencies ??= windowsProcessDependencies;
   let lastKillError: unknown;
   const startedAt = timing.now();
-  let remaining: string[] = [];
+  let remaining: string[];
   do {
     for (const name of baiduProcessNames) {
       // Killing the parent tree can also remove the engine process. Never reuse
@@ -249,18 +251,20 @@ async function checkBaiduNetdiskCdpStatusPromise(
     };
   }
 
-  const [processes, executablePath] = await Promise.all([
-    getRunningBaiduProcesses(),
-    findBaiduNetdiskExecutable(options.executablePath).catch(() => undefined),
+  const [targets, executablePath] = await Promise.all([
+    getBaiduNetdiskCdpTargets(port).catch(() => []),
+    // The title bar polls status even when automatic startup is disabled.
+    findBaiduNetdiskExecutable(options.executablePath, {
+      quickOnly: true, lastDetectedPath: options.lastDetectedPath,
+    }).catch(() => undefined),
   ]);
-  const targets = await getBaiduNetdiskCdpTargets(port).catch(() => []);
   const cdpRunning = targets.length > 0 && (await isBaiduNetdiskCdpPort(port));
-  const appRunning = cdpRunning || processes.length > 0;
-  const coreTarget = targets.find(target => target.webSocketDebuggerUrl && target.url.includes("core.asar")
-    && !/#\/(bubble_menu|sestonMenu|workspace)/.test(target.url));
+  // A live client should not need a PowerShell process scan on every poll.
+  const appRunning = cdpRunning || (await getRunningBaiduProcesses()).length > 0;
+  const coreTarget = nativeCoreTargets(port, targets)[0];
   let componentError = "";
   if (cdpRunning && coreTarget) {
-    try { await assertBaiduNativeDownloaderReady(coreTarget); }
+    try { await assertBaiduNativeDownloaderReady(port, targets); }
     catch (error) { componentError = error instanceof Error ? error.message : String(error); }
   }
   const ready = appRunning && cdpRunning && !!coreTarget && !componentError;
@@ -316,12 +320,16 @@ async function startBaiduNetdiskCdpPromise(
   }
 
   if (currentStatus.appRunning && !currentStatus.ready && !options.restart) {
+    if (currentStatus.cdpRunning) throw new Error(currentStatus.message);
     throw new Error(
       "百度网盘已启动，但不是 CDP 模式。请显式点击“重启为 CDP 模式”，该操作会先关闭当前百度网盘客户端再重新打开",
     );
   }
 
-  const executablePath = await findBaiduNetdiskExecutable(options.executablePath);
+  const executablePath = currentStatus.executablePath ?? await findBaiduNetdiskExecutable(options.executablePath, {
+    lastDetectedPath: options.lastDetectedPath, signal: options.discoverySignal,
+  });
+  options.discoverySignal?.throwIfAborted();
   const shouldRestart = Boolean(options.restart);
   const macLauncher = process.platform === "darwin"
     ? await prepareMacBaiduNetdiskLaunch(executablePath, options.launcherCacheDir ?? path.join(os.homedir(), "Library", "Application Support", "DramaBridge", "baidu-netdisk-cdp"), port)

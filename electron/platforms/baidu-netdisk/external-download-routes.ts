@@ -51,7 +51,7 @@ export function createExternalDownloadRoutes(options: {
   manager: () => ExternalDownloads;
   status: () => Promise<unknown>;
   start: () => Promise<unknown>;
-  control: (task: ExternalDownloadTask, action: "pause" | "resume") => Promise<unknown>;
+  control: (task: ExternalDownloadTask, action: "pause" | "resume", assertCurrent: () => void) => Promise<unknown>;
   progress: (task: ExternalDownloadTask) => unknown;
 }): LocalApiHandler {
   const { manager } = options;
@@ -94,9 +94,14 @@ export function createExternalDownloadRoutes(options: {
         return { status: 202, data: publicTask(manager().retry(taskId, requesterPlatform)) };
       if (method === "POST" && (match[2] === "pause" || match[2] === "resume")) {
         const task = manager().get(taskId);
-        if (task.status !== "running")
-          throw new ExternalApiError(409, "TASK_NOT_RUNNING", "任务未在运行，不能暂停或恢复");
-        return { data: await options.control(task, match[2]) };
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          const current = manager().get(taskId);
+          if (current.status !== "running" || current.attempt !== task.attempt)
+            throw new ExternalApiError(409, "TASK_NOT_RUNNING", "原下载已结束或已切换到下一次尝试");
+        };
+        assertCurrent();
+        return { data: await options.control(task, match[2], assertCurrent) };
       }
     }
     throw new ExternalApiError(404, "NOT_FOUND", "接口不存在");

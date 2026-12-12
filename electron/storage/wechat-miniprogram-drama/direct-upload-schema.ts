@@ -6,6 +6,8 @@ export const selectWechatMiniProgramDirectUploadTaskColumns = `
   drama_name AS dramaName,
   share_text AS shareText,
   share_key AS shareKey,
+  mini_program_id AS miniProgramId,
+  mini_program_name AS miniProgramName,
   state,
   inferred_episode_count AS inferredEpisodeCount,
   episode_indexes_json AS episodeIndexesJson,
@@ -52,4 +54,7 @@ export function migrateWechatMiniProgramDirectUploadTasks(
     CREATE INDEX IF NOT EXISTS idx_wechat_miniprogram_direct_upload_updated
       ON wechat_miniprogram_direct_upload_tasks(updated_at);
   `)
+  const columns = database.prepare("PRAGMA table_info(wechat_miniprogram_direct_upload_tasks)").all() as Array<{ name: string }>
+  if (!columns.some(column => column.name === "mini_program_id")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN mini_program_id TEXT")
+  if (!columns.some(column => column.name === "mini_program_name")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN mini_program_name TEXT")
 }

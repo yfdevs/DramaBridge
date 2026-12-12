@@ -6,6 +6,8 @@ import type { PinduoduoUploadPlanOptions } from "./upload-checkpoint.js";
 export interface PinduoduoUploadStore {
   resolveResource(id: number): Promise<string>;
   upsertFromApprovedList(records: ShortplayApplyRecord[]): Promise<void>;
+  /** Bind imported tasks using the complete submitted list, including created topics. */
+  syncSubmittedApplyIds?(records: ShortplayApplyRecord[]): Promise<void>;
   findProcessableRecords(): Promise<PinduoduoUploadRecord[]>;
   recoverInterruptedRecords(): Promise<number>;
   deleteByPlatformApplyIds(ids: number[]): Promise<number>;

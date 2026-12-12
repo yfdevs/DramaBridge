@@ -1,3 +1,4 @@
+import { imageConnectionTestPrompt } from "@dramabridge/platform-prompts";
 import {
   createOpenAiCompatibleClient,
   type OpenAiCompatibleClient,
@@ -411,7 +412,7 @@ async function testAiConfig(config: Partial<GlobalAppConfig>) {
       { dataUrl: `data:image/png;base64,${testImage.toString("base64")}`, type: "data-url" },
     ],
     maxTokens: 16,
-    prompt: "这是图片与文本能力连接测试。确认能读取图片后，只回复 OK",
+    prompt: imageConnectionTestPrompt,
   });
 
   return {

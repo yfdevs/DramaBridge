@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
 import { runToolProcess } from "@dramabridge/drama-script-ai";
+import { commonContentSafetyInstructions } from "@dramabridge/platform-prompts";
 import { reviewPinduoduoDramaVideo, renderPinduoduoReviewPrompt, validateReviewUrl } from "../src/video-review/index.js";
 import { downloadReviewVideo } from "../src/video-review/download.js";
 
@@ -52,7 +53,25 @@ test("real FFmpeg video preparation integrates vision, caller templates, tools a
         requests.push(JSON.stringify(body.messages));
         assert.match(requests.at(-1)!, /检查结尾转场/);
         assert.equal(body.tools?.length ?? 0, 0);
-        const chunk = { id: "test", object: "chat.completion.chunk", model: "test", choices: [{ index: 0, delta: { role: "assistant", content: requests.length === 3 ? JSON.stringify([{seconds:0.5,caption:"",visual:"蓝色画面"},{seconds:1,caption:"",visual:""},{seconds:1.5,caption:"",visual:""},{seconds:1.7,caption:"",visual:""}]) : requests.length === 4 ? JSON.stringify({ findings: [{ status: "confirmed", type: "字幕与声音", startSeconds: 0, endSeconds: 1, evidence: "样本为蓝色画面", action: "回放对照声音", requiresAudio: true }] }) : "样本为蓝色画面" }, finish_reason: requests.length === 1 ? "length" : "stop" }] };
+        const messages = requests.at(-1)!;
+        let content = "样本为蓝色画面";
+        if (messages.includes("独立阅读原片帧")) {
+          content = JSON.stringify([0.5, 1, 1.5, 1.7].map(seconds => ({
+            seconds, caption: "", visual: seconds === 0.5 ? "蓝色画面" : "",
+          })));
+        } else if (messages.includes("短剧复核员")) {
+          content = JSON.stringify({ findings: [{
+            status: "confirmed", type: "字幕与声音", startSeconds: 0, endSeconds: 1,
+            evidence: "样本为蓝色画面", action: "回放对照声音", requiresAudio: true,
+          }] });
+        } else if (messages.includes("短剧台词检查员")) {
+          content = JSON.stringify({ findings: [] });
+        } else if (messages.includes("独立中文字幕校对员")) {
+          content = JSON.stringify({ issues: [] });
+        }
+        const chunk = { id: "test", object: "chat.completion.chunk", model: "test", choices: [{
+          index: 0, delta: { role: "assistant", content }, finish_reason: requests.length === 1 ? "length" : "stop",
+        }] };
         return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
       } },
     });
@@ -63,11 +82,13 @@ test("real FFmpeg video preparation integrates vision, caller templates, tools a
     assert.ok(trace.includes(rule));
     assert.match(trace, /模型回复/);
     assert.doesNotMatch(trace, /data:image/);
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 6);
+    assert.match(requests[4]!, /短剧台词检查员/);
+    assert.match(requests[5]!, /独立中文字幕校对员/);
     assert.match(requests[1]!, /150 字/);
     assert.match(requests[3]!, /00:00:01,000/);
     assert.equal(repair.warnings.filter(w => w.includes("原帧复核未完成")).length,0);
-    assert.equal(await readFile(path.join(repair.directory, "本次分析规则.txt"), "utf8"), rule);
+    assert.equal(await readFile(path.join(repair.directory, "本次分析规则.txt"), "utf8"), commonContentSafetyInstructions + "\n" + rule);
     assert.match(await readFile(repair.reportPath, "utf8"), /需要回放确认/);
     const structured = JSON.parse(await readFile(path.join(repair.directory, "repair-report.json"), "utf8"));
     assert.equal(structured.schemaVersion, 2);

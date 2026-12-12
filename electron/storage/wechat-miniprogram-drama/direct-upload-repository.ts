@@ -33,6 +33,8 @@ function readTask(row: WechatMiniProgramDirectUploadTaskRow): WechatMiniProgramD
     dramaName: row.dramaName,
     shareText: row.shareText,
     shareKey: row.shareKey,
+    miniProgramId: row.miniProgramId ?? undefined,
+    miniProgramName: row.miniProgramName ?? undefined,
     state: row.state,
     inferredEpisodeCount: row.inferredEpisodeCount ?? undefined,
     episodeIndexes,
@@ -52,6 +54,8 @@ function readTask(row: WechatMiniProgramDirectUploadTaskRow): WechatMiniProgramD
 function writeParams(task: WechatMiniProgramDirectUploadTask) {
   return {
     ...task,
+    miniProgramId: task.miniProgramId ?? null,
+    miniProgramName: task.miniProgramName ?? null,
     inferredEpisodeCount: task.inferredEpisodeCount ?? null,
     episodeIndexesJson: task.episodeIndexes ? JSON.stringify(task.episodeIndexes) : null,
     localPath: task.localPath ?? null,
@@ -106,6 +110,8 @@ export class WechatMiniProgramDirectUploadTaskRepository {
     dramaName: string
     shareText: string
     shareKey: string
+    miniProgramId: string
+    miniProgramName: string
   }): WechatMiniProgramDirectUploadTask {
     const now = new Date().toISOString()
     const queueOrderRow = this.database.prepare(`
@@ -119,6 +125,8 @@ export class WechatMiniProgramDirectUploadTaskRepository {
       dramaName: input.dramaName,
       shareText: input.shareText,
       shareKey: input.shareKey,
+      miniProgramId: input.miniProgramId,
+      miniProgramName: input.miniProgramName,
       state: "queued",
       uploadCompletedCount: 0,
       uploadTotalCount: 0,
@@ -128,6 +136,10 @@ export class WechatMiniProgramDirectUploadTaskRepository {
     }
     this.insertOrReplace(task)
     return task
+  }
+
+  createMany(inputs: Parameters<WechatMiniProgramDirectUploadTaskRepository["create"]>[0][]): WechatMiniProgramDirectUploadTask[] {
+    return this.database.transaction(() => inputs.map(input => this.create(input)))()
   }
 
   update(
@@ -185,12 +197,12 @@ export class WechatMiniProgramDirectUploadTaskRepository {
   private insertOrReplace(task: WechatMiniProgramDirectUploadTask): void {
     this.database.prepare(`
       INSERT INTO wechat_miniprogram_direct_upload_tasks (
-        id, queue_order, drama_name, share_text, share_key, state,
+        id, queue_order, drama_name, share_text, share_key, state, mini_program_id, mini_program_name,
         inferred_episode_count, episode_indexes_json, local_path,
         upload_completed_count, upload_total_count, upload_account_label,
         error, retry_count, created_at, updated_at, started_at, finished_at
       ) VALUES (
-        @id, @queueOrder, @dramaName, @shareText, @shareKey, @state,
+        @id, @queueOrder, @dramaName, @shareText, @shareKey, @state, @miniProgramId, @miniProgramName,
         @inferredEpisodeCount, @episodeIndexesJson, @localPath,
         @uploadCompletedCount, @uploadTotalCount, @uploadAccountLabel,
         @error, @retryCount, @createdAt, @updatedAt, @startedAt, @finishedAt
@@ -200,6 +212,8 @@ export class WechatMiniProgramDirectUploadTaskRepository {
         drama_name=excluded.drama_name,
         share_text=excluded.share_text,
         share_key=excluded.share_key,
+        mini_program_id=excluded.mini_program_id,
+        mini_program_name=excluded.mini_program_name,
         state=excluded.state,
         inferred_episode_count=excluded.inferred_episode_count,
         episode_indexes_json=excluded.episode_indexes_json,

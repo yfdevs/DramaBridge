@@ -16,6 +16,9 @@
     "check": "tsc --noEmit",
     "test": "tsx --conditions=development --test tests/**/*.test.ts"
   },
+  "dependencies": {
+    "@dramabridge/platform-prompts": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "latest",
     "tsx": "^4.23.12",

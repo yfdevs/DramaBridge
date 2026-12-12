@@ -54,8 +54,8 @@ function errorMessage(error: unknown) {
 function failStage(error: unknown): TencentHuolongTaskFailStage {
   const message = errorMessage(error);
   if (/LOGIN/i.test(message)) return "LOGIN";
-  if (/UPLOAD|FILE|poster|cover|素材|封面|视频/i.test(message)) return "UPLOAD_FILE";
   if (/SUBMIT/i.test(message)) return "SUBMIT";
+  if (/UPLOAD|FILE|VIDEO|EPISODE|MATERIAL|poster|cover|素材|封面|视频/i.test(message)) return "UPLOAD_FILE";
   if (/FORM|FIELD|RADIO|OPTION|THEME_DROPDOWN|THEME_NOT_SELECTED/i.test(message)) return "FILL_FORM";
   return "OTHER";
 }
@@ -78,10 +78,10 @@ async function ensureResource(
         resourceName: task.originalTitle,
         localEpisodeVideoRoot: materialRoot(options),
         episodeCount: task.playlet.episodeCount,
-        requiredPosterImages: 1,
+        // Tencent covers are generated from the episodes being uploaded.
+        requiredPosterImages: 0,
         downloadAssetMaterials: true,
         discoverProofs: "production",
-        posterFallback: { title: task.playlet.title, summary: task.playlet.summary },
       });
     } catch (error) {
       lastError = error;

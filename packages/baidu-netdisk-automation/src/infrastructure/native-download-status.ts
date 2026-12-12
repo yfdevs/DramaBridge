@@ -4,19 +4,20 @@ export type NativeTask = {
 };
 
 /** Client versions return an array, JSON text, or an empty string with count=0. */
-export function decodeNativeDownloadTasks(payload: { errorNo?: unknown; items?: unknown; count?: unknown } | undefined): NativeTask[] {
+export function decodeNativeDownloadTasks(payload: { errorNo?: unknown; items?: unknown; count?: unknown; active?: boolean } | undefined): NativeTask[] {
   if (!payload || Number(payload.errorNo) !== 0) throw new Error("客户端下载任务列表暂不可用");
   let items = payload.items;
   if (typeof items === "string") {
-    if (!items.trim() && Number(payload.count) === 0) return [];
-    try { items = JSON.parse(items); } catch { throw new Error("客户端下载任务列表格式不可用"); }
+    try { items = !items.trim() && Number(payload.count) === 0 ? [] : JSON.parse(items); }
+    catch { throw new Error("客户端下载任务列表格式不可用"); }
   }
   let tasks = Array.isArray(items) ? items : (items as { tasks?: unknown } | undefined)?.tasks;
   if (typeof tasks === "string") {
-    if (!tasks.trim() && Number(payload.count) === 0) return [];
-    try { tasks = JSON.parse(tasks); } catch { throw new Error("客户端下载任务列表格式不可用"); }
+    try { tasks = !tasks.trim() && Number(payload.count) === 0 ? [] : JSON.parse(tasks); }
+    catch { throw new Error("客户端下载任务列表格式不可用"); }
   }
   if (!Array.isArray(tasks) || tasks.some(task => !task || typeof task !== "object")) throw new Error("客户端下载任务列表格式不可用");
+  if (!tasks.length && payload.active) throw new Error("网盘仍有下载或排队任务，但返回了空列表，暂时无法确认进度");
   return tasks;
 }
 

@@ -49,6 +49,7 @@ export type BaiduNetdiskConfig = {
 
 type BaiduNetdiskStore = {
   config: Partial<BaiduNetdiskConfig> & Record<string, string | undefined>;
+  lastDetectedPath: string;
 };
 
 type BaiduNetdiskCdpStatus = {
@@ -346,6 +347,27 @@ async function ensureDownloadDiskSpace(directories: string[], minimumBytes = 102
 
 let baiduRiskBlockedUntil = 0;
 
+async function runBaiduOperation<T>(label: string, operation: () => Promise<T>): Promise<T> {
+  baiduNetdiskLogger("netdisk").info("Netdisk operation started", { action: label });
+  try {
+    if (Date.now() < baiduRiskBlockedUntil) {
+      throw new Error("[BAIDU_NETDISK_RISK_CONTROL] 百度网盘自动操作暂停中，请在客户端完成验证后稍后手动重试");
+    }
+    return await operation();
+  } catch (error) {
+    if (String(error).includes("BAIDU_NETDISK_RISK_CONTROL")) {
+      // Rejected operations must not extend the existing cooldown.
+      if (Date.now() >= baiduRiskBlockedUntil) baiduRiskBlockedUntil = Date.now() + 60_000;
+      baiduNetdiskLogger("netdisk").warn("Baidu risk control paused automatic operations", {
+        action: label, blockedUntil: new Date(baiduRiskBlockedUntil).toISOString(),
+      });
+    }
+    throw error;
+  } finally {
+    baiduNetdiskLogger("netdisk").info("Netdisk operation finished", { action: label });
+  }
+}
+
 function runBaiduCdpOperationExclusive<T>(label: string, operation: () => Promise<T>): Promise<T> {
   queuedBaiduCdpOperations += 1;
   const queuePosition = queuedBaiduCdpOperations;
@@ -359,28 +381,8 @@ function runBaiduCdpOperationExclusive<T>(label: string, operation: () => Promis
   const previous = baiduCdpOperationTail;
   const current = previous
     .catch(() => undefined)
-    .then(async () => {
-      baiduNetdiskLogger("netdisk").info("Netdisk operation started", { action: label });
-      try {
-        if (Date.now() < baiduRiskBlockedUntil) {
-          throw new Error("[BAIDU_NETDISK_RISK_CONTROL] 百度网盘自动操作暂停中，请在客户端完成验证后稍后手动重试");
-        }
-        return await operation();
-      } catch (error) {
-        if (String(error).includes("BAIDU_NETDISK_RISK_CONTROL")) {
-          // Preserve the first cooldown instead of extending it for every
-          // queued cleanup/task that is rejected without issuing a request.
-          if (Date.now() >= baiduRiskBlockedUntil) baiduRiskBlockedUntil = Date.now() + 60_000;
-          baiduNetdiskLogger("netdisk").warn("Baidu risk control paused automatic operations", {
-            action: label, blockedUntil: new Date(baiduRiskBlockedUntil).toISOString(),
-          });
-        }
-        throw error;
-      } finally {
-        queuedBaiduCdpOperations = Math.max(0, queuedBaiduCdpOperations - 1);
-        baiduNetdiskLogger("netdisk").info("Netdisk operation finished", { action: label });
-      }
-    });
+    .then(() => runBaiduOperation(label, operation))
+    .finally(() => { queuedBaiduCdpOperations = Math.max(0, queuedBaiduCdpOperations - 1); });
   baiduCdpOperationTail = current.then(
     () => undefined,
     () => undefined,
@@ -394,6 +396,7 @@ function getStore() {
       name: "baidu-netdisk-config",
       defaults: {
         config: defaultBaiduNetdiskConfig,
+        lastDetectedPath: "",
       },
     });
   }
@@ -425,6 +428,9 @@ function readConfig() {
 }
 
 function writeConfig(config: BaiduNetdiskConfig) {
+  if (config.executablePath !== readConfig().executablePath) {
+    pendingDiscovery?.abort(new Error("安装目录已更改，已停止本次查找"));
+  }
   getStore().set("config", config);
 }
 
@@ -788,10 +794,13 @@ async function importBaiduNetdiskRuntimePackage() {
     checkBaiduNetdiskCdpStatus: (options: {
       port: number;
       executablePath?: string;
+      lastDetectedPath?: string;
     }) => Promise<BaiduNetdiskCdpStatus>;
     startBaiduNetdiskCdp: (options: {
       port: number;
       executablePath?: string;
+      lastDetectedPath?: string;
+      discoverySignal?: AbortSignal;
       restart?: boolean;
       launcherCacheDir?: string;
     }) => Promise<BaiduNetdiskLaunchResult>;
@@ -867,6 +876,8 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
       action: "pause" | "resume" | "delete";
       expectedDownloadRoot?: string;
       matchAllInDownloadRoot?: boolean;
+      assertCurrent?: () => void;
+      commandTimeoutMs?: number;
     }) => Promise<boolean>;
   };
   runtime.configureBaiduNetdiskAutomationLogging({
@@ -876,13 +887,21 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
   return runtime;
 }
 
+function clientOptions(config: BaiduNetdiskConfig) {
+  return {
+    port: cdpPort(config),
+    executablePath: config.executablePath || undefined,
+    lastDetectedPath: getStore().get("lastDetectedPath"),
+  };
+}
+
 let cachedStatus: { key: string; read: () => Promise<BaiduNetdiskCdpStatus> } | undefined;
 async function status() {
   const config = readConfig();
   const key = JSON.stringify([config.debugPort, config.executablePath]);
   if (!cachedStatus || cachedStatus.key !== key) cachedStatus = { key, read: createAsyncCache(async () => {
     const { checkBaiduNetdiskCdpStatus } = await importBaiduNetdiskRuntimePackage();
-    return checkBaiduNetdiskCdpStatus({ port: cdpPort(config), executablePath: config.executablePath || undefined });
+    return checkBaiduNetdiskCdpStatus(clientOptions(config));
   }, 2_000) };
   return cachedStatus.read();
 }
@@ -896,28 +915,44 @@ async function controlDownloadTask(targetName: string, action: "pause" | "resume
 }
 
 let pendingCdpStart: ReturnType<typeof startCdpOnce> | undefined;
+let pendingDiscovery: AbortController | undefined;
 
 function startCdp(restart: boolean) {
   // Startup, the connection dialog and external API share the same client.
   // Overlapping launches can otherwise terminate each other's new process.
   if (pendingCdpStart) return pendingCdpStart;
-  pendingCdpStart = startCdpOnce(restart).finally(() => { pendingCdpStart = undefined; });
+  pendingDiscovery = new AbortController();
+  pendingCdpStart = startCdpOnce(restart, pendingDiscovery.signal).finally(() => {
+    pendingCdpStart = undefined;
+    pendingDiscovery = undefined;
+    cachedStatus = undefined;
+  });
   return pendingCdpStart;
 }
 
-async function startCdpOnce(restart: boolean) {
+async function startCdpOnce(restart: boolean, discoverySignal: AbortSignal) {
   const config = readConfig();
   const { startBaiduNetdiskCdp } = await importBaiduNetdiskRuntimePackage();
 
   cachedStatus = undefined;
-  return startBaiduNetdiskCdp({
-    port: cdpPort(config),
-    executablePath: config.executablePath || undefined,
+  const options = clientOptions(config);
+  const result = await startBaiduNetdiskCdp({
+    ...options,
+    discoverySignal,
     restart,
     // Client runtime files belong to app data, independently of the material disk.
     // Keep the Mac client profile stable across task/run-data directory changes.
     launcherCacheDir: process.platform === "darwin" ? undefined : path.join(app.getPath("userData"), "baidu-netdisk", "cdp-launchers"),
-  }).finally(() => { cachedStatus = undefined; });
+  });
+  // This is a hint for the next launch, never a manual override.
+  if (!config.executablePath && result.executablePath && options.lastDetectedPath !== result.executablePath) {
+    try {
+      getStore().set("lastDetectedPath", result.executablePath);
+    } catch (error) {
+      baiduNetdiskLogger("netdisk").warn("百度网盘已连接，未能记住安装位置", { error });
+    }
+  }
+  return result;
 }
 
 export async function ensureBaiduNetdiskCdpReadyOnStartup() {
@@ -937,6 +972,9 @@ export async function ensureBaiduNetdiskCdpReadyOnStartup() {
     };
   }
 
+  // A busy renderer can miss a component probe while its downloads continue.
+  // Never terminate a client whose automation endpoint is already reachable.
+  if (currentStatus.cdpRunning) return { action: "recheck" as const, status: currentStatus };
   const launchResult = await startCdp(currentStatus.appRunning);
 
   return {
@@ -1144,14 +1182,23 @@ export function findKuaishouRecreationDownloadedSource(task: { shareText: string
 export const getBaiduNetdiskApiStatus = () => status();
 export const startBaiduNetdiskApiCdp = () => startCdp(false);
 
-export async function controlExternalBaiduNetdiskDownload(request: { shareText: string; resourceName: string }, action: "pause" | "resume", requesterPlatform = "external-api") {
+export async function controlExternalBaiduNetdiskDownload(
+  request: { shareText: string; resourceName: string },
+  action: "pause" | "resume",
+  requesterPlatform = "external-api",
+  assertCurrent?: () => void,
+) {
   const record = getExternalBaiduNetdiskDownloadRecord(request, requesterPlatform);
   if (!record) throw new Error("下载尚未开始，暂时无法控制");
   assertDisposableBaiduDownloadDir(record.downloadDir);
   const runtime = await importBaiduNetdiskDownloadRuntimePackage();
-  return runBaiduCdpOperationExclusive(`external-api:${action}`, () => runtime.controlBaiduNetdiskDownloadTask({
+  // The desktop bridge has a 35s reply deadline. The native queue already
+  // serializes its controls and status reads, independently of cloud transfers.
+  const desktop = requesterPlatform === "youtube-drama";
+  const runControl = desktop ? runBaiduOperation : runBaiduCdpOperationExclusive;
+  return runControl(`external-api:${action}`, () => runtime.controlBaiduNetdiskDownloadTask({
     port: cdpPort(), targetName: record.resourceName, action, expectedDownloadRoot: record.downloadDir,
-    matchAllInDownloadRoot: true,
+    matchAllInDownloadRoot: true, assertCurrent, commandTimeoutMs: desktop ? 8_000 : undefined,
   }));
 }
 
@@ -1421,7 +1468,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
               aiPosterLogger.warn("第一集下载失败，使用横图生成竖封面", { error: readableError(downloadError) });
             }
           }
-          if (!firstEpisode && !landscapeReferenceFile) throw new Error("AI 封面生成未找到第一集视频");
+          if (!firstEpisode && !landscapeReferenceFile) throw new Error("AI 封面生成未找到第一集视频", { cause: error });
           const poster = await ensureAiPoster({
             client: createConfiguredAiClient(),
             model: getConfiguredAiImageModel(),

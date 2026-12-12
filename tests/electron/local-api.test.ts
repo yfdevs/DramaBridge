@@ -448,7 +448,32 @@ test("only trusted bridge metadata selects YouTube material placement", async ()
   manager.close();
 });
 
-test("two download slots refill immediately while the other download is still running", async (t) => {
+test("a queued native control cannot run after the bridge expires or its download finishes", async t => {
+  let release!: () => void;
+  const transfer = new Promise<void>(resolve => { release = resolve; });
+  const manager = new ExternalDownloads(new MemoryTasks(), async () => { await transfer; return {}; });
+  t.after(() => { release(); manager.close(); });
+  const task = manager.submit(request, "youtube-drama").task;
+  await until(() => manager.get(task.taskId).status === "running");
+  const pending: Array<() => void> = [];
+  const handler = createExternalDownloadRoutes({
+    manager: () => manager, status: async () => ({}), start: async () => ({}), progress: () => ({}),
+    control: async (_task, _action, assertCurrent) => { pending.push(assertCurrent); return true; },
+  });
+  const controller = new AbortController();
+  for (const action of ["resume", "pause"]) {
+    await handler({method: "POST", url: new URL(`http://localhost${prefix}/${task.taskId}/${action}`),
+      body: {}, signal: action === "resume" ? controller.signal : new AbortController().signal});
+  }
+  pending[0]();
+  controller.abort();
+  assert.throws(pending[0], { name: "AbortError" });
+  release();
+  await until(() => manager.get(task.taskId).status === "completed");
+  assert.throws(pending[1], { code: "TASK_NOT_RUNNING" });
+});
+
+test("five download slots refill immediately while the other four downloads are still running", async (t) => {
   const entered: string[] = [];
   const release = new Map<string, () => void>();
   const manager = new ExternalDownloads(
@@ -461,7 +486,7 @@ test("two download slots refill immediately while the other download is still ru
     undefined,
     1000,
     () => true,
-    2,
+    5,
   );
   t.after(() => {
     for (const done of release.values()) done();
@@ -476,12 +501,12 @@ test("two download slots refill immediately while the other download is still ru
         resourceName: `parallel-${i}`,
       }).task,
   );
-  await until(() => entered.length === 2);
-  assert.deepEqual(entered, ["parallel-0", "parallel-1"]);
+  await until(() => entered.length === 5);
+  assert.deepEqual(entered, ["parallel-0", "parallel-1", "parallel-2", "parallel-3", "parallel-4"]);
   release.get("parallel-0")!();
-  await until(() => entered.length === 3);
+  await until(() => entered.length === 6);
   assert.equal(manager.get(tasks[1].taskId).status, "running");
-  assert.equal(entered[2], "parallel-2");
+  assert.equal(entered[5], "parallel-5");
   for (let i = 1; i < 6; i++) {
     await until(() => release.has(`parallel-${i}`));
     release.get(`parallel-${i}`)!();

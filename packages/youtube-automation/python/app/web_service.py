@@ -13,7 +13,7 @@ import time
 import uuid
 from collections import deque
 from contextlib import nullcontext, contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -26,7 +26,8 @@ from task_timings import transition, update_timings
 from task_workspaces import TaskWorkspaces
 from merge_plan import MERGE_PIPELINE_VERSION
 from project_paths import ROOT, credential_path, prepare_layout
-from pipeline_failure import PipelineFailure, describe_failure, parse_failure
+from pipeline_failure import (AUTO_RETRY_DELAYS, PipelineFailure, can_retry_task,
+                              describe_failure, parse_failure, failure_evidence)
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -141,6 +142,10 @@ class Store:
                 db.execute("ALTER TABLE tasks ADD COLUMN download_generation TEXT")
             if "timings" not in columns:
                 db.execute("ALTER TABLE tasks ADD COLUMN timings TEXT NOT NULL DEFAULT '{}'")
+            if "auto_retry_count" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN auto_retry_count INTEGER NOT NULL DEFAULT 0")
+            if "retry_at" not in columns:
+                db.execute("ALTER TABLE tasks ADD COLUMN retry_at TEXT")
 
     @contextmanager
     def connect(self):
@@ -254,19 +259,28 @@ class Store:
         legacy_exit = re.search(r'程序退出[，,]?\s*代码\s*(-?\d+)', item.get('error') or '')
         session_failure = '上传会话无法恢复' in (item.get('error') or '')
         previous_failure = (item['progress'] or {}).get('failure') or {}
-        if item['status'] == 'failed' and previous_failure.get('code') in ('PROCESS_FAILED', 'QUOTA_EXCEEDED'):
+        legacy_bridge_timeout = (previous_failure.get('code') == 'OPERATION_TIMEOUT'
+                                 and '桌面桥接请求超时' in (previous_failure.get('detail') or ''))
+        if item['status'] == 'failed' and (legacy_bridge_timeout or previous_failure.get('code') in (
+                'PROCESS_FAILED', 'QUOTA_EXCEEDED', 'NETWORK_ERROR')):
             latest = (item.get('logs') or '').rsplit('开始 / 恢复任务', 1)[-1]
             progress = item['progress'] or {}
-            classified = describe_failure(previous_failure.get('detail', '') + '\n' + latest,
+            evidence = previous_failure.get('detail') or failure_evidence(latest)
+            missing_network_evidence = (not evidence and previous_failure.get('code') == 'NETWORK_ERROR'
+                                        and 'Google' in previous_failure.get('title', ''))
+            classified = describe_failure(evidence,
                                           previous_failure.get('stage') or progress.get('stage'),
                                           previous_failure.get('exitCode'))
-            if classified['code'] == 'UPLOAD_DAILY_QUOTA_EXCEEDED':
+            if missing_network_evidence or classified['code'] in ('NETDISK_BRIDGE_TIMEOUT', 'UPLOAD_DAILY_QUOTA_EXCEEDED', 'MEDIA_PROBE_TIMEOUT', 'MEDIA_PROCESS_TIMEOUT', 'MEDIA_INPUT_CHANGED',
+                                      'BROWSER_FORM_ERROR', 'OPERATION_TIMEOUT', 'FILE_NOT_FOUND', 'FILE_ACCESS_DENIED') or (
+                    previous_failure.get('code') == 'NETWORK_ERROR' and evidence and classified['code'] in (
+                        'PROCESS_FAILED', 'NETWORK_ERROR', 'MEDIA_INVALID', 'DISK_FULL', 'DEPENDENCY_MISSING')):
                 item['error'] = classified['title']
                 item['progress'] = {**progress, 'failure': classified}
         if item['status'] == 'failed' and (legacy_exit or session_failure) and not (item['progress'] or {}).get('failure'):
             latest = (item.get('logs') or '').rsplit('开始 / 恢复任务', 1)[-1]
             progress = item['progress'] or {}
-            failure = describe_failure(item['error'] if session_failure else latest,
+            failure = describe_failure(item['error'] if session_failure else failure_evidence(latest),
                                        'uploading' if session_failure else progress.get('stage'),
                                        int(legacy_exit[1]) if legacy_exit else None)
             item['error'] = failure['title']
@@ -339,16 +353,17 @@ class Store:
     def claim(self, finishing=()):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            at = now()
             exclude = ' AND id NOT IN (' + ','.join('?' for _ in finishing) + ')' if finishing else ''
             row = db.execute("""SELECT * FROM tasks AS candidate WHERE status='queued'
+                AND (retry_at IS NULL OR retry_at <= ?)
                 AND NOT EXISTS (SELECT 1 FROM tasks AS active
                     WHERE active.status IN ('downloading','waiting','processing','uploading')
                     AND json_extract(active.payload, '$.resourceName') = json_extract(candidate.payload, '$.resourceName'))
-                """ + exclude + " ORDER BY seq LIMIT 1", tuple(finishing)).fetchone()
+                """ + exclude + " ORDER BY seq LIMIT 1", (at, *finishing)).fetchone()
             if row:
-                at = now()
                 timings = transition(json.loads(row['timings']), 'queued', at)
-                db.execute("UPDATE tasks SET status='waiting', progress=?, updated=?,timings=? WHERE id=?",
+                db.execute("UPDATE tasks SET status='waiting', retry_at=NULL, progress=?, updated=?,timings=? WHERE id=?",
                            (json.dumps({"stage": "preparing", "message": "检查本地素材并恢复任务"}), at, json.dumps(timings), row["id"]))
         return self.get(row["id"]) if row else None
 
@@ -370,6 +385,10 @@ class Store:
                         "delete": {"queued", "paused", "completed", "failed", "cancelled", *ACTIVE}}.get(action)
             if expected is None or row[0] not in expected:
                 raise ValueError("当前状态不支持此操作，请刷新任务状态后重试")
+            if action == 'retry':
+                db.execute('UPDATE tasks SET auto_retry_count=0,retry_at=NULL,progress=NULL WHERE id=?', (task_id,))
+            elif action in ('cancel', 'delete'):
+                db.execute('UPDATE tasks SET retry_at=NULL WHERE id=?', (task_id,))
             if action == 'retry' and time.time() - datetime.fromisoformat(row['updated']).timestamp() > 86400:
                 db.execute('UPDATE tasks SET local_path=NULL,remote_id=NULL,remote_base=NULL,remote_paused=0,'
                            'progress=NULL,download_generation=? WHERE id=?', (uuid.uuid4().hex, task_id))
@@ -398,7 +417,7 @@ class Netdisk:
             except (ValueError, OSError):
                 raise RuntimeError(f"百度接口 HTTP {exc.code}") from exc
             error = result.get("error", {})
-            raise RuntimeError(f"{error.get('code', exc.code)}: {error.get('message', '百度接口请求失败')}") from exc
+            raise RuntimeError(f"百度接口 HTTP {exc.code} {error.get('code', '')}: {error.get('message', '百度接口请求失败')}") from exc
         if not result.get("success"):
             raise RuntimeError(result.get("error", {}).get("message", "百度接口返回失败"))
         return result.get("data", {})
@@ -478,10 +497,10 @@ class Worker:
         self.current_id = None
         self.current_abort = threading.Event()
         self.children = {}
-        self.download_gate = StageSlots(2)
+        self.download_gate = StageSlots(5)
         self.pipeline_gate = StageSlots(5)
-        self.upload_gate = StageSlots(5)
-        self.separation_gate = StageSlots(1)
+        self.upload_gate = StageSlots(3)
+        self.separation_gate = StageSlots(2)
         self.held_gate = None
         self.remote_control_locks = {}
 
@@ -659,16 +678,25 @@ class Worker:
         base = task["remote_base"] or self.store.settings()["netdiskUrl"]
         self.store.update(task["id"], remote_base=base)
         client = self.client_factory(base)
-        waiting_logged = False
-        evaluate_retries = 0
+        resume_rechecked = False
+        stopping_polls = 0
         missing_material_retries = 0
         missing_task_retries = 0
-        # Also reconcile legacy/interrupted runs whose local pause marker was lost.
-        resume_pending = bool(task.get('remote_id'))
+        # Reconcile legacy pauses, but a lost status reply alone does not mean the transfer was paused.
+        resume_pending = bool(task.get('remote_id')) and not task.get('auto_retry_count')
+
+        def retry_remote():
+            restarted = client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
+            task['_retry_remote'] = False
+            # The desktop manager starts the replacement itself, including native reuse.
+            # Older servers may acknowledge without returning the new state.
+            return (bool(task.get('remote_paused')) or not isinstance(restarted, dict)
+                    or restarted.get('status') not in {'queued', 'running', 'completed'})
+
         deadline = time.monotonic() + payload["timeoutSeconds"] + 300
         while not self.halted(task):
             if time.monotonic() > deadline:
-                raise RuntimeError("等待百度接口超过下载时限，请检查客户端后重试；原下载编号已保留")
+                raise TimeoutError("等待百度接口超过下载时限，请检查客户端后重试；原下载编号已保留")
             try:
                 if task["remote_id"]:
                     remote = client.call("/baidu-netdisk/downloads/" + task["remote_id"])
@@ -686,12 +714,19 @@ class Worker:
                     self.store.update(task["id"], remote_id=remote["taskId"])
                 current = self.store.get(task['id'])
                 resume_pending = resume_pending or bool(current and current.get('remote_paused'))
+                if remote['status'] in {'queued', 'running'}:
+                    task['_retry_remote'] = False
                 if remote['status'] == 'running' and resume_pending:
                     with self.remote_control_lock(task['id']):
                         if self.halted(task):
                             return None
                         try:
                             client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/resume', {})
+                        except (URLError, TimeoutError, ConnectionError):
+                            # A lost resume reply is ambiguous. Poll the same ID once before retrying.
+                            if resume_rechecked:
+                                raise
+                            resume_rechecked = True
                         except RuntimeError as exc:
                             # Queue state can change between GET and POST. Keep intent
                             # until the restarted API attempt is actually running.
@@ -705,7 +740,6 @@ class Worker:
                 with self.process_lock:
                     if self.halted(task):
                         return None
-                    waiting_logged = False
                     if remote['status'] == 'queued':
                         self.store.update(task['id'], status='waiting', error=None,
                                           progress={'stage': 'waiting_download', 'message': '已提交网盘任务，等待开始下载'})
@@ -748,53 +782,29 @@ class Worker:
                     if '[download-task-missing]' in message:
                         if missing_task_retries >= 2:
                             raise RuntimeError('[download-task-missing] 客户端未创建下载记录，自动恢复2次后仍不存在；请检查百度网盘登录和下载目录后重试')
-                        client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
+                        resume_pending = retry_remote()
                         missing_task_retries += 1
                         self.store.log(task['id'], f'客户端没有对应下载记录，正在恢复原网盘任务（{missing_task_retries}/2）\n')
-                        resume_pending = True
-                        task['_retry_remote'] = False
                         continue
-                    if 'Runtime.evaluate' in message and ('超时' in message or 'timeout' in message.lower()):
-                        if evaluate_retries >= 3:
-                            raise RuntimeError('DramaBridge 网盘脚本 Runtime.evaluate 连续超时，已停止自动恢复；'
-                                               '请检查网盘客户端响应和登录状态，并更新 DramaBridge 的脚本超时设置')
-                        evaluate_retries += 1
-                        delay = 10 * 2 ** (evaluate_retries - 1)
-                        self.store.log(task['id'], f'网盘脚本超时，{delay} 秒后恢复原下载任务（{evaluate_retries}/3）\n')
-                        self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复', progress={'stage': 'waiting'})
-                        if self.stop.wait(delay) or self.halted(task):
-                            return None
-                        client.call('/baidu-netdisk/downloads/' + task['remote_id'] + '/retry', {})
-                        resume_pending = True
-                        task['_retry_remote'] = False
-                        continue
-                    # Retry only when explicitly requested via our failed-task retry action.
-                    if task.get("_retry_remote") or status == "interrupted":
-                        client.call("/baidu-netdisk/downloads/" + task["remote_id"] + "/retry", {})
-                        resume_pending = True
-                        task["_retry_remote"] = False
-                        self.store.log(task["id"], "已恢复百度下载任务\n")
+                    if status == 'interrupted':
+                        message = '[DOWNLOAD_INTERRUPTED] ' + message
+                    elif status == 'timed_out':
+                        message = '下载任务已超时 ' + message
+                    message = message or f'下载失败：{status}'
+                    # Network loss while polling can hide a new permanent failure.
+                    if task.get('_retry_remote') and (
+                            not task.get('auto_retry_count') or can_retry_task(describe_failure(message, 'downloading'), None)):
+                        resume_pending = retry_remote()
+                        self.store.log(task["id"], "网盘已接受重试请求，正在查询原任务进度\n")
                     else:
-                        raise RuntimeError((remote.get("error") or {}).get("message", f"下载失败：{status}"))
-            except (URLError, TimeoutError, ConnectionError, OSError) as exc:
-                self.store.update(task["id"], status="waiting", error="等待百度网盘接口恢复连接", progress={'stage': 'waiting'})
-                if not waiting_logged:
-                    self.store.log(task["id"], f"百度接口暂不可用，将自动重连：{exc}\n")
-                    waiting_logged = True
+                        raise RuntimeError(message)
             except RuntimeError as exc:
-                if 'Runtime.evaluate' in str(exc) and ('超时' in str(exc) or 'timeout' in str(exc).lower()):
-                    if evaluate_retries >= 3:
-                        raise RuntimeError('DramaBridge 网盘脚本连续超时，请检查网盘客户端响应和登录状态，并更新 DramaBridge 的脚本超时设置') from exc
-                    evaluate_retries += 1
-                    delay = 10 * 2 ** (evaluate_retries - 1)
-                    self.store.update(task['id'], status='waiting', error='等待网盘脚本恢复', progress={'stage': 'waiting'})
-                    self.store.log(task['id'], f'百度接口脚本超时，{delay} 秒后查询原下载任务（{evaluate_retries}/3）\n')
-                    if self.stop.wait(delay):
-                        return None
-                    continue
-                if "TASK_STOPPING" not in str(exc) and "SERVICE_STOPPED" not in str(exc):
+                # Give a previous native operation time to release its slot.
+                if not any(tag in str(exc) for tag in ('TASK_STOPPING', '任务正在结束旧操作')) or stopping_polls >= 2:
                     raise
-                self.store.update(task['id'], status='waiting', error='等待网盘服务恢复', progress={'stage': 'waiting'})
+                stopping_polls += 1
+                self.store.update(task['id'], status='waiting', progress={
+                    'stage': 'waiting_download', 'message': '等待网盘释放上次下载位置'})
             self.stop.wait(self.poll_seconds)
         return None
 
@@ -844,7 +854,7 @@ class Worker:
                         failure['title'] = '账号授权检查未完成'
                         failure['action'] = '检查网络、代理和授权文件后重试；本次未开始视频处理。'
                     raise PipelineFailure(failure)
-            # A failed remote task is retried at most once per explicit local attempt.
+            # Each queue attempt can restart an existing failed download only once.
             task["_retry_remote"] = bool(task["remote_id"])
             local = Path(task["local_path"]) if task["local_path"] else None
             # A pause can land after native completion but before local_path is saved.
@@ -884,14 +894,9 @@ class Worker:
             if not self.halted(task):
                 self.store.update(task["id"], status="completed", error=None, progress={"stage": "completed", "percent": 100})
         except Exception as exc:
-            if not self.halted(task):
-                self.store.log(task["id"], f"任务失败：{exc}\n")
-                current = self.store.get(task['id'])
-                progress = current.get('progress') or {}
-                failure = exc.failure if isinstance(exc, PipelineFailure) else describe_failure(exc, progress.get('stage'))
-                from episode_progress import update_episode_result
-                result = update_episode_result(current.get('result'), {**progress, 'episodeStatus': 'failed'})
-                self.store.update(task["id"], status="failed", error=failure['title'], progress={**progress, 'failure': failure}, result=result)
+            with self.process_lock:
+                if not self.halted(task):
+                    self.fail_attempt(task, exc)
         finally:
             self.release_stage()
             finished = self.store.get(task['id'])
@@ -910,6 +915,34 @@ class Worker:
             with self.process_lock:
                 if self.current_id == task["id"]:
                     self.current_id = None
+
+    def fail_attempt(self, task, exc):
+        from episode_progress import update_episode_result
+        current = self.store.get(task['id'])
+        progress = current.get('progress') or {}
+        failure = dict(exc.failure) if isinstance(exc, PipelineFailure) else describe_failure(exc, progress.get('stage'))
+        failure.setdefault('stage', progress.get('stage'))
+        count = current['auto_retry_count']
+        retryable = not task.get('_episode_problem') and can_retry_task(failure, task['payload'].get('uploadMethod'))
+        if retryable and count < len(AUTO_RETRY_DELAYS):
+            delay = AUTO_RETRY_DELAYS[count]
+            retry_at = (datetime.fromisoformat(now()) + timedelta(seconds=delay)).isoformat()
+            # Persist the deadline with the queue transition. No sleeping thread or stage permit.
+            waiting = {key: progress[key] for key in ('episodeIndex', 'episodeCount', 'episodeTitle', 'percent',
+                                                       'transferredBytes', 'totalBytes') if key in progress}
+            waiting.update(stage='waiting_retry', retryStage=failure['stage'], message=failure['title'],
+                           retryLimit=len(AUTO_RETRY_DELAYS))
+            result = update_episode_result(current.get('result'), {**waiting, 'episodeStatus': 'queued'})
+            self.store.update(task['id'], status='queued', auto_retry_count=count + 1, retry_at=retry_at,
+                              error=None, progress=waiting, result=result)
+            self.store.log(task['id'], f"[{now()}] {failure['title']}（{failure['code']}），"
+                           f"{delay} 秒后自动重试（{count + 1}/{len(AUTO_RETRY_DELAYS)}）\n")
+            return
+        suffix = f'，已自动重试 {count} 次' if count else ''
+        self.store.log(task['id'], f"任务失败：{failure['title']}{suffix}\n")
+        result = update_episode_result(current.get('result'), {**progress, 'episodeStatus': 'failed'})
+        self.store.update(task['id'], status='failed', error=failure['title'],
+                          progress={**progress, 'failure': failure}, result=result)
 
     def check_browser_credentials(self, task):
         raise ValueError('版权勾选需要部署端浏览器服务，请启动 DramaBridge 服务并在账号管理完成浏览器登录')
@@ -1012,6 +1045,7 @@ class Worker:
             self.stop.wait(0.5)
         progress = None
         failure = None
+        failure_stage = None
         output_tail = deque(maxlen=30)
         next_progress_log = 0
         try:
@@ -1028,7 +1062,7 @@ class Worker:
                     uploading = stage == 'upload'
                     gate = {'upload': self.upload_gate, 'media': self.pipeline_gate, 'separation': self.separation_gate}[stage]
                     wait_stage = 'waiting_upload' if uploading else 'waiting_resources'
-                    message = {'upload': '等待上传位置', 'media': '等待视频处理资源', 'separation': '等待背景音分离位置（同时只处理一个任务）'}[stage]
+                    message = {'upload': '等待上传位置（最多同时 3 个）', 'media': '等待视频处理资源（最多同时 5 个）', 'separation': '等待背景音分离位置（最多同时 2 个）'}[stage]
                     if not self.acquire_stage(task, gate, wait_stage, message):
                         break
                     self.store.update(task['id'], status='uploading' if uploading else 'processing',
@@ -1053,7 +1087,7 @@ class Worker:
                 event = None if line.lstrip().startswith('[') else parse_line(line, progress)
                 if not event:
                     if line.strip():
-                        output_tail.append(line.strip())
+                        output_tail.append(line.rstrip())
                     self.store.log(task["id"], line)
                 elif PREFIX not in line and time.monotonic() >= next_progress_log:
                     parts = [PHASE_NAMES.get(event['stage'], event['stage'])]
@@ -1066,6 +1100,10 @@ class Worker:
                     self.store.log(task['id'], '[进度] ' + '，'.join(parts) + '\n')
                     next_progress_log = time.monotonic() + 15
                 if event:
+                    if event.get('timing') == 'start':
+                        failure_stage = None
+                    elif event.get('timing') == 'finish' and event.get('outcome') == 'failed' and not failure_stage:
+                        failure_stage = event['stage']
                     with self.process_lock:
                         if self.halted(task):
                             break
@@ -1099,8 +1137,9 @@ class Worker:
                         self.job = None
         if code and not self.halted(task):
             if not failure or failure['code'] == 'PROCESS_FAILED':
-                failure = describe_failure('\n'.join(output_tail), (progress or {}).get('stage'), code)
-            failure = {**failure, 'stage': (progress or {}).get('stage', 'preparing'), 'exitCode': code}
+                failure = describe_failure(failure_evidence('\n'.join(output_tail)),
+                                           failure_stage or (progress or {}).get('stage'), code)
+            failure = {**failure, 'stage': failure.get('stage') or failure_stage or (progress or {}).get('stage', 'preparing'), 'exitCode': code}
             raise PipelineFailure(failure)
 
     def shutdown(self):
@@ -1337,6 +1376,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 404)
         except (ValueError, TypeError) as exc:
             self.send_json({"error": str(exc)}, 400)
+        except sqlite3.OperationalError as exc:
+            print(f'本机任务数据库操作失败：{urlsplit(self.path).path}：{exc}', file=sys.stderr, flush=True)
+            self.send_json({"error": f'本机任务数据库暂时不可用：{exc}。请查看实时日志，等待当前数据库操作结束后重试。'}, 503)
         except Exception as exc:
             self.send_json({"error": str(exc)}, 502)
 

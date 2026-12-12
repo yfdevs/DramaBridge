@@ -15,7 +15,7 @@ const entry = path.join(root, "dist-electron/main.js");
 const require = createRequire(import.meta.url);
 
 test(
-  "Baidu setup accepts the install folder and rejects invalid edits without replacing the saved folder",
+  "Baidu setup validates manual paths and returns to automatic discovery without saving a manual override",
   {
     skip: !existsSync(entry),
     timeout: 60_000,
@@ -41,14 +41,18 @@ test(
     import { mkdirSync } from 'node:fs';
     mkdirSync(${JSON.stringify(directory + "/profile")}, { recursive: true });
     app.setPath('userData', ${JSON.stringify(directory + "/profile")});
-    app.on('browser-window-created', (_event, window) => window.hide());
+    app.on('browser-window-created', (_event, window) => {
+      window.hide();
+      window.webContents.setBackgroundThrottling(false);
+    });
     const Store = (await import('electron-store')).default;
     const store = new Store({ name: 'global-app-config' });
     store.set('config.runDataRoot', ${JSON.stringify(directory + "/runs")});
     store.set('config.localMaterialRoot', ${JSON.stringify(directory + "/materials")});
     store.set('config.theme', 'light');
+    store.set('config.baiduNetdiskAutoConnectOnStartup', false);
     const netdisk = new Store({ name: 'baidu-netdisk-config' });
-    netdisk.set('config.executablePath', ${JSON.stringify(directory + "/missing.exe")});
+    netdisk.set('config.executablePath', ${JSON.stringify(path.join(directory, "missing.exe"))});
     netdisk.set('config.debugPort', '65531');
     await import(${JSON.stringify(pathToFileURL(entry).href)});
   `,
@@ -66,10 +70,11 @@ test(
     });
     try {
       const page = await app.firstWindow();
+      page.setDefaultTimeout(15_000);
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.waitForSelector(".app-workspace");
-      await page.getByRole("button", { name: /打开百度网盘 CDP 控制/ }).click();
+      await page.getByRole("button", { name: /^百度网盘：/ }).hover();
       const field = page.getByRole("textbox", { name: "百度网盘安装目录" });
       await field.waitFor();
       // Wait for the initial configuration request before editing the field.
@@ -85,7 +90,7 @@ test(
         };
       }, installation);
       await page.getByRole("button", { name: "选择百度网盘安装目录" }).click();
-      await page.getByText("安装目录已保存，启动文件将自动识别。", { exact: true }).waitFor();
+      await page.getByText("安装目录已保存，启动文件将自动识别", { exact: true }).waitFor();
       assert.equal(await field.inputValue(), installation);
       const config = await page.evaluate(() =>
         (window as unknown as IpcWindow).ipcRenderer.invoke("baidu-netdisk:config:get"),
@@ -99,20 +104,30 @@ test(
       }
       await field.fill(path.join(directory, "不存在"));
       await page.getByRole("button", { name: "保存", exact: true }).click();
-      await page.getByText(/百度网盘安装目录或启动文件不存在/).waitFor();
+      await page.getByText(/^百度网盘安装目录或启动文件不存在/).waitFor();
       const after = await page.evaluate(() =>
         (window as unknown as IpcWindow).ipcRenderer.invoke("baidu-netdisk:config:get"),
       );
       assert.equal(after.config.executablePath, installation);
       await field.fill(`"${installation}"`);
       await page.getByRole("button", { name: "保存", exact: true }).click();
-      await page.getByText("安装目录已保存，启动文件将自动识别。", { exact: true }).waitFor();
+      await page.getByText("安装目录已保存，启动文件将自动识别", { exact: true }).waitFor();
       assert.equal(await field.inputValue(), installation);
+      await page.getByRole("button", { name: "自动查找", exact: true }).click();
+      await page.getByRole("button", { name: "检查连接", exact: true }).waitFor();
+      const automatic = await page.evaluate(() =>
+        (window as unknown as IpcWindow).ipcRenderer.invoke("baidu-netdisk:config:get"),
+      );
+      assert.equal(automatic.config.executablePath, "");
+      assert.equal(await field.inputValue(), "");
+      if (status.supported) {
+        await page.getByText(/已自动找到百度网盘|连接时会自动搜索本机目录/).waitFor();
+      }
       await page.screenshot({ path: path.join(cache, "baidu-install-directory.png") });
       assert.deepEqual(errors, []);
     } finally {
       await app.close();
-      await rm(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   },
 );

@@ -37,8 +37,12 @@ export const TAOBAO_DRAMA_MAX_VIDEOS_PER_BATCH = 100;
 export const TAOBAO_DRAMA_EPISODE_UPLOAD_RETRY_ATTEMPTS = 5;
 export const TAOBAO_DRAMA_MIN_VIDEO_DIMENSION = 1_088;
 export const TAOBAO_DRAMA_MAX_EPISODES_PER_TASK = 1_000;
-export const TAOBAO_DRAMA_COVER_WIDTH = 1_080;
-export const TAOBAO_DRAMA_COVER_HEIGHT = 1_800;
+export const TAOBAO_DRAMA_COVER_MIN_WIDTH = 1_080;
+export const TAOBAO_DRAMA_COVER_MIN_HEIGHT = 1_440;
+// Taobao rounds its crop coordinates. A source exactly at the minimum can
+// produce a crop one pixel too small and leave the crop dialog open.
+export const TAOBAO_DRAMA_COVER_WIDTH = 1_440;
+export const TAOBAO_DRAMA_COVER_HEIGHT = 1_920;
 
 export const TAOBAO_DRAMA_COLLECTION_PROPERTY_TAGS = [
   "校园", "民国", "职场", "都市", "年代", "古代", "宫廷", "乡村", "架空", "荒岛", "末日",

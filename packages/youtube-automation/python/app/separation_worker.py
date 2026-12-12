@@ -5,7 +5,7 @@ import random
 import gc
 from pathlib import Path
 
-from pipeline_events import timed_stage
+from pipeline_events import emit, timed_stage
 from acceleration import worker_device
 
 
@@ -25,6 +25,7 @@ def _separate_with_fallback(separator, wav, device, torch):
     if backend and hasattr(backend, 'empty_cache'):
         backend.empty_cache()
     random.setstate(state)
+    emit('separating', device='cpu', message='GPU 推理未完成，已改用 CPU 重新分离人声')
     return separator.separate_audio_file(wav)
 
 
@@ -104,7 +105,7 @@ def run(wav, out_dir, fast=False):
         separator._model = _vocal_only_model(separator.model)
         print("结果累积：仅人声；每个窗口仍执行完整模型推理", flush=True)
 
-    with timed_stage("separating", message=f"人声分离（{device}）"):
+    with timed_stage("separating", device=device, message=f"人声分离（{device}）"):
         _, sources = _separate_with_fallback(separator, wav, device, torch)
     with timed_stage("saving_audio", message="只保存人声轨"):
         target = out_dir / "htdemucs" / wav.stem / "vocals.wav"

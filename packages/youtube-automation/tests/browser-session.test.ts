@@ -15,6 +15,110 @@ import { applyYoutubeBrowserRights } from "../src/browser-rights.js";
 const channel = "UC" + "a".repeat(22);
 const dashboard = `https://studio.youtube.com/channel/${channel}`;
 
+test("three uploads share a channel with separate tabs; a fourth waits and cancellation returns its slot", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "youtube-upload-parallel-"));
+  const f = fixture(directory);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const entered: unknown[] = [];
+  const jobs: Promise<unknown>[] = [];
+  let cancelled = false;
+  try {
+    await f.manager.start("default");
+    f.pages[0]!.current = dashboard;
+    await f.manager.save("default");
+    f.credentials.set("default", { ...f.credentials.get("default")!, channelId: "", channelKey: "@test" });
+    for (let index = 0; index < 3; index++) {
+      jobs.push(f.manager.withUpload("default", async () => {
+        if (index === 0 && cancelled) throw new Error("task cancelled");
+      }, async page => {
+        entered.push(page);
+        if (index === 0) {
+          while (!cancelled) await new Promise(resolve => setTimeout(resolve, 10));
+          throw new Error("task cancelled");
+        }
+        await hold;
+      }));
+    }
+    const firstResult = assert.rejects(jobs[0]!, /task cancelled/);
+    await waitUntil(() => entered.length === 3);
+    assert.equal(new Set(entered).size, 3);
+    assert.equal(f.pages.flatMap(page => page.navigations).filter(url => url.startsWith("https://www.youtube.com/signin?")).length, 1);
+    assert.equal(f.manager.status("default").busy, true);
+    await assert.rejects(f.manager.forget("default"), /正在执行操作/);
+    let waitingCancelled = false;
+    const waiting = f.manager.withUpload("default", async () => {
+      if (waitingCancelled) throw new Error("waiting cancelled");
+    }, async () => { throw new Error("cancelled upload must not start"); });
+    const waitingResult = assert.rejects(waiting, /waiting cancelled/);
+    jobs.push(f.manager.withUpload("default", async () => {}, async page => {
+      entered.push(page);
+      await hold;
+    }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(entered.length, 3);
+    waitingCancelled = true;
+    await waitingResult;
+    cancelled = true;
+    await firstResult;
+    await waitUntil(() => entered.length === 4);
+    release();
+    await Promise.all(jobs.slice(1));
+    assert.equal(f.manager.status("default").busy, false);
+    assert.equal((entered[0] as {isClosed():boolean}).isClosed(), false);
+  } finally {
+    cancelled = true;
+    release();
+    await Promise.allSettled(jobs);
+    await f.manager.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function waitUntil(check: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(check());
+}
+
+test("uploads in another channel of the same Google login wait without switching identities", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "youtube-upload-channels-"));
+  const f = fixture(directory);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const jobs: Promise<unknown>[] = [];
+  try {
+    await f.manager.start("default");
+    f.pages[0]!.current = dashboard;
+    await f.manager.save("default");
+    const second = "b".repeat(32);
+    const secondChannel = "UC" + "b".repeat(22);
+    f.credentials.set(second, {...f.credentials.get("default")!, channelId: secondChannel, profileId: "default"});
+    let firstStarted = false, secondStarted = false;
+    jobs.push(f.manager.withUpload("default", async () => {}, async () => {
+      firstStarted = true;
+      await hold;
+    }));
+    await waitUntil(() => firstStarted);
+    const pagesBefore = f.pages.length;
+    jobs.push(f.manager.withUpload(second, async () => {}, async (_page, selected) => {
+      assert.equal(selected, secondChannel);
+      secondStarted = true;
+    }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(secondStarted, false);
+    assert.equal(f.pages.length, pagesBefore);
+    release();
+    await Promise.all(jobs);
+    assert.equal(secondStarted, true);
+  } finally {
+    release();
+    await Promise.allSettled(jobs);
+    await f.manager.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("ordinary video settings cannot be mistaken for Content ID controls or saved partially", async () => {
   let saves = 0;
   const missing = {
@@ -531,7 +635,7 @@ test("shared browser tasks queue and cancelled waiting tasks never open or edit 
 test("legacy channel bindings resolve identity through cookies before opening any channel",async()=>{
  const directory=await mkdtemp(path.join(os.tmpdir(),"youtube-direct-legacy-"));const f=fixture(directory);
  try{
-  f.credentials.set("default",{source:"browser",savedAt:new Date().toISOString(),connectionKey:createHash("sha256").update("").digest("hex"),profileId:"default",channelId:channel,channelKey:"@test"});
+  f.credentials.set("default",{source:"browser",savedAt:new Date().toISOString(),connectionKey:createHash("sha256").update("").digest("hex"),profileId:"default",channelId:"",channelKey:"@test"});
   await f.manager.withUpload("default",async()=>{},async(page)=>{
    const opened=f.pages.find(item=>item===page as unknown)!;
    assert.equal(opened.navigations.length,1);

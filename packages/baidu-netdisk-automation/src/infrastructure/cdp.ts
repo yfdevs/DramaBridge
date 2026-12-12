@@ -54,7 +54,7 @@ export class CdpPage {
   private closed = false;
   private consoleListeners = new Set<(message: string) => void>();
 
-  constructor(url: string) {
+  constructor(url: string, private readonly connectTimeoutMs = 10_000) {
     this.socket = new WebSocket(url);
     this.socket.on("message", (data: unknown) => {
       if (this.consoleListeners.size === 0) return;
@@ -116,13 +116,13 @@ export class CdpPage {
       timeout = setTimeout(() => {
         cleanup();
         reject(new Error("CDP WebSocket 连接超时"));
-      }, 10000);
+      }, this.connectTimeoutMs);
 
       this.socket.once("open", onOpen);
       this.socket.once("error", onError);
     });
-    await this.send("Runtime.enable");
-    await this.send("Page.enable").catch(() => undefined);
+    // Command replies (including Runtime.evaluate) do not need event subscriptions.
+    // Runtime.enable also replays console history on each new connection.
   }
 
   close() {
@@ -329,13 +329,13 @@ export function withPageEffect<A, E, R, T extends CdpPageResource = CdpPage>(
   });
 }
 
-export function withPage<T>(target: CdpTarget, run: (page: CdpPage) => Promise<T>) {
+export function withPage<T>(target: CdpTarget, run: (page: CdpPage) => Promise<T>, connectTimeoutMs?: number) {
   return runPromisePreservingFailure(
     withPageEffect(target, (page) =>
       Effect.tryPromise({
         try: () => run(page),
         catch: (error) => error,
-      }),
+      }), (url) => new CdpPage(url, connectTimeoutMs),
     ),
   );
 }

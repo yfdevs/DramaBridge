@@ -70,7 +70,7 @@ test(
       executable = path.join(root, "old-python"),
       trace = path.join(root, "trace");
     const runtime = new YoutubePythonRuntime();
-    const fakePython = `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(process.argv.slice(2))+'\\n');if(process.argv.includes('-c'))console.log(JSON.stringify({version:[3,12,1],executable:process.argv[1]}));else if(process.argv.includes('venv')){const dest=path.join(process.argv.at(-1),'bin');fs.mkdirSync(dest,{recursive:true});fs.copyFileSync(process.argv[1],path.join(dest,'python'));fs.chmodSync(path.join(dest,'python'),0o755);}else if(process.argv.includes('pip'))console.log('dependencies installed');\n`;
+    const fakePython = `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify(process.argv.slice(2))+'\\n');if(process.argv.includes('--plan'))console.log(JSON.stringify({backend:'cpu'}));else if(process.argv.includes('--probe'))console.log(JSON.stringify({device:'cpu',errors:[]}));else if(process.argv.includes('-c'))console.log(JSON.stringify({version:[3,12,1],executable:process.argv[1]}));else if(process.argv.includes('venv')){const dest=path.join(process.argv.at(-1),'bin');fs.mkdirSync(dest,{recursive:true});fs.copyFileSync(process.argv[1],path.join(dest,'python'));fs.chmodSync(path.join(dest,'python'),0o755);}else if(process.argv.includes('pip'))console.log('dependencies installed');\n`;
     await writeFile(
       executable,
       `#!${process.execPath}\nconsole.log(JSON.stringify({version:[3,9,6],executable:process.argv[1]}));\n`,

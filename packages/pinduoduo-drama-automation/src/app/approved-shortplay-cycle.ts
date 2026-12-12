@@ -470,13 +470,16 @@ export async function createDramaAndBindAllUploadedVideos(
   return confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle);
 }
 
-async function syncApprovedUploadRecords(
+export async function syncApprovedUploadRecords(
   page: Page,
   options: PinduoduoDramaRuntimeOptions,
   repository: PinduoduoUploadStore,
 ): Promise<{ cleaned: number; synced: number }> {
   const startedAt = Date.now();
   const pages = await collectApprovedShortplayPages(number => fetchApprovedShortplays(page, options, number), options.signal);
+  // ID discovery must precede upload filtering: an imported task may already
+  // have a topic, or still be under review, in the platform's submitted list.
+  await repository.syncSubmittedApplyIds?.(pages.flatMap(result => result.submittedRecords ?? result.records));
   const records = pages.flatMap(result => result.records);
   const createdIds = pages.flatMap(result => result.createdTopicIds);
   const ids = [...records.flatMap(record => record.id === undefined ? [] : [record.id]), ...createdIds];

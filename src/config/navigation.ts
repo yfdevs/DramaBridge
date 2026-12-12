@@ -329,7 +329,7 @@ const platformNavigationGroups: NavigationGroup[] = [
         icon: Terminal,
       },
       {
-        title: "百度直传",
+        title: "视频集合上传",
         route: "wechat-miniprogram-drama/baidu-upload",
         icon: CloudUpload,
       },

@@ -10,6 +10,7 @@ import {
   youtubeTaskElapsed,
   youtubeTaskPercent,
   youtubeOverallProgress,
+  youtubeRetryLabel,
   youtubeTaskStage,
 } from "./task-progress-data";
 
@@ -21,6 +22,7 @@ export const youtubeStageLabels: Record<string, string> = {
   waiting_download: "等待下载",
   waiting_upload: "等待上传",
   waiting_upload_retry: "等待重试上传",
+  waiting_retry: "等待自动重试",
   waiting: "等待网盘恢复",
   scanning: "扫描素材",
   probing: "分析素材",
@@ -68,7 +70,8 @@ export function YoutubeTaskProgress({
       : null);
   const needsService=!running&&(youtubeActiveStatuses.includes(task.status)||task.status==="queued");
   const active = running&&youtubeActiveStatuses.includes(task.status);
-  const showDetails = active || task.status === "paused" || task.status === "failed";
+  const retry = running ? youtubeRetryLabel(task) : "";
+  const showDetails = active || !!retry || task.status === "paused" || task.status === "failed";
   const percent = youtubeTaskPercent(task);
   const overall = youtubeOverallProgress(task);
   const elapsed = youtubeTaskElapsed(task, running);
@@ -84,7 +87,8 @@ export function YoutubeTaskProgress({
       : undefined;
   const speed = youtubeSpeed(progress?.speedText);
   const failure = youtubeTaskFailure(task);
-  const resolvedStage = youtubeTaskStage(task);
+  const resolvedStage = failure?.stage ?? youtubeTaskStage(task);
+  const downloadMessage = task.status === "downloading" && progress?.stage === "downloading" ? progress.message : undefined;
   const stage =
     resolvedStage && showDetails
       ? `${task.status === "downloading" && (progress?.downloadAttempt ?? 1) > 1 ? "重新下载素材" : youtubeStageLabels[resolvedStage] ?? "处理中"}${progress?.episodeIndex && progress.episodeCount ? ` ${progress.episodeIndex}/${progress.episodeCount} 集` : ""}`
@@ -99,13 +103,15 @@ export function YoutubeTaskProgress({
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result.completedEpisodes ?? 0}/${task.result.episodeCount} 集`
     : undefined;
   if (compact) {
-    const label = needsService?"启动服务后继续":task.status === "failed" ? (failure?.title ?? "处理失败") : stage;
+    const label = needsService ? "启动服务后继续"
+      : task.status === "failed" ? failure?.title ?? "处理失败"
+      : retry ? [retry, progress?.message].filter(Boolean).join(" · ") : downloadMessage || stage;
     return (
       <div
         className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs"
       >
           <OverflowText as="span"
-            title={[stage,episodes,failure?`${failure.reason}\n${failure.action}`:progress?.message,transfer,speed].filter(Boolean).join("\n")}
+            title={[retry,stage,episodes,failure?`${failure.reason}\n${failure.action}`:progress?.message,transfer,speed].filter(Boolean).join("\n")}
             className={`min-w-0 flex-1 truncate ${task.error ? "text-destructive" : "text-muted-foreground"} ${shimmerStage ? "motion-safe:shimmer" : ""}`}
           >
             {label || "—"}
@@ -126,17 +132,25 @@ export function YoutubeTaskProgress({
             className="tabular-nums text-muted-foreground"
             title={task.status === "completed" ? "任务已完成" : "当前阶段进度"}
           >
-            {percent === null ? "等待进度" : `${Number(percent.toFixed(1))}%`}
+            {percent === null ? task.status === "failed" ? "未记录进度" : "等待进度" : `${Number(percent.toFixed(1))}%`}
           </span>
         )}
       </div>
       {needsService&&<p className="mt-2 text-muted-foreground">服务未启动，任务未执行。当前进度为上次记录，启动服务后继续。</p>}
+      {retry && (
+        <p role="status" className="mt-2 text-[var(--youtube-warning-text)]">
+          {progress?.message}，{retry}
+        </p>
+      )}
+      {!!task.auto_retry_count && !task.retry_at && (active || task.status === "failed" || task.status === "completed") && (
+        <p className="mt-2 text-muted-foreground">已自动重试 {task.auto_retry_count} 次</p>
+      )}
       {showProgress && (
         <div
           role="progressbar"
           aria-label={`${task.payload.resourceName}当前阶段进度`}
           aria-valuenow={percent ?? undefined}
-          aria-valuetext={percent === null ? "正在准备，等待进度数据" : undefined}
+          aria-valuetext={percent === null ? task.status === "failed" ? "本次未记录进度" : "正在准备，等待进度数据" : undefined}
           aria-valuemin={0}
           aria-valuemax={100}
           className="mt-2 h-1 overflow-hidden rounded-full bg-muted"
@@ -164,21 +178,22 @@ export function YoutubeTaskProgress({
           ) : null}
         </div>
       )}
-      {active && (progress?.lastAdvanceSeconds ?? 0) >= 30 && (
+      {active && downloadMessage && <p role="status" className="mt-1 text-[var(--youtube-warning-text)]">{downloadMessage}</p>}
+      {active && !downloadMessage && (progress?.lastAdvanceSeconds ?? 0) >= 30 && (
         <p className="mt-1 text-[var(--youtube-warning-text)]">进度暂无变化</p>
       )}
       {showError &&
-        task.error &&
+        failure &&
         (open ? (
           <OverflowText as="button"
             className="mt-1.5 block w-full truncate text-left text-destructive hover:underline"
-            title={task.error}
+            title={`${failure.reason}\n${failure.action}`}
             onClick={open}
           >
-            {task.error}
+            {failure.title}
           </OverflowText>
         ) : (
-          <p className="mt-1.5 break-words text-destructive">{task.error}</p>
+          <p className="mt-1.5 break-words text-destructive">{failure.title}</p>
         ))}
     </div>
   );

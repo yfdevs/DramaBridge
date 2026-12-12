@@ -4,7 +4,7 @@ import json
 import time
 
 from pipeline_events import ensure_running
-from pipeline_failure import PipelineFailure
+from pipeline_failure import PipelineFailure, describe_failure
 
 
 def file_identity(path):
@@ -27,22 +27,34 @@ def pending_result(reason):
         stage='uploading'))
 
 
-def session_status(http, state):
+def session_unavailable(detail):
+    return PipelineFailure(dict(code='UPLOAD_SESSION_UNAVAILABLE', title='暂时无法查询上传进度',
+        reason='未能联系 YouTube 确认原上传会话的状态，原记录已保留。',
+        action='检查网络后重试，程序会先核对原上传会话。', detail=detail, stage='uploading'))
+
+
+def session_status(http, state, attempts=3):
     ensure_running()
     # No media bytes are sent by this request.
-    for attempt in range(3):
+    for attempt in range(attempts):
         ensure_running()
         try:
             response, content = http.request(state['uri'], method='PUT', body=b'',
                 headers={'Content-Length': '0', 'Content-Range': f"bytes */{state['size']}"})
             status = int(response.status)
         except OSError:
-            if attempt == 2:
+            if attempt + 1 == attempts:
                 raise
             time.sleep(2 ** attempt)
             continue
-        if status not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+        if status not in (408, 429, 500, 502, 503, 504):
             break
+        if status == 429:
+            failure = describe_failure(content, 'uploading')
+            if failure['code'] in {'UPLOAD_DAILY_QUOTA_EXCEEDED', 'QUOTA_EXCEEDED'}:
+                raise PipelineFailure(failure)
+        if attempt + 1 == attempts:
+            raise session_unavailable(f'上传进度查询返回 HTTP {status}')
         time.sleep(2 ** attempt)
     if status in (200, 201):
         try:
@@ -59,7 +71,7 @@ def session_status(http, state):
     raise pending_result(f'上传进度查询返回 HTTP {status}，暂不创建重复上传。')
 
 
-def recover_upload_state(saved, current, http):
+def recover_upload_state(saved, current, http, query_attempts=3):
     if not isinstance(saved, dict) or not isinstance(saved.get('size'), int) or saved['size'] <= 0:
         raise pending_result('原上传记录不完整，无法确认服务器结果。')
     if saved.get('video_id'):
@@ -71,9 +83,12 @@ def recover_upload_state(saved, current, http):
         print('原会话尚未开始发送视频，自动重新创建上传会话', flush=True)
         return dict(current)
     try:
-        status, video_id = session_status(http, saved)
+        status, video_id = session_status(http, saved, query_attempts)
     except OSError as error:
-        raise pending_result('暂时无法查询原上传会话，请检查网络后重试。') from error
+        failure = describe_failure(error, 'uploading')
+        if failure['code'] in {'FILE_NOT_FOUND', 'FILE_ACCESS_DENIED', 'DISK_FULL'}:
+            raise PipelineFailure(failure) from error
+        raise session_unavailable(failure['detail']) from error
     if status == 'complete':
         print('服务器确认原视频已上传，复用视频编号', flush=True)
         return {**saved, 'video_id': video_id}

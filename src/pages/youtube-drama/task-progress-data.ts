@@ -3,10 +3,18 @@ import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 
 export function youtubeTaskStage(task: YoutubeTask): string | undefined {
   if (task.status === "completed") return "completed";
+  if (task.progress?.stage === "waiting_retry") return task.progress.retryStage;
   if (task.status === "queued") return "queued";
   if (task.status === "downloading") return "downloading";
   if (task.status === "processing" && task.progress?.stage === "downloading") return "waiting_resources";
   return task.progress?.stage;
+}
+
+export function youtubeRetryLabel(task: YoutubeTask, now = Date.now()) {
+  if (task.status !== "queued" || !task.retry_at || !task.auto_retry_count || !task.progress?.retryLimit) return "";
+  const seconds = Math.ceil((Date.parse(task.retry_at) - now) / 1000);
+  const when = seconds > 0 ? `${seconds} 秒后` : "排队中";
+  return `自动重试 ${task.auto_retry_count}/${task.progress.retryLimit} · ${when}`;
 }
 
 export function youtubeOverallProgress(task:YoutubeTask){
@@ -15,7 +23,7 @@ export function youtubeOverallProgress(task:YoutubeTask){
   const steps=[...(upload?["验证登录"]:[]),"下载素材",episodes&&upload?"处理并上传":"处理视频",...(!episodes&&upload?["上传视频"]:[])];
   const stage=youtubeTaskStage(task);
   let done=task.status==="completed"?steps.length:
-    task.status==="queued"||stage==="authorizing"?0:
+    stage==="queued"||stage==="authorizing"?0:
     task.status==="downloading"||stage==="downloading"||stage==="waiting_download"||stage==="waiting"?(upload?1:0):
     task.status==="uploading"||stage==="uploading"||stage==="waiting_upload"||stage==="waiting_upload_retry"||stage==="thumbnail"?steps.length-1:
     task.status==="processing"||(stage&&stage!=="queued")?(upload?2:1):0;
@@ -59,7 +67,7 @@ export function youtubeTaskPercent(task: YoutubeTask): number | null {
   const total = progress?.totalBytes;
   // Native transfer sizes also correct cached percentages from older runtimes.
   if (
-    progress?.stage === "downloading" &&
+    youtubeTaskStage(task) === "downloading" &&
     typeof transferred === "number" &&
     Number.isFinite(transferred) &&
     transferred >= 0 &&

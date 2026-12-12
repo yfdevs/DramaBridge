@@ -4,7 +4,6 @@ import path from "node:path";
 import {
   listLocalOwnershipMaterials,
   listClassifiedEngineeringImages,
-  listLocalPosterImages,
   validateLocalEpisodeVideos,
 } from "@dramabridge/media-assets";
 import { log } from "./logger.js";
@@ -14,20 +13,6 @@ export function materialRoot(options: TencentHuolongRuntimeOptions) {
   const root = options.localMaterialRoot?.trim();
   if (!root) throw new Error("请先配置腾讯火龙漫剧本地素材目录");
   return root;
-}
-
-export async function sourcePoster(task: ClaimedTencentHuolongDramaTask, options: TencentHuolongRuntimeOptions) {
-  const posters = await listLocalPosterImages({ root: materialRoot(options), resourceName: task.originalTitle });
-  const poster = posters[0];
-  if (!poster) throw new Error(`[poster-material-invalid] 未找到剧集封面：${task.originalTitle}`);
-  const sourceKind = /AI海报/u.test(poster.name)
-    ? "网盘缺少海报后的AI兜底源图"
-    : "百度网盘或本地剧集素材";
-  log(
-    options,
-    `[tencent-huolong-drama] 封面AI参考图已选定：来源=${sourceKind} file=${poster.file}`,
-  );
-  return poster.file;
 }
 
 export async function validateEpisodeVideos(task: ClaimedTencentHuolongDramaTask, options: TencentHuolongRuntimeOptions) {
@@ -42,15 +27,31 @@ const supportedDocumentExtensions = new Set([".pdf", ".png", ".jpg", ".jpeg"]);
 
 export const minimumTencentHuolongProductionProcessFiles = 8;
 
+function productionImagePriority(file: string, resourceDirectory: string) {
+  const name = path.basename(file);
+  if (/权属工程文件\d/iu.test(name)) return 2;
+  if (/剪映|capcut|剧创|AI生成|AI制作|生成记录|提示词|制作过程|工程/iu.test(name)) return 0;
+  if (/第\s*\d+\s*集/u.test(name)) return 1;
+  // Download normalization puts every image, including posters and characters,
+  // in this generic directory. Its name is not evidence of process content.
+  const directories = path.dirname(path.relative(resourceDirectory, file)).split(path.sep)
+    .filter(directory => directory !== "工程图片候选").join("/");
+  return /工程|剪映|capcut|生成记录|提示词|制作过程/iu.test(directories) ? 1 : 2;
+}
+
 export async function classifyTencentHuolongProductionImages(
   task: ClaimedTencentHuolongDramaTask,
   options: TencentHuolongRuntimeOptions,
+  maxConfirmedFiles?: number,
 ) {
-  const supplied = [];
-  for (const ref of new Set(task.playlet.productionProcessFiles)) supplied.push(await resolveFile(ref, options));
   const classified = await listClassifiedEngineeringImages({
-    root: materialRoot(options), resourceName: task.originalTitle, extraFiles: supplied,
+    root: materialRoot(options), resourceName: task.originalTitle,
+    extraFiles: [...new Set(task.playlet.productionProcessFiles)],
+    resolveExtraFile: reference => resolveFile(reference, options),
     aiClient: options.aiClient, outputDir: options.assetDownloadDir, includePortraitImages: true,
+    maxConfirmedFiles,
+    maxConfirmedFilesPerKind: maxConfirmedFiles == null ? undefined : 4,
+    candidatePriority: file => productionImagePriority(file, path.join(materialRoot(options), task.originalTitle)),
     onClassificationProgress: ({ file, kind }) => log(options,
       `制作截图内容识别：${file} → ${kind === "jianying" ? "剪映" : kind === "juchuang" ? "剧创" : "非工程图或未确认"}`),
   });
@@ -66,7 +67,7 @@ export async function resolveTencentHuolongProductionProcessFiles(
   task: ClaimedTencentHuolongDramaTask,
   options: TencentHuolongRuntimeOptions,
 ) {
-  const { jianying, juchuang } = await classifyTencentHuolongProductionImages(task, options);
+  const { jianying, juchuang } = await classifyTencentHuolongProductionImages(task, options, minimumTencentHuolongProductionProcessFiles);
   return [...jianying, ...juchuang];
 }
 
@@ -111,12 +112,6 @@ export async function prepareTencentHuolongRequiredMaterials(
 ) {
   validateTencentHuolongTaskMaterialReferences(task);
   await validateEpisodeVideos(task, options);
-  const ownership = await listLocalOwnershipMaterials({
-    root: materialRoot(options),
-    resourceName: task.originalTitle,
-    includePortraitImages: true,
-  });
-
   if (task.playlet.costAnalysisFiles.length === 0) {
     task.playlet.costAnalysisFiles = await localFiles(
       task,
@@ -132,7 +127,9 @@ export async function prepareTencentHuolongRequiredMaterials(
     );
     task.playlet.copyrightProofFiles = proofFiles.length > 0
       ? proofFiles
-      : ownership.slice(0, 2).map((file) => file.file);
+      : (await listLocalOwnershipMaterials({
+          root: materialRoot(options), resourceName: task.originalTitle, includePortraitImages: true,
+        })).slice(0, 2).map((file) => file.file);
   }
   task.playlet.productionProcessFiles = await resolveTencentHuolongProductionProcessFiles(task, options);
 

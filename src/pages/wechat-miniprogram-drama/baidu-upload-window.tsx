@@ -9,6 +9,7 @@ import { toast } from "@/components/ui/notifications";
 import { WorkspaceActions, useWorkspacePageActive } from "@/components/workspace-toolbar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Drawer,
   DrawerClose,
@@ -21,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
 import {
   Table,
   TableBody,
@@ -114,13 +116,33 @@ export function WechatMiniProgramBaiduUploadWindow() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [dramaName, setDramaName] = useState("");
   const [shareText, setShareText] = useState("");
+  const [miniProgramIds, setMiniProgramIds] = useState<string[]>([]);
+  const accounts = workspace?.browser.accounts ?? [];
+  const activeTaskIds = workspace?.queue.activeTaskIds ?? (workspace?.queue.activeTaskId ? [workspace.queue.activeTaskId] : []);
+  const accountOptions = accounts.map(account => ({ value: account.id, label: account.name }));
+
+  useEffect(() => {
+    // Refreshes may remove stale accounts, but must not reselect an account
+    // the user deliberately unchecked (including after clearing all).
+    setMiniProgramIds(selected => {
+      const valid = selected.filter(id => workspace?.browser.accounts.some(account => account.id === id));
+      return valid.length === selected.length ? selected : valid;
+    });
+  }, [workspace?.browser.accounts]);
+
+  const openCreateDrawer = () => {
+    if (!miniProgramIds.length && accounts.some(account => account.id === workspace?.browser.currentAccountId)) {
+      setMiniProgramIds([workspace!.browser.currentAccountId!]);
+    }
+    setDrawerOpen(true);
+  };
 
   const refresh = useCallback(async (silent = false) => {
     try {
       setWorkspace(await wechatMiniProgramBaiduUploadService.workspace());
     } catch (error) {
       if (!silent) {
-        toast.error("无法读取直传任务", {
+        toast.error("无法读取视频集合上传任务", {
           description: error instanceof Error ? error.message : String(error),
         });
       }
@@ -169,8 +191,8 @@ export function WechatMiniProgramBaiduUploadWindow() {
     event.preventDefault();
     const created = await runAction(
       "create",
-      () => wechatMiniProgramBaiduUploadService.createTask({ dramaName, shareText }),
-      "任务已创建并开始处理",
+      () => wechatMiniProgramBaiduUploadService.createTask({ dramaName, shareText, miniProgramIds }),
+      `已创建 ${miniProgramIds.length} 个账号上传任务`,
     );
     if (created) {
       setDramaName("");
@@ -183,8 +205,10 @@ export function WechatMiniProgramBaiduUploadWindow() {
 
   return (
     <main className="flex h-full min-h-0 flex-col bg-background font-workspace text-sm text-foreground [&_[data-slot=button]]:text-xs">
-          {!initialLoading && <WorkspaceActions label="百度直传操作">
-            <Button type="button" size="sm" className="h-7 px-3 text-xs" aria-label="新建任务" title="新建任务" onClick={() => setDrawerOpen(true)}>新建任务</Button>
+          {!initialLoading && <WorkspaceActions label="视频集合上传操作">
+            <Button type="button" size="sm" className="h-7 px-3 text-xs" aria-label="新建任务" title="新建任务" onClick={openCreateDrawer}>新建任务</Button>
+          </WorkspaceActions>}
+          {!initialLoading && <div role="toolbar" aria-label="视频集合上传队列控制" className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
             <Button
               type="button"
               size="sm" className="h-7 px-3 text-xs"
@@ -205,18 +229,23 @@ export function WechatMiniProgramBaiduUploadWindow() {
                 type="button"
                 size="sm" className="h-7 px-3 text-xs" aria-label="关闭浏览器" title="关闭浏览器"
                 variant="ghost"
-                disabled={pendingAction !== null || Boolean(workspace.queue.activeTaskId)}
+                disabled={pendingAction !== null || activeTaskIds.length > 0}
                 onClick={() =>
                   void runAction(
                     "close-browser",
                     () => wechatMiniProgramBaiduUploadService.closeBrowser(),
-                    "直传浏览器已关闭",
+                    "上传浏览器已关闭",
                   )
                 }
               >
                 关闭浏览器
               </Button>
             ) : null}
+            <Button type="button" size="sm" variant="outline" className="h-7 px-3 text-xs"
+              disabled={pendingAction !== null || activeTaskIds.length > 0}
+              onClick={() => void runAction("refresh-accounts", () => wechatMiniProgramBaiduUploadService.refreshAccounts(), "小程序列表已刷新")}>
+              {pendingAction === "refresh-accounts" ? <Spinner className="size-3" /> : null}刷新小程序
+            </Button>
             <Button
               type="button"
               size="sm" className="h-7 px-3 text-xs" aria-label={workspace?.queue.running ? "暂停接续" : "开始队列"} title={workspace?.queue.running ? "暂停接续" : "开始队列"}
@@ -236,27 +265,27 @@ export function WechatMiniProgramBaiduUploadWindow() {
             >
               {workspace?.queue.running ? "暂停接续" : "开始队列"}
             </Button>
-            {workspace?.queue.activeTaskId ? (
+            {activeTaskIds.length ? (
               <Button
                 type="button"
-                size="sm" className="h-7 px-3 text-xs" aria-label="终止当前任务" title="终止当前任务"
+                size="sm" className="h-7 px-3 text-xs" aria-label="终止执行中任务" title="终止执行中任务"
                 variant="destructive"
                 disabled={pendingAction !== null}
                 onClick={() =>
                   void runAction(
                     "cancel-active",
                     () => wechatMiniProgramBaiduUploadService.cancelActiveTask(),
-                    "当前任务已终止",
+                    "执行中的任务已终止",
                   )
                 }
               >
-                终止当前任务
+                终止执行中任务
               </Button>
             ) : null}
-          </WorkspaceActions>}
+          </div>}
       <header className="shrink-0 border-b p-3" data-skeleton-transition>
         {initialLoading ? (
-          <ManagementStatusSkeleton label="正在读取直传任务" />
+          <ManagementStatusSkeleton label="正在读取视频集合上传任务" />
         ) : (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
             <span className="inline-flex items-center gap-1.5">
@@ -280,6 +309,8 @@ export function WechatMiniProgramBaiduUploadWindow() {
               {workspace?.queue.running ? "队列运行中" : "队列已暂停"}
             </span>
             <span className="text-muted-foreground">待处理 {queuedTaskCount} 个</span>
+            <span className="text-muted-foreground">执行中 {activeTaskIds.length}/2</span>
+            <span className="text-muted-foreground">可选小程序 {accounts.length} 个</span>
             {workspace?.queue.error ? (
               <OverflowText as="span" className="max-w-64 truncate text-destructive" title={workspace.queue.error}>
                 {workspace.queue.error}
@@ -292,12 +323,13 @@ export function WechatMiniProgramBaiduUploadWindow() {
 
       <section className="min-h-0 flex-1 overflow-auto p-3" data-skeleton-transition>
         {initialLoading || Boolean(workspace?.tasks.length) ? (
-          <div className="overflow-hidden">
-            <Table stickyActions aria-busy={initialLoading} className="min-w-[820px] table-fixed">
+          <div className="overflow-x-auto">
+            <Table stickyActions aria-busy={initialLoading} className="min-w-[960px] table-fixed">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12 text-center">序号</TableHead>
                   <TableHead>剧目</TableHead>
+                  <TableHead className="w-36">目标小程序</TableHead>
                   <TableHead className="w-16">集数</TableHead>
                   <TableHead className="w-22">状态</TableHead>
                   <TableHead className="w-44">进度</TableHead>
@@ -308,12 +340,12 @@ export function WechatMiniProgramBaiduUploadWindow() {
               <TableBody>
                 {initialLoading && (
                   <ManagementTableSkeleton
-                    columns={["mx-auto w-5", "w-3/4 max-w-36", "w-9", "h-4 w-14 rounded-full", "h-1.5 w-4/5 rounded-full", "w-16", "h-5 w-12"]}
+                    columns={["mx-auto w-5", "w-3/4 max-w-36", "w-24", "w-9", "h-4 w-14 rounded-full", "h-1.5 w-4/5 rounded-full", "w-16", "h-5 w-12"]}
                     rowClassName="h-9"
                   />
                 )}
                 {workspace?.tasks.map((task) => {
-                  const active = workspace.queue.activeTaskId === task.id;
+                  const active = activeTaskIds.includes(task.id);
                   return (
                     <TableRow key={task.id} data-active={active || undefined}>
                       <TableCell className="text-center text-xs tabular-nums text-muted-foreground">
@@ -321,6 +353,16 @@ export function WechatMiniProgramBaiduUploadWindow() {
                       </TableCell>
                       <TableCell className="min-w-0">
                         <OverflowText className="w-full text-xs font-medium">{task.dramaName}</OverflowText>
+                      </TableCell>
+                      <TableCell className="min-w-0">
+                        {!active && ["queued", "failed", "interrupted"].includes(task.state) ? (
+                          <Select value={task.miniProgramId ?? ""} items={accountOptions}
+                            disabled={pendingAction !== null || !accounts.length}
+                            onValueChange={value => { if (value) void runAction(`account:${task.id}`, () => wechatMiniProgramBaiduUploadService.setTaskAccount(task.id, value)); }}>
+                            <SelectTrigger size="xs" className="w-full" aria-label={`为${task.dramaName}选择小程序`}><SelectValue placeholder={task.miniProgramName ?? "请选择小程序"} /></SelectTrigger>
+                            <SelectContent>{accounts.map(account => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
+                          </Select>
+                        ) : <OverflowText className="w-full text-xs">{task.miniProgramName ?? task.uploadAccountLabel ?? "未指定小程序"}</OverflowText>}
                       </TableCell>
                       <TableCell className="text-xs tabular-nums">
                         {task.inferredEpisodeCount ? `${task.inferredEpisodeCount} 集` : "自动识别"}
@@ -350,7 +392,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                               type="button"
                               size="xs"
                               variant="outline"
-                              disabled={pendingAction !== null}
+                              disabled={pendingAction !== null || active || !task.miniProgramId}
                               onClick={() =>
                                 void runAction(
                                   `retry:${task.id}`,
@@ -389,10 +431,10 @@ export function WechatMiniProgramBaiduUploadWindow() {
         ) : (
           <EmptyStateCard
             className="min-h-64"
-            title="还没有直传任务"
-            description="填写剧名和百度分享链接即可添加"
+            title="还没有视频集合上传任务"
+            description="登录微信后选择目标小程序，再填写剧名和百度网盘链接"
             action={
-              <Button size="sm" type="button" onClick={() => setDrawerOpen(true)}>
+              <Button size="sm" type="button" onClick={openCreateDrawer}>
                 新建第一个任务
               </Button>
             }
@@ -406,12 +448,43 @@ export function WechatMiniProgramBaiduUploadWindow() {
         <DrawerContent className="[--drawer-content-width:min(420px,92vw)] data-[swipe-axis=x]:[--drawer-content-width:min(420px,92vw)] data-[swipe-axis=x]:sm:[--drawer-content-width:420px] motion-reduce:transition-none">
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={handleCreate}>
             <DrawerHeader className="border-b px-5 py-4">
-              <DrawerTitle>新建直传任务</DrawerTitle>
+              <DrawerTitle>新建视频集合上传任务</DrawerTitle>
               <DrawerDescription className="leading-5">
-                资源下载完成后，将按队列顺序上传到当前微信登录账号
+                同一部剧可同时选择多个小程序，每个小程序分别创建一条任务。按队列顺序上传，完成后自动切换账号。
               </DrawerDescription>
             </DrawerHeader>
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+              <div className="grid gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span id="direct-upload-accounts-label" className="text-sm font-medium">目标小程序（可多选）</span>
+                  <span className="text-xs text-muted-foreground" aria-live="polite">已选 {miniProgramIds.length}/{accounts.length}</span>
+                </div>
+                {accounts.length > 0 ? <div className="rounded-md border">
+                  <div className="flex items-center justify-between border-b px-3 py-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs">
+                      <Checkbox checked={miniProgramIds.length === accounts.length}
+                        indeterminate={miniProgramIds.length > 0 && miniProgramIds.length < accounts.length}
+                        disabled={pendingAction === "create"}
+                        onCheckedChange={checked => setMiniProgramIds(checked ? accounts.map(account => account.id) : [])} />
+                      全选
+                    </label>
+                    <Button type="button" size="xs" variant="ghost" disabled={!miniProgramIds.length || pendingAction === "create"}
+                      onClick={() => setMiniProgramIds([])}>清空</Button>
+                  </div>
+                  <div role="group" aria-labelledby="direct-upload-accounts-label" className="max-h-48 overflow-y-auto p-1">
+                    {accounts.map(account => <label key={account.id} className="flex cursor-pointer items-center gap-2 rounded px-2 py-2 hover:bg-muted/60">
+                      <Checkbox checked={miniProgramIds.includes(account.id)} disabled={pendingAction === "create"}
+                        onCheckedChange={checked => setMiniProgramIds(selected => checked
+                          ? [...new Set([...selected, account.id])]
+                          : selected.filter(id => id !== account.id))} />
+                      <span className="min-w-0 break-words text-xs">{account.name}</span>
+                      {account.current ? <Badge variant="outline" className="ml-auto shrink-0">当前</Badge> : null}
+                    </label>)}
+                  </div>
+                </div> : null}
+                {miniProgramIds.length > 0 ? <p className="text-xs leading-5 text-muted-foreground">将创建 {miniProgramIds.length} 条任务，各账号的进度和重试互不影响。</p> : null}
+                {!accounts.length ? <p className="text-xs leading-5 text-muted-foreground">请先点击“微信登录”，完成登录后点击“刷新小程序”。</p> : null}
+              </div>
               <div className="grid gap-2">
                 <label className="text-sm font-medium" htmlFor="direct-upload-drama-name">
                   剧目名称
@@ -447,10 +520,10 @@ export function WechatMiniProgramBaiduUploadWindow() {
             <DrawerFooter className="border-t px-5 py-4">
               <Button
                 type="submit"
-                disabled={pendingAction !== null || !dramaName.trim() || !shareText.trim()}
+                disabled={pendingAction !== null || !dramaName.trim() || !shareText.trim() || !miniProgramIds.length || !miniProgramIds.every(id => accounts.some(account => account.id === id))}
               >
                 {pendingAction === "create" ? <Spinner /> : null}
-                加入任务队列
+                {miniProgramIds.length > 1 ? `创建 ${miniProgramIds.length} 条任务` : "加入任务队列"}
               </Button>
               <DrawerClose className="inline-flex h-9 items-center justify-center rounded-md border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
                 取消

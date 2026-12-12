@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { collectApprovedShortplayPages, type ApprovedShortplayListPage } from "../../src/app/shortplay-manage-page.js";
+import { syncApprovedUploadRecords } from "../../src/app/approved-shortplay-cycle.js";
+import type { Page } from "playwright";
+import type { PinduoduoUploadStore } from "../../src/storage/upload-store.js";
 
 function page(number: number, totalCount: number | undefined = 200): ApprovedShortplayListPage {
   return { page: number, pageSize: 50, rawCount: totalCount === undefined ? (number < 3 ? 50 : 1) : Math.min(50, totalCount - (number - 1) * 50), totalCount, records: [], createdTopicIds: [] };
@@ -49,4 +52,32 @@ test("waits for outstanding reads on failure and never starts another page windo
 test("cancelled list scans do not issue requests", async () => {
   const controller = new AbortController(); controller.abort();
   await assert.rejects(collectApprovedShortplayPages(async () => { assert.fail("unexpected request"); }, controller.signal));
+});
+
+test("backfills IDs from every submitted page before filtering created topics out of the upload queue", async () => {
+  const calls: string[] = [];
+  const browser = {
+    evaluate: async (_fn: unknown, input: { requestBody: { page: number; tab_type: number } }) => {
+      assert.equal(input.requestBody.tab_type, 1);
+      const number = input.requestBody.page;
+      calls.push(`page:${number}`);
+      const list = number === 1 ? Array.from({ length: 50 }, (_, i) => ({ id: i + 1, title: `已建短剧${i + 1}`, status: 2, topic_create_status: 1 }))
+        : [{ id: 51, title: "后页待审核", status: 1, topic_create_status: 0 }, { id: 52, title: "后页待上传", status: 2, topic_create_status: 0 }];
+      return { ok: true, status: 200, payload: { result: { list, total_count: 52 } } };
+    },
+  } as unknown as Page;
+  const repository = {
+    syncSubmittedApplyIds: async (records: Array<{ id: number }>) => {
+      calls.push("bind");
+      assert.deepEqual(records.map(record => record.id), Array.from({ length: 52 }, (_, i) => i + 1));
+    },
+    retainIncompleteCreatedTopics: async () => { calls.push("retain"); return [1]; },
+    deleteByPlatformApplyIds: async (ids: number[]) => { assert.ok(!ids.includes(1)); return ids.length; },
+    upsertFromApprovedList: async (records: Array<{ id: number }>) => {
+      calls.push("approved");
+      assert.deepEqual(records.map(record => record.id), [52], "reviewing and already-created rows must not become newly discovered upload tasks");
+    },
+  } as unknown as PinduoduoUploadStore;
+  await syncApprovedUploadRecords(browser, {}, repository);
+  assert.deepEqual(calls, ["page:1", "page:2", "bind", "retain", "approved"]);
 });

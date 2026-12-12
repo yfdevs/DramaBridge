@@ -18,6 +18,7 @@ export const taobaoBatchUploadTaskSchema = z.object({
   sourceRow: z.number().int().positive().optional(),
   dramaTag: requiredText.optional(),
   episodeSummaries: z.array(requiredText).optional(),
+  mainActors: z.string().optional(),
   synopsisText: requiredText.optional(),
   synopsisSource: requiredText.optional(),
   metadataGeneratedAt: requiredText.optional(),
@@ -62,6 +63,7 @@ export type TaobaoBatchUploadTaskProgress = "downloading" | "uploading";
 
 export type TaobaoCollectionMetadata = {
   title: string;
+  mainActors?: string;
   summary: string;
   episodeCount: number;
   shortDramaType: "真人实拍短剧" | "AI动漫短剧" | "AI仿真人短剧";

@@ -118,3 +118,8 @@ export async function baiduPageRequest<T>(
     }
   }
 }
+
+/** Keep transpiler name annotations local when the callback is sent through CDP. */
+export function serializeBaiduPageRequest() {
+  return `(() => { const __name = value => value; return (${baiduPageRequest.toString()}); })()`;
+}

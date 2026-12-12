@@ -22,6 +22,7 @@
     "@dramabridge/browser-window": "workspace:*",
     "@dramabridge/file-utils": "workspace:*",
     "@dramabridge/media-assets": "workspace:*",
+    "@dramabridge/platform-prompts": "workspace:*",
     "better-sqlite3": "^12.11.1",
     "p-queue": "^9.3.3",
     "playwright": "1.61.1",

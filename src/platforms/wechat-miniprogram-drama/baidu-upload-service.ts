@@ -16,6 +16,8 @@ export type WechatMiniProgramDirectUploadTask = {
   dramaName: string
   shareText: string
   shareKey: string
+  miniProgramId?: string
+  miniProgramName?: string
   state: WechatMiniProgramDirectUploadTaskState
   inferredEpisodeCount?: number
   episodeIndexes?: number[]
@@ -35,12 +37,15 @@ export type WechatMiniProgramDirectUploadWorkspace = {
   queue: {
     running: boolean
     activeTaskId?: string
+    activeTaskIds: string[]
     error?: string
   }
   browser: {
     launched: boolean
     loginState: "not-launched" | "login-required" | "logged-in" | "unknown"
     activeUrl?: string
+    accounts: Array<{ id: string; name: string; current: boolean }>
+    currentAccountId?: string
   }
   tasks: WechatMiniProgramDirectUploadTask[]
   databasePath: string
@@ -48,7 +53,7 @@ export type WechatMiniProgramDirectUploadWorkspace = {
 
 function ipc() {
   if (!window.ipcRenderer) {
-    throw new Error("百度资源直传仅在 Electron 应用内可用")
+    throw new Error("视频集合上传仅在 Electron 应用内可用")
   }
   return window.ipcRenderer
 }
@@ -64,8 +69,14 @@ export const wechatMiniProgramBaiduUploadService = {
   workspace() {
     return invoke("wechat-miniprogram-drama:baidu-upload:workspace:get")
   },
-  createTask(input: { dramaName: string; shareText: string }) {
+  createTask(input: { dramaName: string; shareText: string; miniProgramIds: string[] }) {
     return invoke("wechat-miniprogram-drama:baidu-upload:task:create", input)
+  },
+  refreshAccounts() {
+    return invoke("wechat-miniprogram-drama:baidu-upload:accounts:refresh")
+  },
+  setTaskAccount(id: string, miniProgramId: string) {
+    return invoke("wechat-miniprogram-drama:baidu-upload:task:set-account", id, miniProgramId)
   },
   retryTask(id: string) {
     return invoke("wechat-miniprogram-drama:baidu-upload:task:retry", id)

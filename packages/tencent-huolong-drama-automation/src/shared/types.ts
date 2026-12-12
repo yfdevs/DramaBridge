@@ -12,7 +12,8 @@ export const tencentHuolongTaskFailStageValues = [
 
 export const tencentHuolongTaskPayloadSchema = z.object({
   title: requiredText.max(20),
-  summary: requiredText.max(150),
+  // Source material may be longer than the final form field or supplied as a script.
+  summary: z.string().trim().default(""),
   episodeCount: z.coerce.number().int().min(3).max(800),
   baiduPanResourceLink: z.string().trim().optional(),
   protagonistName: z.string().trim().max(9).optional(),
@@ -87,12 +88,15 @@ export type TencentHuolongRuntimeOptions = {
   localMaterialRoot?: string;
   baiduNetdiskDownloadRetryAttempts?: number;
   episodeUploadWaitTimeoutMinutes?: number;
+  episodeUploadStallTimeoutMinutes?: number;
+  videoProcessingTimeoutMinutes?: number;
   episodeUploadFailedRetryAttempts?: number;
   taskPollIntervalMs?: number;
   closeFailedTaskPages?: boolean;
   aiClient?: DramaAiClient;
   aiImageModel?: string;
   aiCoverGenerationRetryAttempts?: number;
+  loadCoverFont?: () => Promise<Buffer>;
   config?: { browser?: { headless?: boolean; slowMo?: number } };
   onLog?: (message: string) => void;
   ensureBaiduNetdiskResource?: (request: {
@@ -101,11 +105,12 @@ export type TencentHuolongRuntimeOptions = {
     localEpisodeVideoRoot: string;
     episodeCount: number;
     requiredPosterImages?: number;
+    requiredMetadataTextFiles?: number;
+    downloadEpisodeVideos?: boolean;
     downloadAssetMaterials?: boolean;
     forceAssetDownload?: boolean;
     discoverProofs?: "ownership" | "production";
     requireAllDiscoveredAssets?: boolean;
-    posterFallback?: { title?: string; summary: string };
   }) => Promise<unknown>;
   cleanupBaiduNetdiskResourceAfterTaskSuccess?: (resource: unknown) => Promise<void>;
 };

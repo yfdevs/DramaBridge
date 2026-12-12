@@ -923,6 +923,27 @@ async function waitForRequiredPosters(options: Parameters<typeof waitForComplete
   throw new Error(`[poster-download-timeout] 等待原版封面下载超时（${Math.round(options.timeoutMs / 6000) / 10}分钟）：${detail}；仅下载封面，视频在云端转存。下载目录：${download.root}`);
 }
 
+const statusRetryLimit = 5;
+const statusRetryDelayMs = 10_000;
+
+// Only inspect the current task's temporary files when native status is unavailable.
+// A partial file is evidence of activity, never evidence of a complete episode.
+async function partialDownloadSignature(root: string, depth = 0): Promise<string> {
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const parts: string[] = [];
+  for (const entry of entries) {
+    const file = path.join(root, entry.name);
+    if (entry.isDirectory() && depth < 5) {
+      const nested = await partialDownloadSignature(file, depth + 1);
+      if (nested) parts.push(nested);
+    } else if (entry.isFile() && /\.(downloading|bdtmp)$/i.test(entry.name)) {
+      const info = await stat(file).catch(() => undefined);
+      if (info) parts.push(file + ":" + info.size + ":" + info.mtimeMs);
+    }
+  }
+  return parts.sort().join("|");
+}
+
 async function waitForCompleteLocalEpisodeVideos(options: {
   skipPosterValidation?: boolean;
   posterDownload?: BaiduNetdiskShareDownloadResult["posterDownload"];
@@ -999,6 +1020,8 @@ async function waitForCompleteLocalEpisodeVideos(options: {
   let missingNativeTaskSignature: string | undefined;
   let missingNativeTaskPolls = 0;
   let unavailableNativeTaskPolls = 0;
+  let unconfirmedSignature: string | undefined;
+  let lastStatusError: string | undefined;
 
   const readEpisodes = async (paths: string[]) => {
     let files = await listCurrentDownloadEpisodeFiles(paths, options.targetRoot, options.resourceName, options.selectedEpisodeFiles);
@@ -1136,15 +1159,34 @@ async function waitForCompleteLocalEpisodeVideos(options: {
 
       if (!taskStatus) {
         // Unavailable is not absent: do not resubmit or cancel an unseen transfer.
+        throwIfAborted(options.signal);
         missingNativeTaskPolls = 0;
         missingNativeTaskSignature = undefined;
-        unavailableNativeTaskPolls += 1;
-        options.onLog?.(`[video-assets] 无法确认客户端下载状态：${options.resourceName}，连续${unavailableNativeTaskPolls}/3次；${String(statusReadError ?? "状态为空")}`);
-        if (unavailableNativeTaskPolls >= 3) {
-          throw new Error(`[download-task-status-unavailable] 连续3次无法读取百度网盘客户端下载状态；不能确认任务是否存在，已停止空等并保留原下载。${String(statusReadError ?? "状态为空")}`);
+        const downloadRoot = options.expectedDownloadRoot;
+        const partial = downloadRoot && !samePath(downloadRoot, options.targetRoot)
+          ? await partialDownloadSignature(downloadRoot) : "";
+        const observed = signature + "#" + partial;
+        if (unconfirmedSignature !== undefined && unconfirmedSignature !== observed) {
+          // Keep following a progressing download, bounded by the original deadline.
+          unavailableNativeTaskPolls = 0;
+          options.onLog?.("[video-assets] 本地下载文件仍在变化，继续监测原任务");
         }
+        unconfirmedSignature = observed;
+        lastStatusError = String(statusReadError ?? "状态为空");
+        if (unavailableNativeTaskPolls >= statusRetryLimit) {
+          throw new Error(`[download-task-status-unavailable] 已重试查询下载状态 ${statusRetryLimit} 次，仍无法确认网盘进度，已保留原下载。${lastStatusError}`);
+        }
+        unavailableNativeTaskPolls += 1;
+        const nativeStatus = `网盘进度暂不可用，10 秒后重查（${unavailableNativeTaskPolls}/${statusRetryLimit}）`;
+        options.onLog?.(`[video-assets] ${options.resourceName}，${nativeStatus}。原下载已保留。${lastStatusError}`);
+        await options.onProgress?.({ phase: "downloading", nativeStatus, speedText: "" });
+        await waitWithSignal(Math.min(statusRetryDelayMs, Math.max(0, options.timeoutMs - (Date.now() - startedAt))), options.signal);
+        continue;
       } else {
+        if (unavailableNativeTaskPolls) options.onLog?.("[video-assets] 网盘进度读取已恢复，继续原下载任务");
         unavailableNativeTaskPolls = 0;
+        unconfirmedSignature = undefined;
+        lastStatusError = undefined;
       }
 
       if (taskStatus) {
@@ -1223,7 +1265,7 @@ async function waitForCompleteLocalEpisodeVideos(options: {
         const progress = normalizeDownloadProgress(taskStatus.finishSize ?? 0, taskStatus.size);
         await options.onProgress?.({
           phase: "downloading",
-          nativeStatus: taskStatus.status,
+          nativeStatus: taskStatus.status ?? "",
           speedText: taskStatus.rate,
           localPath: taskStatus.localPath,
           ...progress,
@@ -1360,6 +1402,9 @@ async function waitForCompleteLocalEpisodeVideos(options: {
     await waitWithSignal(options.pollIntervalMs, options.signal);
   }
 
+  if (lastStatusError !== undefined) {
+    throw new Error(`[download-task-status-unavailable] 已达下载时限，仍无法确认网盘进度，已保留原下载。${lastStatusError}`);
+  }
   for (const root of [options.targetRoot, options.sourceLocalPath].filter(
     (item): item is string => Boolean(item?.trim()),
   )) {

@@ -3,7 +3,9 @@ import math
 from collections import Counter
 from fractions import Fraction
 
-MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v8'
+MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v9'
+# v9 changes assembly/recovery only; completed v8 episode encodes remain reusable.
+PREPARATION_VERSION = 'merge-safe-cfr-v8'
 
 
 def number(value):

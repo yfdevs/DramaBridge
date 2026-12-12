@@ -1,6 +1,6 @@
 # Baidu Netdisk Automation
 
-Windows Baidu Netdisk CDP automation package.
+Windows and macOS Baidu Netdisk CDP automation package.
 
 The package keeps Promise-based public APIs for Electron callers and also exports
 Effect programs for typed failures, polling, retry, and scoped CDP resources.
@@ -10,6 +10,18 @@ desktop configuration or environment variables itself.
 
 The public CLI flow lives in `src/download-baidu-folder.ts`. The package entry
 exports CDP status and launch helpers used by the Electron main process.
+
+Leave the installation path empty for automatic discovery. Status polling
+checks the last detected client, common locations and system hints. Windows
+uses running processes, registry entries, desktop and Start menu shortcuts,
+and the available local drive letters. macOS uses Spotlight. If these checks
+miss, connecting also searches accessible directories on ready local fixed
+and removable Windows drives, or the Mac home, Applications and Shared
+directories. The search skips directory links and trash, limits concurrent
+reads and has no depth limit. Automatic candidates must pass signature and
+installation checks. A successful connection saves a hint in electron-store
+separately from the manual path. Setting a manual path overrides discovery
+until the user selects automatic search again.
 
 Before saving a share or creating download tasks, the workflow probes the native
 downloader without changing its task queue. A client component load failure
@@ -127,6 +139,32 @@ malformed snapshots count as an empty queue. After a submission error, reconcile
 the queue before considering another write; an already complete local file also
 confirms a single-file submission when queue inspection fails. Unknown results
 remain blocking, preserving the no-duplicate-download rule.
+
+Status checks and native task snapshots use direct `Runtime.evaluate` commands.
+Only the share transfer script subscribes to console events. Read-only probes
+can try a second eligible core window and prefer the last responsive window.
+Overlapping progress checks share one in-flight task list per client. Each
+monitor matches its own download directory. Checks before submission and all
+mutating commands stay independent of that snapshot.
+
+The Windows 8.11.2 client was checked against the installed `core.asar`
+(`ee2146babae5658577783c15d96df0628332cf0a42161bd7a87e8400d8858a45`).
+REA identified the relevant webpack modules in `main.js`. Module 4571
+routes root and subfolder task reads through the same callback slot. Module
+4077 checks the immediate return code before waiting for a list. Module 2249
+owns a separate history callback. On this installation both queries returned
+numeric zero when accepted. History with count zero had an empty string in
+`history_items`. Keep empty history distinct from an unreadable response.
+The optional synchronous task counter can contradict an empty task list.
+It cannot identify a task, establish absence, or prove that a file is complete.
+These observations describe this build. They do not prove a callback race
+occurred during any specific past timeout.
+
+When the list cannot be read, the material monitor retries the read five times
+at ten-second intervals and keeps checking local files. Changes to this task's
+files reset the consecutive miss count within the original download deadline.
+Partial files can establish activity but cannot establish completion. An
+unconfirmed download is preserved for recovery.
 
 Kuaishou recreation versions now reuse the first successfully shared sibling in
 the same task and canonical drama directory. Local video preparation copies bytes

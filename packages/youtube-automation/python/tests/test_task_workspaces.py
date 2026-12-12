@@ -4,9 +4,10 @@ import sqlite3
 import sys
 import tempfile
 import time
+import threading
 import unittest
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,6 +80,40 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b'original')
         self.assertEqual(self.credential.read_text(), 'keep-token')
         self.assertEqual(self.runtime.read_text(), 'keep-runtime')
+
+    def test_slow_cache_inspection_does_not_hold_the_queue_write_lock(self):
+        import task_workspaces
+        for action, status in (('prepare', 'processing'), ('clean_task', 'completed')):
+            key, target = self.add(status=status)
+            scanning, release = threading.Event(), threading.Event()
+            original = task_workspaces.inspect_tree
+            failures = []
+            def slow_inspect(path):
+                scanning.set()
+                if not release.wait(3):
+                    raise RuntimeError('test scan release timeout')
+                return original(path)
+            def work():
+                try:
+                    getattr(self.workspaces, action)(key)
+                except Exception as error:
+                    failures.append(error)
+            with patch.object(task_workspaces, 'inspect_tree', side_effect=slow_inspect):
+                thread = threading.Thread(target=work)
+                thread.start()
+                try:
+                    self.assertTrue(scanning.wait(2))
+                    # Same SQLite file used by task controls; a locked database
+                    # here would also block adding accounts in the real store.
+                    with closing(sqlite3.connect(self.store.path, timeout=.05)) as db, db:
+                        db.execute('BEGIN IMMEDIATE')
+                        db.execute('UPDATE tasks SET remote_base=? WHERE id=?', ('updated-during-scan', key))
+                finally:
+                    release.set()
+                    thread.join(4)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(failures, [])
+        self.assert_protected()
 
     def test_success_is_cleaned_immediately_without_deleting_materials(self):
         key, target = self.add()

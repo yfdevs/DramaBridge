@@ -4,6 +4,8 @@ Multi-platform desktop automation app built with Electron, React, TypeScript, an
 
 macOS 适配范围、实施顺序和验收标准见 [macOS 适配修复方案](MACOS_ADAPTATION_PLAN.md)。
 
+内置 AI 提示词按平台和功能整理在 [提示词索引](packages/platform-prompts/README.md)。
+
 ## Scripts
 
 ### Windows 新版发布

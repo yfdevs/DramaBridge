@@ -91,6 +91,9 @@ importers:
       '@dramabridge/pinduoduo-drama-automation':
         specifier: workspace:*
         version: link:packages/pinduoduo-drama-automation
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:packages/platform-prompts
       '@dramabridge/qq-drama-automation':
         specifier: workspace:*
         version: link:packages/qq-drama-automation
@@ -387,6 +390,9 @@ importers:
 
   packages/ai:
     dependencies:
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       openai:
         specifier: 6.49.0
         version: 6.49.0(@aws-sdk/credential-provider-node@3.972.99)(@smithy/signature-v4@5.7.5)(ws@8.21.3)(zod@4.6.7)
@@ -408,6 +414,10 @@ importers:
         version: '@voidzero-dev/vite-plus-core@0.2.6(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(typescript@7.0.2)'
 
   packages/ai-utils:
+    dependencies:
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
     devDependencies:
       '@types/node':
         specifier: latest
@@ -474,6 +484,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -567,6 +580,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       '@napi-rs/canvas':
         specifier: 0.1.100
         version: 0.1.100
@@ -604,6 +620,9 @@ importers:
 
   packages/drama-script-ai:
     dependencies:
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       '@earendil-works/pi-agent-core':
         specifier: 1.6.1
         version: 1.6.1(@modelcontextprotocol/sdk@1.32.2(zod@4.6.7))(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(undici@7.30.2)(ws@8.21.3)(zod@4.6.7)
@@ -715,6 +734,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -761,6 +783,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -789,6 +814,9 @@ importers:
       '@dramabridge/file-utils':
         specifier: workspace:*
         version: link:../file-utils
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       '@huggingface/transformers':
         specifier: 3.8.1
         version: 3.8.1(@types/node@26.6.11)
@@ -884,6 +912,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       '@echogarden/fvad-wasm':
         specifier: 0.2.0
         version: 0.2.0
@@ -913,6 +944,21 @@ importers:
         specifier: npm:@voidzero-dev/vite-plus-core@0.2.6
         version: '@voidzero-dev/vite-plus-core@0.2.6(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(typescript@7.0.2)'
 
+  packages/platform-prompts:
+    devDependencies:
+      '@types/node':
+        specifier: latest
+        version: 26.6.11
+      tsx:
+        specifier: ^4.23.12
+        version: 4.23.15
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@0.2.6
+        version: '@voidzero-dev/vite-plus-core@0.2.6(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(typescript@7.0.2)'
+
   packages/qq-drama-automation:
     dependencies:
       '@dramabridge/ai':
@@ -930,6 +976,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -967,6 +1016,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
       '@napi-rs/canvas':
         specifier: 0.1.100
         version: 0.1.100
@@ -1019,6 +1071,12 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      '@dramabridge/platform-prompts':
+        specifier: workspace:*
+        version: link:../platform-prompts
+      '@napi-rs/canvas':
+        specifier: 0.1.100
+        version: 0.1.100
       playwright:
         specifier: 1.61.1
         version: 1.61.1

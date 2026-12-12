@@ -18,10 +18,12 @@ from project_paths import ROOT, credential_path
 from windows_job import hidden_process_options
 from pipeline_events import emit, ensure_running, PipelineStopped, timed_stage, progress_context
 from ffmpeg_progress import run_ffmpeg, run_media_process, input_duration
-from merge_plan import build_merge_plan, video_differences, MERGE_PIPELINE_VERSION
+from merge_plan import build_merge_plan, video_differences, MERGE_PIPELINE_VERSION, PREPARATION_VERSION
 from merge_timeline import analyze_timeline, audio_filter as timeline_audio_filter, video_filter as timeline_video_filter
 from pipeline_failure import PipelineFailure, describe_failure, emit_failure
 from upload_recovery import file_identity, recover_upload_state, pending_result
+from media_repair import repair_source, media_failure, infrastructure_failure
+from media_probe import run_probe
 from oauth_service import SCOPES
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
@@ -170,7 +172,7 @@ def parse_args(argv=None):
 def _run_ffmpeg(args: list[str]) -> None:
     try:
         result = run_ffmpeg(args)
-        if result.returncode and _recover_aac_input(args, result.stderr):
+        if result.returncode and _recover_media_inputs(args, result.stderr):
             return
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
@@ -180,45 +182,35 @@ def _run_ffmpeg(args: list[str]) -> None:
         raise SystemExit(f"ffmpeg 执行失败：{e.stderr.decode(errors='replace')[-500:]}")
 
 
-def _recover_aac_input(args, stderr):
-    """Retry damaged AAC through a verified intermediate; never modify sources."""
-    detail = stderr.decode(errors='replace').lower()
-    if not any(text in detail for text in ('invalid data found', 'error decoding aac',
-                                           'error submitting packet to decoder', 'error processing packet in decoder')) or not re.search(r'\[(?:dec:)?aac\s*@', detail):
+def _recover_media_inputs(args, stderr):
+    """Recover media failures for extraction, normalization and multi-input remux."""
+    if not media_failure(stderr.decode(errors='replace')):
         return False
-    if args.count('-i') != 1:
+    indices = [i + 1 for i, arg in enumerate(args[:-1]) if arg == '-i'
+               and Path(args[i + 1]).is_file()
+               and Path(args[i + 1]).suffix.lower() in SUPPORTED_EXTENSIONS]
+    if not indices or args[-1] == '-':
         return False
-    index = args.index('-i') + 1
-    source = Path(args[index])
-    if not source.is_file():
-        return False
-    duration = input_duration(['-i', str(source)])
-    if not duration or duration <= 0:
-        return False
-    print(f'   检测到 AAC 损坏包，自动修复音轨后重试：{source.name}（保留原文件）', flush=True)
-    with TemporaryDirectory(prefix='youtube-aac-repair-') as directory:
-        repaired = Path(directory) / 'repaired.mp4'
-        # Timestamps retain gaps left by corrupt packets; resampling fills those
-        # gaps instead of shifting all subsequent dialogue earlier.
-        result = run_ffmpeg(['-err_detect', 'ignore_err', '-i', str(source),
-                             '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'copy',
-                             '-af', 'aresample=async=1:min_hard_comp=0.001:first_pts=0',
-                             '-c:a', 'aac', '-b:a', '192k', str(repaired)])
-        if result.returncode or not repaired.is_file():
-            return False
-        repaired_duration = input_duration(['-i', str(repaired)])
-        if not repaired_duration or abs(repaired_duration - duration) > .25:
-            print('   修复后时长不符，拒绝使用不完整素材', flush=True)
-            return False
-        if not _verify_video_decode(repaired):
-            return False
+    cache = Path(args[-1]).parent / 'media-recovery'
+    for canonical in (False, True):
         retry = list(args)
-        retry[index] = str(repaired)
+        try:
+            for index in indices:
+                retry[index] = str(repair_source(Path(args[index]), cache, canonical=canonical))
+        except RuntimeError as error:
+            raise SystemExit(f'自动修复素材失败：{error}') from error
+        # Recovery uses ALAC to avoid another generation of AAC padding. A
+        # caller that requested AAC packet copy must still receive AAC, or its
+        # prepared episode would become incompatible with neighboring episodes.
+        if '-c:a' in retry and retry[retry.index('-c:a') + 1] == 'copy':
+            retry[retry.index('-c:a') + 1] = 'aac'
         result = run_ffmpeg(retry)
-        if result.returncode:
-            raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
-        print('   音轨修复并重试成功', flush=True)
-        return True
+        if not result.returncode:
+            print('   素材自动修复并重试成功', flush=True)
+            return True
+        if not media_failure(result.stderr.decode(errors='replace')):
+            break
+    raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
 
 
 def extract_audio(input_video: Path, out_wav: Path, duration: float | None = None) -> None:
@@ -245,14 +237,24 @@ def remux_video(input_video: Path, vocals_wav: Path, out_video: Path) -> None:
                  "-map", "0:v:0", "-map", "1:a:0",
                  "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", str(partial)])
     if not _verify_video_decode(partial):
-        raise SystemExit(f'最终重混视频解码校验失败，已停止，未上传。保留文件：{partial}')
+        try:
+            repaired = repair_source(partial, out_video.parent / 'media-recovery')
+            # Repair intermediates may use ALAC; the upload remains AAC.
+            _run_ffmpeg(['-i', str(repaired), '-map', '0:v:0', '-map', '0:a:0',
+                         '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', str(partial)])
+        except RuntimeError as error:
+            raise SystemExit(f'最终重混视频自动修复失败：{error}；保留文件：{partial}') from error
+        if not _verify_video_decode(partial):
+            raise SystemExit(f'最终重混视频自动修复后仍未通过解码校验，未上传。保留文件：{partial}')
     partial.replace(out_video)
 
 
-def natural_sort_key(path: Path) -> list:
-    """按文件名中的数字自然排序：第2集排在第10集之前"""
-    return [int(part) if part.isdigit() else part.casefold()
-            for part in re.split(r"(\d+)", path.name)]
+def natural_sort_key(path: Path) -> tuple:
+    """Episode labels outrank punctuation and numbers inside the drama title."""
+    parts = [int(part) if part.isdigit() else part.casefold()
+             for part in re.split(r"(\d+)", path.name)]
+    episode = re.search(r'第\s*(\d+)\s*[集话期]', path.stem)
+    return (0, int(episode[1]), parts) if episode else (1, 0, parts)
 
 
 def discover_videos(directory: Path, recursive: bool = False) -> list[Path]:
@@ -293,25 +295,28 @@ def _run_concat_copy(paths: list[Path], output: Path, list_path: Path, durations
     _write_concat_list(paths, list_path, durations)
     log_path = list_path.with_suffix('.ffmpeg.log')
     result = run_ffmpeg(
-        ["-xerror", "-err_detect", "explode", "-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
+        ["-copyts", "-xerror", "-err_detect", "explode", "-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", str(list_path),
          "-map", "0:v:0", "-map", "0:a:0",
-         "-c:v", "copy", "-af", "aresample=async=1:first_pts=0", "-c:a", "alac", str(output)],
+         "-c:v", "copy", "-af", "aresample=async=1:min_hard_comp=0.001:first_pts=0", "-c:a", "alac", str(output)],
         duration=sum(durations) if durations else None, log_path=log_path,
     )
     if result.returncode:
-        print("   拼接失败详情：" + result.stderr.decode(errors='replace')[-1500:])
+        detail = result.stderr.decode(errors='replace')[-1500:]
+        print("   拼接失败详情：" + detail)
+        if infrastructure_failure(detail):
+            raise SystemExit(f'拼接遇到系统错误：{detail}；完整日志：{log_path}')
     return result.returncode == 0
 
 
-def _probe_stream_signature(path: Path):
+def _probe_stream_signature(path: Path, episode_count=1):
     """返回影响无损拼接兼容性的音视频流参数；无 ffprobe 时返回 None"""
     if not shutil.which("ffprobe"):
         return None
-    result = subprocess.run(
+    result = run_probe(
         ["ffprobe", "-v", "error", "-show_data_hash", "sha256", "-show_entries",
          "stream=codec_type,codec_name,width,height,pix_fmt,profile,level,extradata_hash,nb_frames,r_frame_rate,avg_frame_rate,time_base,sample_aspect_ratio,sample_rate,channels,channel_layout,start_time,duration:format=duration",
          "-of", "json", str(path)],
-        check=True, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, **hidden_process_options(),
+        path, episode_count=episode_count, check=True, capture_output=True, text=True,
     )
     data = json.loads(result.stdout)
     # These are the same first video/audio streams selected by the concat command.
@@ -322,11 +327,11 @@ def _probe_stream_signature(path: Path):
             selected.append(stream)
     if selected:
         selected[0] = {**selected[0], "container_duration": data.get("format", {}).get("duration")}
-        _reconcile_video_duration(path, _video_signature(selected))
+        _reconcile_video_duration(path, _video_signature(selected), episode_count=episode_count)
     return selected
 
 
-def _reconcile_video_duration(path, video):
+def _reconcile_video_duration(path, video, episode_count=1):
     """Confirm CFR packets when legacy ffprobe includes edit-list offsets in duration."""
     rate = _rate(video.get('r_frame_rate'))
     frames = _rate(video.get('nb_frames'))
@@ -337,11 +342,11 @@ def _reconcile_video_duration(path, video):
     if abs(expected - duration) <= .5 / rate:
         return
     ensure_running()
-    probe = subprocess.run(
+    probe = run_probe(
         ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_packets',
          '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(path)],
-        capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL,
-        **hidden_process_options(),
+        path, duration=duration, frames=frames, episode_count=episode_count,
+        capture_output=True, text=True,
     )
     if probe.returncode or probe.stderr.strip():
         return
@@ -469,7 +474,7 @@ def _verify_merge(output, signatures):
     durations = (frame_durations if frame_durations is not None else
                  [_rate(_video_signature(s).get('container_duration')) for s in signatures])
     if durations and all(d is not None for d in durations):
-        actual = _probe_stream_signature(output)
+        actual = _probe_stream_signature(output, episode_count=len(signatures))
         if frame_durations is not None:
             duration = _rate(_video_signature(actual).get('duration'))
             rate = _rate(_video_signature(signatures[0]).get('r_frame_rate'))
@@ -646,7 +651,7 @@ def _prepare_merge_episodes(videos, plan, merge_dir, reuse_normalized, encoder_o
                 continue
             ensure_running()
             stat = video.stat()
-            recipe = json.dumps([MERGE_PIPELINE_VERSION, str(video.resolve()), stat.st_size,
+            recipe = json.dumps([PREPARATION_VERSION, str(video.resolve()), stat.st_size,
                                  stat.st_mtime_ns, target, episode,
                                  encoder[2] if episode['action'] == 'transcode' else None], sort_keys=True)
             key = hashlib.sha256(recipe.encode('utf-8')).hexdigest()[:16]
@@ -711,6 +716,45 @@ def _prepare_merge_episodes(videos, plan, merge_dir, reuse_normalized, encoder_o
 
 def merge_videos(videos: list[Path], output: Path, work_dir: Path,
                  reuse_normalized: bool = True) -> None:
+    """Fast preparation first; one verified software rebuild if assembly fails."""
+    try:
+        return _merge_videos_once(videos, output, work_dir, reuse_normalized)
+    except PipelineStopped:
+        raise
+    except (SystemExit, subprocess.CalledProcessError) as error:
+        detail = (error.stderr.decode(errors='replace') if isinstance(error, subprocess.CalledProcessError)
+                  and isinstance(error.stderr, bytes) else getattr(error, 'stderr', None) or str(error))
+        if not media_failure(detail):
+            raise
+        initial_error = str(detail)
+    merge_dir = work_dir / 'merge' / compute_input_hash(output)
+    cache = merge_dir / 'media-recovery'
+    plan_path = merge_dir / 'merge_plan.json'
+    target = None
+    if plan_path.exists():
+        target = json.loads(plan_path.read_text('utf-8')).get('target')
+    print(f'   首次处理未通过校验，自动统一软件编码后重试：{initial_error}', flush=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    recovery_report = dict(initial_error=initial_error, sources=[str(v) for v in videos],
+                           status='repairing', pipeline=MERGE_PIPELINE_VERSION)
+    report_path = cache / 'merge-recovery.json'
+    _atomic_json(report_path, recovery_report)
+    try:
+        repaired = [repair_source(video, cache, canonical=True, target=target) for video in videos]
+        _merge_videos_once(repaired, output, work_dir, reuse_normalized)
+        recovery_report.update(status='verified', repaired=[str(v) for v in repaired], output=str(output))
+        _atomic_json(report_path, recovery_report)
+        return
+    except PipelineStopped:
+        raise
+    except (RuntimeError, SystemExit) as error:
+        recovery_report.update(status='failed', error=str(error))
+        _atomic_json(report_path, recovery_report)
+        raise SystemExit(f'自动修复及重新合并后仍未通过校验：{error}；首次错误：{initial_error}；修复报告：{cache}') from error
+
+
+def _merge_videos_once(videos: list[Path], output: Path, work_dir: Path,
+                 reuse_normalized: bool = True) -> None:
     """Copy compatible streams; explicitly unify incompatible HEVC parameters."""
     if not videos:
         raise SystemExit("没有可合并的视频")
@@ -723,15 +767,16 @@ def merge_videos(videos: list[Path], output: Path, work_dir: Path,
             ensure_running()
             signature = _probe_stream_signature(video)
             if signature and _video_signature(signature) and any(s.get('codec_type') == 'audio' for s in signature):
-                packets = subprocess.run(
+                packets = run_probe(
                     ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_packets',
                      '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', str(video)],
-                    check=True, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
-                    **hidden_process_options())
+                    video, duration=_video_signature(signature).get('duration'),
+                    frames=_video_signature(signature).get('nb_frames'),
+                    check=True, capture_output=True, text=True)
                 if packets.stderr.strip():
                     raise SystemExit(f'无法可靠读取帧时间戳：{video.name}：{packets.stderr[-500:]}')
-                points = [float(line.split(',')[0]) for line in packets.stdout.splitlines() if line.strip()]
                 try:
+                    points = [float(line.split(',')[0]) for line in packets.stdout.splitlines() if line.strip()]
                     _video_signature(signature)['timeline_repair'] = analyze_timeline(signature, points)
                 except ValueError as error:
                     raise SystemExit(f'{video.name}：{error}') from error
@@ -919,7 +964,8 @@ def wait_for_upload_retry(delay):
 
 
 def upload_video(youtube, file_path: Path, title: str, description: str,
-                 tags: list[str], privacy: str, retries: int = 3, checkpoint_path: Path | None = None):
+                 tags: list[str], privacy: str, retries: int = 3, checkpoint_path: Path | None = None,
+                 queue_managed: bool = False):
     """断点续传上传；5xx 网络错误重试（同一请求对象续传），返回 (video_id, 链接)。"""
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
@@ -939,12 +985,15 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
         request.headers['Slug'] = quote(file_path.name, safe='')
         return request
     request = create_request()
+    # The queue owns transient retries. Keep the standalone CLI's in-process retries
+    # and the separate one-time recovery for a confirmed expired session.
+    query_attempts = 1 if queue_managed else 3
     if checkpoint_path and checkpoint_path.exists():
         try:
             saved = json.loads(checkpoint_path.read_text(encoding='utf-8'))
             if saved.get('video_id'):
                 return saved['video_id'], f"https://youtu.be/{saved['video_id']}"
-            state = recover_upload_state(saved, current, request.http)
+            state = recover_upload_state(saved, current, request.http, query_attempts)
             if state.get('video_id'):
                 _atomic_json(checkpoint_path, state)
                 return state['video_id'], f"https://youtu.be/{state['video_id']}"
@@ -984,7 +1033,7 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
             if checkpoint_path and request.resumable_uri and e.resp.status in (404, 410):
                 if restarted or attempt >= retries - 1:
                     raise pending_result('重建上传会话后仍无法连接，请稍后重试。') from e
-                recovered = recover_upload_state(state, current, request.http)
+                recovered = recover_upload_state(state, current, request.http, query_attempts)
                 if recovered.get('video_id'):
                     _atomic_json(checkpoint_path, recovered)
                     return recovered['video_id'], f"https://youtu.be/{recovered['video_id']}"
@@ -997,7 +1046,7 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
                     request._in_error_state = True
                 restarted = True
                 continue
-            if e.resp.status >= 500 and attempt < retries - 1:
+            if not queue_managed and e.resp.status >= 500 and attempt < retries - 1:
                 print(f"上传出错（HTTP {e.resp.status}），{2 ** attempt} 秒后重试…")
                 wait_for_upload_retry(2 ** attempt)
                 continue
@@ -1006,14 +1055,16 @@ def upload_video(youtube, file_path: Path, title: str, description: str,
                 detail = ' '.join([str(provider.get('message', '')),
                     *[str(item.get('reason', '')) for item in provider.get('errors', []) if isinstance(item, dict)]])
             except (ValueError, TypeError, AttributeError):
-                detail = f'YouTube 返回 HTTP {e.resp.status}'
-            failure = describe_failure(detail, 'uploading')
+                detail = ''
+            failure = describe_failure(f'YouTube 返回 HTTP {e.resp.status} {detail}', 'uploading')
             if failure['code'] == 'PROCESS_FAILED':
                 failure['title'] = f'YouTube 上传失败（HTTP {e.resp.status}）'
                 failure['reason'] = f'Google 拒绝了本次上传（HTTP {e.resp.status}）。'
                 failure['action'] = '查看错误详情中的 Google 返回信息，检查账号、频道和 API 项目设置后重试。'
             raise PipelineFailure(failure) from e
         except OSError as e:
+            if queue_managed:
+                raise PipelineFailure(describe_failure(e, 'uploading')) from e
             if attempt < retries - 1:
                 print(f"网络错误（{e}），{2 ** attempt} 秒后重试…")
                 wait_for_upload_retry(2 ** attempt)
@@ -1111,7 +1162,8 @@ def _upload_processed_video(youtube, source: Path, output: Path, thumbnail_sourc
             url = 'https://youtu.be/' + video_id
         else:
             video_id, url = upload_video(youtube, output, title, args.description,
-                                         args.tags, args.privacy, checkpoint_path=checkpoint)
+                                         args.tags, args.privacy, checkpoint_path=checkpoint,
+                                         queue_managed=getattr(args, 'coordinate_stages', False))
         print(f'视频已上传：{url}', flush=True)
     mark_uploaded(log_path, key, video_id)
     if getattr(args, 'browser_upload', False):

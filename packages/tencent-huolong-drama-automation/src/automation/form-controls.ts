@@ -16,6 +16,7 @@ import type {
 } from "../shared/types.js";
 import type { TencentHuolongCoverFiles } from "../shared/covers.js";
 import { repairTencentHuolongSubtitle, type TencentHuolongCreativeMetadata } from "../shared/subtitle.js";
+import { summaryIssue } from "../shared/publication-metadata.js";
 
 export async function fillTencentHuolongPeriod(page: Page, metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume">) {
   const field = page.locator('[data-field-name="plot_year_drama"]');
@@ -82,6 +83,7 @@ async function fillField(page: Page, fieldName: string, value: string) {
   const input = page.locator(`[data-field-name="${fieldName}"] input, [data-field-name="${fieldName}"] textarea`).first();
   await input.waitFor({ state: "visible", timeout: 20_000 });
   await input.fill(value);
+  return input;
 }
 
 async function readThemeSelection(select: Locator, trigger: Locator) {
@@ -256,7 +258,7 @@ export async function selectTencentHuolongKeywords(
 ) {
   const root = page.locator('[data-field-name="micro_series_keyword"]').first();
   await root.waitFor({ state: "visible", timeout: 15_000 });
-  for (const keyword of [...new Set(keywords)]) {
+  for (const keyword of new Set(keywords)) {
     const option = root.getByRole("button", { name: keyword, exact: true }).first();
     await option.waitFor({ state: "visible", timeout: 10_000 });
     if (!await keywordSelected(option)) {
@@ -345,13 +347,17 @@ async function openCoverFileChooser(
     if (!recoveredDialog) {
       throw new Error(
         `TENCENT_HUOLONG_DRAMA_FILE_CHOOSER_NOT_OPENED: ${description}; ${errorMessage(firstError)}`,
+        { cause: firstError },
       );
     }
-    return await attempt().catch((retryError) => {
-      throw new Error(
-        `TENCENT_HUOLONG_DRAMA_FILE_CHOOSER_NOT_OPENED_AFTER_CROP_RECOVERY: ${description}; ${errorMessage(retryError)}`,
-      );
-    });
+  }
+  try {
+    return await attempt();
+  } catch (retryError) {
+    throw new Error(
+      `TENCENT_HUOLONG_DRAMA_FILE_CHOOSER_NOT_OPENED_AFTER_CROP_RECOVERY: ${description}; ${errorMessage(retryError)}`,
+      { cause: retryError },
+    );
   }
 }
 
@@ -602,20 +608,20 @@ export async function fillTencentHuolongNonInfringementCommitment(
   log(options, "[tencent-huolong-drama] 已上传不侵权承诺函");
 }
 
-export async function fillTencentHuolongFirstPage(
+export async function fillTencentHuolongAlbumDetails(
   page: Page,
   task: ClaimedTencentHuolongDramaTask,
-  subtitle: string,
-  keywords: readonly TencentHuolongKeyword[],
+  metadata: TencentHuolongCreativeMetadata & { summary: string },
   covers: TencentHuolongCoverFiles,
   options: TencentHuolongRuntimeOptions,
-  metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume"> = task.playlet,
 ) {
-  const wizard = await page.getByText("专辑资料", { exact: true }).filter({ visible: true }).count() > 0
-    && await page.getByText("发布配置", { exact: true }).filter({ visible: true }).count() > 0;
+  const issue = summaryIssue(metadata.summary);
+  if (issue) throw new Error(`腾讯火龙简介检查失败：${issue}`);
   await fillField(page, "user_title", task.playlet.title);
-  await fillField(page, "second_title", subtitle);
-  await fillField(page, "user_description", task.playlet.summary);
+  await fillField(page, "second_title", metadata.subtitle);
+  const description = await fillField(page, "user_description", metadata.summary);
+  await description.blur();
+  if (await description.inputValue() !== metadata.summary) throw new Error("腾讯火龙简介未完整写入，已停止提交");
 
   await uploadCover(page, {
     description: "横版封面",
@@ -665,6 +671,20 @@ export async function fillTencentHuolongFirstPage(
     labels: ["上传横版卡片图", "上传横版卡片", "横版卡片图", "横版卡片"],
   }, options);
 
+  if (await description.inputValue() !== metadata.summary) throw new Error("上传封面后简介发生变化，已停止提交");
+}
+
+export async function fillTencentHuolongFirstPage(
+  page: Page,
+  task: ClaimedTencentHuolongDramaTask,
+  metadata: TencentHuolongCreativeMetadata & { summary: string },
+  covers: TencentHuolongCoverFiles,
+  options: TencentHuolongRuntimeOptions,
+) {
+  const wizard = await page.getByText("专辑资料", { exact: true }).filter({ visible: true }).count() > 0
+    && await page.getByText("发布配置", { exact: true }).filter({ visible: true }).count() > 0;
+  const { keywords } = metadata;
+  await fillTencentHuolongAlbumDetails(page, task, metadata, covers, options);
   await fillTencentHuolongAiCreationDeclaration(page, options, task.playlet.aiProductionProofFiles);
 
   await checkNamedRadio(page, "is_ai_real_person_short_drama", task.playlet.isAiRealPersonShortDrama === "是" ? 0 : 1);
@@ -727,6 +747,12 @@ export async function fillTencentHuolongFirstPage(
   log(options, "[tencent-huolong-drama] 专辑资料、合作信息、资质文件和发布配置已填写");
 }
 
+function wizardStepError(field: string, message: string, cause: unknown) {
+  const label = `TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${field}`;
+  // Report the site's validation message in place of the subsequent wait timeout.
+  return message ? new Error(`${label}; ${message}`) : new Error(label, { cause });
+}
+
 export async function advanceTencentHuolongWizard(
   page: Page,
   expectedField: string,
@@ -756,10 +782,8 @@ export async function advanceTencentHuolongWizard(
     }
     await target.waitFor({ state: "visible", timeout });
   } catch (cause) {
-    const message = await visibleFormErrorMessage(page);
     if (cause instanceof Error && cause.message.startsWith("TEXT_REPAIR_FAILED")) throw cause;
-    if (message) throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}; ${message}`);
-    throw new Error(`TENCENT_HUOLONG_DRAMA_WIZARD_STEP_NOT_READY: field=${expectedField}`, { cause });
+    throw wizardStepError(expectedField, await visibleFormErrorMessage(page), cause);
   }
   log(options, `[tencent-huolong-drama] 已进入下一步：${expectedField}`);
 }

@@ -68,14 +68,23 @@ async function looksLikeImage(file: string) {
 
 export async function listClassifiedEngineeringImages(options: {
   root: string; resourceName: string; extraFiles?: string[]; outputDir?: string;
+  /** Resolve task references only when they are actually examined. */
+  resolveExtraFile?: (reference: string) => Promise<string>;
   includePortraitImages?: boolean; aiClient?: DramaAiClient; signal?: AbortSignal;
+  /** Stop only after this many distinct, content-confirmed engineering screenshots. */
+  maxConfirmedFiles?: number;
+  /** Keep a balanced proof set when the consumer requires both editor kinds. */
+  maxConfirmedFilesPerKind?: number;
+  /** Ordering hint only; every selected file still requires content verification. */
+  candidatePriority?: (file: string) => number;
   classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>;
   onClassificationProgress?: (progress: {
     file: string; kind: OwnershipProjectProofKind; completed: number; total: number; source?: "local" | "ai";
   }) => void;
 }): Promise<ClassifiedOwnershipProjectProof[]> {
   const root = path.resolve(path.join(options.root, options.resourceName));
-  const candidates = new Set(options.extraFiles);
+  const extraFiles = new Set(options.extraFiles);
+  const candidates = new Set(extraFiles);
   for (const file of (await findFiles("**/*", { cwd: root, dot: true })).sort()) {
     options.signal?.throwIfAborted();
     // Previously composed collages are derived outputs, not another source screenshot.
@@ -86,8 +95,14 @@ export async function listClassifiedEngineeringImages(options: {
   const seen = new Set<string>();
   const result: ClassifiedOwnershipProjectProof[] = [];
   let completed = 0;
-  for (const original of candidates) {
+  let confirmed = 0;
+  const confirmedByKind = { jianying: 0, juchuang: 0 };
+  const ordered = [...candidates];
+  if (options.candidatePriority) ordered.sort((a, b) => options.candidatePriority!(a) - options.candidatePriority!(b));
+  for (const candidate of ordered) {
     options.signal?.throwIfAborted();
+    const original = extraFiles.has(candidate) && options.resolveExtraFile
+      ? await options.resolveExtraFile(candidate) : candidate;
     completed++;
     const bytes = await readFile(original);
     const hash = createHash("sha256").update(bytes).digest("hex");
@@ -102,6 +117,8 @@ export async function listClassifiedEngineeringImages(options: {
     let source: "local" | "ai" = "local";
     const kind = await classifyOwnershipProjectProofContent(file, options.aiClient, options.classifyLocally, value => { source = value; });
     options.onClassificationProgress?.({ file: original, kind, completed, total: candidates.size, source });
+    if ((kind === "jianying" || kind === "juchuang") && options.maxConfirmedFilesPerKind != null
+      && confirmedByKind[kind] >= options.maxConfirmedFilesPerKind) continue;
     if (!options.includePortraitImages) {
       const { width, height } = await readImageDimensions(file);
       if (height > width) continue;
@@ -109,6 +126,8 @@ export async function listClassifiedEngineeringImages(options: {
     const name = path.basename(original);
     const index = name.match(/(\d+)\.[^.]+$/u)?.[1];
     result.push({ kind, material: { name, file, size: (await stat(file)).size, index: index ? Number(index) : undefined } });
+    if (kind === "jianying" || kind === "juchuang") { confirmed++; confirmedByKind[kind]++; }
+    if (options.maxConfirmedFiles != null && confirmed >= options.maxConfirmedFiles) break;
   }
   return result;
 }

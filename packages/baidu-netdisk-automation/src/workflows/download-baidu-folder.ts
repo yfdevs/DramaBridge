@@ -51,15 +51,15 @@ import type {
   ShareInfo,
 } from "../domain/types.js";
 import { sleep } from "../infrastructure/utils.js";
-import { assertBaiduNativeDownloaderReady } from "../infrastructure/native-downloader.js";
+import { assertBaiduNativeDownloaderReady, nativeCoreTargets } from "../infrastructure/native-downloader.js";
 import { openDedicatedBaiduShareWindow } from "../infrastructure/share-window.js";
 import { partitionLocalEpisodes, selectIncompleteEpisodeDownloads } from "./download-episode-cache.js";
-import { decodeNativeDownloadTasks, selectNativeDownloadStatus } from "../infrastructure/native-download-status.js";
+import { decodeNativeDownloadTasks } from "../infrastructure/native-download-status.js";
+import { getNativeDownloadTask } from "../infrastructure/native-task-read.js";
 import { confirmNativeTasksDeleted, invokeNativeTaskControl, selectNativeTasksForControl } from "../infrastructure/native-task-control.js";
-import { decodeNativeDownloadHistory } from "../infrastructure/native-download-history.js";
 import { runNativeTaskOperationExclusive } from "../infrastructure/native-task-lane.js";
-import { baiduNativeTaskSnapshotExpression, isMissingBaiduRemoteObject } from "../infrastructure/native-task-snapshot.js";
-import { baiduPageRequest } from "../infrastructure/page-request.js";
+import { baiduNativeTaskSnapshotExpression } from "../infrastructure/native-task-snapshot.js";
+import { serializeBaiduPageRequest } from "../infrastructure/page-request.js";
 
 export { DEFAULT_BAIDU_NETDISK_DOWNLOAD_DIR } from "../domain/constants.js";
 export { parseBaiduNetdiskShareText } from "../domain/share-text.js";
@@ -1212,6 +1212,9 @@ export async function saveShareToOwnNetdisk(
 ) {
   return withPage(target, async (page) => {
     const temporaryTransferNotifications: Promise<void>[] = [];
+    // Subscribe only for the transfer script, before attaching the listener so
+    // buffered messages from a previous transfer cannot be attributed to this one.
+    await page.send("Runtime.enable");
     log(options.posterFilesOnly ? "仅转存封面候选到临时目录，不转存视频或完整资源" : options.isolatedRoot ? "保存分享目录到干净的网盘中转目录" : "保存分享目录到我的网盘");
     const stopConsoleForwarding = page.onConsole((message) => {
       if (message.startsWith("[baidu-video-progress] ")) {
@@ -1283,7 +1286,7 @@ export async function saveShareToOwnNetdisk(
       return "";
     }
   };
-  const pageRequest = ${baiduPageRequest.toString()};
+  const pageRequest = ${serializeBaiduPageRequest()};
   const jsonFetch = (url, init) => pageRequest(url, init);
   const compactJson = (value) => {
     try {
@@ -3088,21 +3091,8 @@ type SavedDownloadTask = {
   downloadRoot?: string;
 };
 
-function findUsableCoreTarget(targets: CdpTarget[]) {
-  return uniqueTargets(
-    targets.filter(
-      (target) =>
-        target.webSocketDebuggerUrl &&
-        target.url.includes("core.asar") &&
-        !target.url.includes("#/bubble_menu") &&
-        !target.url.includes("#/sestonMenu") &&
-        !target.url.includes("#/workspace"),
-    ),
-  )[0];
-}
-
 async function openClientTransfers(port: number) {
-  const target = findUsableCoreTarget(await getTargets(port));
+  const [target] = nativeCoreTargets(port, await getTargets(port));
   if (!target) return;
 
   await withPage(target, (page) =>
@@ -3110,51 +3100,6 @@ async function openClientTransfers(port: number) {
       .evaluate(`(() => { location.hash = "/downloading"; return location.href; })()`, 5000)
       .catch(() => undefined),
   );
-}
-
-async function getNativeDownloadTask(
-  port: number,
-  targetName: string,
-  expectedServerPath = "",
-  expectedDownloadRoot = "",
-  targetNames?: string[],
-  includeHistory = false,
-) {
-  const expression = `
-(async () => {
-  const payload = await ${baiduNativeTaskSnapshotExpression("tasks")};
-
-  const list = (${decodeNativeDownloadTasks.toString()})(payload);
-  if (Number(payload?.count) > list.length) {
-    throw new Error('客户端下载任务列表未完整返回，不能确认任务缺失；请稍后检查客户端任务列表后重试');
-  }
-  const options = ${JSON.stringify({targetName, expectedServerPath, expectedDownloadRoot, targetNames})};
-  const result = (${selectNativeDownloadStatus.toString()})(list, options);
-  if (result.matched || !${JSON.stringify(includeHistory)}) return result;
-  // The installed client's real completed-record API; the older downloader
-  // getDownloadHistory wrapper uses a different native ABI and is not called.
-  const history = await ${baiduNativeTaskSnapshotExpression("history")};
-  const records = (${decodeNativeDownloadHistory.toString()})(history);
-  const historical = (${selectNativeDownloadStatus.toString()})(records, options);
-  return historical.matched ? historical : result;
-})()
-`;
-  return runNativeTaskOperationExclusive(port, async () => {
-    // Only read operations may reconnect/retry after remote-object disposal.
-    // Resolve the target inside the lane, since a queued target may be replaced.
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const target = findUsableCoreTarget(await getTargets(port));
-      if (!target) return undefined;
-      try {
-        return await withPage(target, page =>
-          page.evaluate<ReturnType<typeof selectNativeDownloadStatus>>(expression, 8000));
-      } catch (error) {
-        if (attempt > 0 || !isMissingBaiduRemoteObject(error)) throw error;
-        await sleep(100);
-      }
-    }
-    throw new Error("客户端下载任务快照暂不可用，不能确认任务缺失");
-  });
 }
 
 function parseTaskNumber(value: string | undefined) {
@@ -3175,7 +3120,6 @@ export async function getBaiduNetdiskDownloadTaskStatus(options: {
     throw new Error("targetName is required.");
   }
 
-  await ensureBaiduCdpPort(port);
   const nativeTask = await getNativeDownloadTask(port, targetName, "", options.expectedDownloadRoot, options.targetNames, true);
   if (!nativeTask) throw new Error("客户端下载任务列表暂不可用");
   const matched = nativeTask.matched;
@@ -3202,12 +3146,13 @@ export async function controlBaiduNetdiskDownloadTask(options: {
   action: "pause" | "resume" | "delete";
   expectedDownloadRoot?: string;
   matchAllInDownloadRoot?: boolean;
+  assertCurrent?: () => void;
+  commandTimeoutMs?: number;
 }) {
   // Validate destructive scope before connecting to the client.
   selectNativeTasksForControl([], options);
-  const target = findUsableCoreTarget(await getTargets(options.port ?? 9337));
-  if (!target) throw new Error("百度网盘 CDP 页面不可用");
-  return runNativeTaskOperationExclusive(options.port ?? 9337, () => withPage(target, (page) => page.evaluate(`(async () => {
+  const port = options.port ?? 9337;
+  const expression = `(async () => {
     const options = ${JSON.stringify(options)};
     const read = async () => {
       const payload = await ${baiduNativeTaskSnapshotExpression("tasks")};
@@ -3228,7 +3173,16 @@ export async function controlBaiduNetdiskDownloadTask(options: {
       wait: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     });
     return true;
-  })()`)));
+  })()`;
+  return runNativeTaskOperationExclusive(port, async () => {
+    options.assertCurrent?.();
+    const [target] = nativeCoreTargets(port, await getTargets(port));
+    if (!target) throw new Error("百度网盘 CDP 页面不可用");
+    return withPage(target, (page) => {
+      options.assertCurrent?.();
+      return page.evaluate(expression, options.commandTimeoutMs ?? 60_000, "控制网盘下载任务");
+    });
+  });
 }
 
 type NativeDownloadSubmission = {
@@ -3272,7 +3226,7 @@ export async function submitNativeDownloadTask(
       return { submitted: true, alreadyPresent: true };
     }
 
-    const target = findUsableCoreTarget(await getTargets(port));
+    const [target] = nativeCoreTargets(port, await getTargets(port));
     if (!target) {
       failures.push(`第${attempt + 1}次：百度客户端核心页面暂不可用`);
       continue;
@@ -4325,12 +4279,10 @@ async function downloadBaiduNetdiskSharePromise(
 
   await ensureBaiduCdpPort(port);
   options.signal?.throwIfAborted();
-  const coreTarget = findUsableCoreTarget(await getTargets(port));
-  if (!coreTarget) throw new Error("百度网盘 CDP 核心页面不可用，请重启为 CDP 模式");
   // A live debugging port alone is insufficient: an in-place client update can
   // leave the old process reading invalid module offsets from the new archive.
   // Check before saving the share or creating any native download tasks.
-  await assertBaiduNativeDownloaderReady(coreTarget);
+  await assertBaiduNativeDownloaderReady(port, await getTargets(port));
   log(`使用百度网盘 CDP 端口：${port}`);
 
   const listTarget = await openBaiduNetdiskSharePage(share, port);

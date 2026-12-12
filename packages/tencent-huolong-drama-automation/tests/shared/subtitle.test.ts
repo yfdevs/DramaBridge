@@ -47,6 +47,67 @@ test("cleans punctuation, invisible characters and emoji before filling the subt
   assert.equal(result.subtitle, "沈悦逆袭人生");
 });
 
+test("retries a truncated metadata reply once with enough room for complete JSON", async () => {
+  const calls: TextGenerationOptions[] = [];
+  const client = aiClientReturning('{"protagonistName":"沈悦"}', calls);
+  const generate = client.generateText.bind(client);
+  client.generateText = async options => {
+    if (!calls.length) {
+      calls.push(options);
+      return {text: '{"protagonistName":', finishReason: "length", model: "fixture"};
+    }
+    return generate(options);
+  };
+  const result = await resolveTencentHuolongCreativeMetadata(payload(), {aiClient: client});
+  assert.equal(result.subtitle, "沈悦逆袭人生");
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1]!.maxTokens! > calls[0]!.maxTokens!);
+});
+
+test("an unnamed protagonist stops with an actionable error after a bounded retry", async () => {
+  const calls: TextGenerationOptions[] = [];
+  await assert.rejects(resolveTencentHuolongCreativeMetadata(payload(), {
+    aiClient: aiClientReturning('{"protagonistName":null}', calls),
+  }), /PROTAGONIST_NOT_FOUND:.*protagonistName/);
+  assert.equal(calls.length, 2);
+});
+
+test("missing protagonist reads original source once without changing the submitted summary", async () => {
+  const value = payload();
+  const originalSummary = value.summary;
+  let requests = 0;
+  let contexts = 0;
+  const client = aiClientReturning("", []);
+  client.generateText = async options => {
+    requests++;
+    if (requests === 2) assert.match(options.prompt, /原始剧情资料.*\n原著主人公林晚/u);
+    return { finishReason: "stop", model: "fixture", text: requests === 1
+      ? '{"protagonistName":null}' : '{"protagonistName":"林晚"}' };
+  };
+  const result = await resolveTencentHuolongCreativeMetadata(value, { aiClient: client }, async () => {
+    contexts++; return "原著主人公林晚，靠刺绣手艺立身。";
+  });
+  assert.equal(result.subtitle, "林晚逆袭人生");
+  assert.equal(requests, 2);
+  assert.equal(contexts, 1);
+  assert.equal(value.summary, originalSummary);
+});
+
+test("a complete AI response never fetches extra source files", async () => {
+  const result = await resolveTencentHuolongCreativeMetadata(payload(), {
+    aiClient: aiClientReturning('{"protagonistName":"沈悦"}', []),
+  }, async () => { throw Error("extra context must remain lazy"); });
+  assert.equal(result.subtitle, "沈悦逆袭人生");
+});
+
+test("rejects invented AI names that occur in neither the task nor the source", async () => {
+  const calls: TextGenerationOptions[] = [];
+  await assert.rejects(resolveTencentHuolongCreativeMetadata(payload(), {
+    aiClient: aiClientReturning('{"protagonistName":"张无名"}', calls),
+  }, async () => "原始资料只写了主人公沈悦。"), /PROTAGONIST_NOT_FOUND/);
+  assert.equal(calls.length, 2);
+});
+
 test("uses backend keywords without calling AI when metadata is complete", async () => {
   const result = await resolveTencentHuolongCreativeMetadata(payload({
     protagonistName: "沈悦",

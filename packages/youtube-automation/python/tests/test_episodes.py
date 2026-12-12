@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -16,6 +17,17 @@ from web_service import validate_task, Store, Worker
 
 
 class EpisodeTests(unittest.TestCase):
+    def test_episode_order_ignores_separator_and_title_numbers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            names = ['月薪30000元-第28集.mov', '月薪30000元第27集.mov', '月薪30000元 - 第2集.mov',
+                     '月薪30000元_第01集.mov', '月薪30000元-第62集.mov']
+            for name in names:
+                (root / name).touch()
+            ordered = pipeline.discover_videos(root)
+            self.assertEqual([int(re.search(r'第(\d+)集', p.name)[1]) for p in ordered],
+                             [1, 2, 27, 28, 62])
+
     def test_processing_labels_stay_out_of_upload_titles(self):
         for label in ['静音版', '（静音版）', '_人声版_静音版', '【人声版】']:
             self.assertEqual(pipeline.default_title(Path(f"剧名{label}.mp4")), "剧名")

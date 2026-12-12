@@ -36,6 +36,23 @@ export function BaiduNetdiskPanel() {
 
   const shouldRestart = Boolean(status?.appRunning);
   const showClientSetup = Boolean(statusError || (status && !status.ready));
+  const automatic = !installPath && !savedInstallPath;
+  const detectedDirectory = automatic && !statusRefreshing && status?.executablePath
+    ? status.executablePath.replace(/(?:[\\/]module[\\/]BrowserEngine)?[\\/]BaiduNetdisk(?:Unite)?\.exe$|\/Contents\/MacOS\/BaiduNetdisk$/i, "")
+    : "";
+
+  function installationHint() {
+    if (!status?.supported || installPath !== savedInstallPath) return installPathMessage;
+    if (automatic) {
+      if (detectedDirectory) return "已自动找到百度网盘，可直接连接";
+      if (actionPending) return "正在查找并连接百度网盘…";
+      if (statusRefreshing) return "正在检查安装位置…";
+      return "连接时会自动搜索本机目录，无需填写";
+    }
+    if (!statusRefreshing && !status.executablePath) return "已保存的目录不可用，请点击“自动查找”";
+    return installPathMessage;
+  }
+  const hint = installationHint();
 
   const refreshStatus = async () => {
     setStatusRefreshing(true);
@@ -217,9 +234,9 @@ export function BaiduNetdiskPanel() {
                   setInstallPathError(null);
                 }}
                 disabled={installPathPending !== null || actionPending !== null}
-                title={installPath || undefined}
-                placeholder={status?.os === "darwin" ? "自动查找，或填写 /Applications/BaiduNetdisk.app" : "自动查找，或填写 D:\\BaiduNetdisk"}
-                className="text-xs md:text-xs"
+                title={installPath || detectedDirectory || undefined}
+                placeholder={detectedDirectory || (status?.os === "darwin" ? "自动查找 BaiduNetdisk.app" : "留空自动查找")}
+                className="text-ellipsis text-xs md:text-xs"
                 aria-invalid={Boolean(installPathError)}
               />
               <InputGroupAddon align="inline-end">
@@ -252,9 +269,9 @@ export function BaiduNetdiskPanel() {
                 </InputGroupButton>
               </InputGroupAddon>
             </InputGroup>
-            {installPathMessage ? (
-              <p className="px-1 text-xs text-muted-foreground">
-                {installPathMessage}
+            {hint ? (
+              <p className="px-1 text-xs text-muted-foreground" role="status">
+                {hint}
               </p>
             ) : null}
           </div>

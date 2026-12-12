@@ -28,9 +28,10 @@ export function YoutubeEpisodeProgress({ task }: { task: YoutubeTask }) {
               const current = episode.index === task.progress?.episodeIndex;
               const status = done
                 ? task.payload.noUpload ? "已处理" : episode.status === "skipped" ? "已上传，已跳过" : "已上传"
-                : episode.status === "queued" ? "等待处理"
                 : current && task.status === "paused" ? "已暂停"
                 : current && task.status === "cancelled" ? "已取消"
+                : current && task.status === "queued" && task.retry_at ? "等待自动重试"
+                : episode.status === "queued" ? "等待处理"
                 : episode.status === "failed" ? "失败"
                 : youtubeStageLabels[episode.stage ?? ""] ?? "处理中";
               return (

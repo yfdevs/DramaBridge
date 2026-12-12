@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
@@ -205,6 +206,16 @@ async function importRuntimePackage() {
   }>;
 }
 
+// Electron can read a font packed in app.asar even when native font loaders cannot.
+async function loadCoverFont() {
+  const root = app.getAppPath();
+  if (!app.isPackaged) return readFile(path.join(root, "src/assets/fonts/harmonyos-sans/HarmonyOS_Sans_SC.ttf"));
+  const directory = path.join(root, "dist/assets");
+  const font = (await readdir(directory)).find(file => /^HarmonyOS_Sans_SC(?:-[\w-]+)?\.ttf$/iu.test(file));
+  if (!font) throw new Error("当前系统和安装包都缺少腾讯封面排版所需的中文字体");
+  return readFile(path.join(directory, font));
+}
+
 function stoppedStatus(): TencentHuolongDramaServiceStatus {
   return {
     platform: "tencent-huolong-drama",
@@ -269,6 +280,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
         closeFailedTaskPages: config.closeFailedTaskPages === "true",
         aiClient,
         aiImageModel,
+        loadCoverFont,
         aiCoverGenerationRetryAttempts: getConfiguredAiCoverGenerationRetryAttempts(),
         ensureBaiduNetdiskResource: (request: Parameters<typeof ensureBaiduNetdiskShareDownloaded>[0]) =>
           ensureBaiduNetdiskShareDownloaded({ ...request, requesterPlatform: "tencent-huolong-drama" }),

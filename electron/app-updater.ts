@@ -730,6 +730,12 @@ function configureAutoUpdater() {
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.allowPrerelease = false;
   autoUpdater.fullChangelog = true;
+  autoUpdater.logger = {
+    info: (message) => logMain("info", String(message), undefined, "app-update"),
+    warn: (message) => logMain("warn", String(message), undefined, "app-update"),
+    error: (message) => logMain("error", String(message), undefined, "app-update"),
+    debug: (message) => logMain("debug", String(message), undefined, "app-update"),
+  };
   applySelectedUpdateSource(autoUpdater);
 
   autoUpdater.on("checking-for-update", () => {
@@ -833,6 +839,9 @@ function applySelectedUpdateSource(
     provider: "generic",
     url: source.url,
     channel: "latest",
+    // The file server supports a single byte range, but rejects multipart
+    // ranges with 416. Sequential ranges preserve differential downloading.
+    useMultipleRangeRequest: false,
   });
   logMain("info", "Application update source configured", {
     sourceId: source.id,

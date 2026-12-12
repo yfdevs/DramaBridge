@@ -29,9 +29,11 @@ export function useYoutubeRuntime() {
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   useNotification(error || status.error, "error", "操作失败", active);
+  useNotification(refreshError, "warning", "页面数据更新失败", active);
   useNotification(notice, "success", undefined, active);
   useNotification(oauth?.status === "error" ? oauth.message || "授权失败" : "", "error", "Google 授权失败", active);
   useNotification(oauth?.status === "success" ? "账号授权已完成" : "", "success", undefined, active);
@@ -39,7 +41,9 @@ export function useYoutubeRuntime() {
     const sequence = ++refreshSequence.current;
     try {
       const next = await youtubeService.status();
-      const [taskData, accountData, env, authorization] = await Promise.all([
+      if (sequence !== refreshSequence.current) return;
+      setStatus(next);
+      const [taskResult, accountResult, envResult, authResult] = await Promise.allSettled([
         youtubeService.request<{ tasks: YoutubeTask[]; settings: { paused: boolean } }>(
           "/api/tasks",
         ),
@@ -48,15 +52,22 @@ export function useYoutubeRuntime() {
         next.running ? youtubeService.request<YoutubeOauth>("/api/oauth/status") : Promise.resolve(null),
       ]);
       if (sequence !== refreshSequence.current) return;
-      setStatus(next);
-      setTasks(taskData.tasks.map(task=>({...task,payload:{...task.payload,accountName:task.payload.accountName?youtubeAccountName(task.payload.accountName):undefined}})));
-      setPaused(taskData.settings.paused);
-      setAccounts(accountData.accounts.map(account=>({...account,name:youtubeAccountName(account.name),
-        browser:account.browser?{...account.browser,channelName:account.browser.channelName?youtubeAccountName(account.browser.channelName):undefined}:undefined})));
-      setBrowserLogins(accountData.browserLogins??[]);
-      setEnvironment(env);
-      setOauth(authorization);
-      setError("");
+      if (taskResult.status === "fulfilled") {
+        const taskData = taskResult.value;
+        setTasks(taskData.tasks.map(task=>({...task,payload:{...task.payload,accountName:task.payload.accountName?youtubeAccountName(task.payload.accountName):undefined}})));
+        setPaused(taskData.settings.paused);
+      }
+      if (accountResult.status === "fulfilled") {
+        const accountData = accountResult.value;
+        setAccounts(accountData.accounts.map(account=>({...account,name:youtubeAccountName(account.name),
+          browser:account.browser?{...account.browser,channelName:account.browser.channelName?youtubeAccountName(account.browser.channelName):undefined}:undefined})));
+        setBrowserLogins(accountData.browserLogins??[]);
+      }
+      if (envResult.status === "fulfilled") setEnvironment(envResult.value);
+      if (authResult.status === "fulfilled") setOauth(authResult.value);
+      const failures = [taskResult, accountResult, envResult, authResult]
+        .flatMap((result,index) => result.status === "rejected" ? [`${["任务列表","账号列表","运行环境","授权状态"][index]}：${errorText(result.reason)}`] : []);
+      setRefreshError(failures.length ? `部分页面数据未能更新，已保留上次记录。\n${failures.join("\n")}` : "");
     } finally {
       if (sequence === refreshSequence.current) setLoading(false);
     }
@@ -72,7 +83,7 @@ export function useYoutubeRuntime() {
       try {
         await refresh();
       } catch (e) {
-        if (!disposed) setError(errorText(e));
+        if (!disposed) setRefreshError(`无法更新页面状态，已保留上次记录。\n${errorText(e)}`);
       } finally {
         polling = false;
       }
@@ -89,17 +100,21 @@ export function useYoutubeRuntime() {
     };
   }, [refresh, active]);
 
-  const run = async (operation: () => Promise<unknown>) => {
+  const run = async (operation: () => Promise<unknown>, options?: { refresh?: boolean }) => {
     setBusy(true);
     setError("");
     setNotice("");
     try {
       await operation();
-      await refresh();
     } catch (e) {
       setError(errorText(e));
+      return;
     } finally {
       setBusy(false);
+    }
+    if (options?.refresh !== false) {
+      try { await refresh(); }
+      catch (e) { setRefreshError(`操作已完成，但页面数据未能更新。\n${errorText(e)}`); }
     }
   };
   const locked = busy || status.starting || status.installing;
@@ -115,6 +130,7 @@ export function useYoutubeRuntime() {
     busy,
     locked,
     error,
+    refreshError,
     notice,
     run,
     refresh,

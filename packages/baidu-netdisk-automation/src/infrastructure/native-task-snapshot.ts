@@ -19,16 +19,33 @@ const mainSnapshotSource = `
     timer = setTimeout(() => finish(new Error('客户端下载任务快照读取超时，不能确认任务缺失')), 2500);
     try {
       const app = electron.app;
+      let submitted;
       if (kind === 'tasks') {
-        app.$downloader.getDownloadTasks((errorNo, flag, items, count) => {
-          finish(null, { errorNo, items, count });
+        // 8.11.2 uses the same callback slot for the root list and folder details.
+        // This independent synchronous count can disprove an empty reply. It
+        // cannot identify any individual download or prove completion.
+        const downloader = app.$downloader;
+        let totals;
+        try {
+          if (typeof downloader.getDownloadTaskCount === 'function')
+            totals = downloader.getDownloadTaskCount(0, '0');
+        } catch {
+          // The auxiliary counter is optional. Still request the real task list.
+        }
+        const active = Number(totals?.running) > 0 || Number(totals?.waiting) > 0;
+        submitted = downloader.getDownloadTasks((errorNo, flag, items, count) => {
+          finish(null, { errorNo, items, count, active });
         }, 0, 1000, '0');
       } else {
         if (typeof app.$getHistoryRecord !== 'function') throw new Error('客户端下载历史不可用，不能确认任务缺失');
-        app.$getHistoryRecord('', (errorNo, flag, json, count) => {
+        submitted = app.$getHistoryRecord('', (errorNo, flag, json, count) => {
           finish(null, { errorNo, json, count });
         }, 2, '0', 0, 200);
       }
+      // A nonzero native result means the query was not accepted. Older
+      // wrappers can return void and still deliver the callback.
+      if ((typeof submitted === 'number' || typeof submitted === 'string') && Number(submitted) !== 0)
+        finish(new Error('网盘客户端未接受' + (kind === 'tasks' ? '下载列表' : '历史记录') + '查询，返回码 ' + Number(submitted)));
     } catch (error) { finish(error); }
   });
 `;

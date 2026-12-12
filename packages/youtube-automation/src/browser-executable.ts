@@ -47,8 +47,8 @@ export async function testYoutubeBrowserExecutable(configured:string) {
   try{
     const found=await resolveYoutubeBrowserExecutable(configured);
     const {chromium}=await import("playwright");
-    browser=await chromium.launch({executablePath:found.path,headless:true});
-    return {ok:true,message:`${found.name} 可用`,path:found.path,name:found.name};
-  }catch(error){return {ok:false,message:(error as Error).message};}
+    browser=await chromium.launch({executablePath:found.path,headless:true,timeout:20_000});
+    return {ok:true,message:`${found.name} 已通过本机启动测试（未测试 Google 网络）`,path:found.path,name:found.name};
+  }catch(error){return {ok:false,message:`本地浏览器启动测试未通过。\n程序：${configured || "自动识别 Chrome / Edge"}\n原因：${(error as Error).message}\n处理建议：确认浏览器已安装、程序路径正确，并检查安全软件的拦截提示。`};}
   finally{await browser?.close().catch(()=>{});}
 }

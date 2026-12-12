@@ -1,3 +1,4 @@
+import { scriptToolDescriptions } from "@dramabridge/platform-prompts";
 import { spawn, execFile } from "node:child_process";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -50,7 +51,7 @@ export async function createBashTool(options: ScriptAiShellOptions): Promise<Scr
   }
   executable ??= "/bin/bash";
   return {
-    name: "Bash", description: "Execute a Bash command in the task working directory. Use only for the requested task. The working directory is not a filesystem sandbox; do not modify source materials or read account credentials.",
+    name: "Bash", description: scriptToolDescriptions.Bash,
     parameters: { type: "object", properties: { command: { type: "string", maxLength: 12000 } }, required: ["command"], additionalProperties: false },
     execute: async (args, signal) => {
       if (typeof args.command !== "string" || !args.command.trim() || args.command.length > 12000) throw new Error("Bash 命令无效");
@@ -75,7 +76,7 @@ export async function readToolImage(file: string, directories: string[], maxByte
 }
 
 export function createViewImageTool(directories: string[]): ScriptAiTool {
-  return { name: "ViewImage", description: "Read an image from an allowed task directory and return its pixels for visual analysis. Use image_path and a standalone query. Does not edit images.",
+  return { name: "ViewImage", description: scriptToolDescriptions.ViewImage,
     parameters: { type: "object", properties: { image_path: { type: "string" }, query: { type: "string" } }, required: ["image_path", "query"], additionalProperties: false },
     execute: async (args, signal) => {
       signal.throwIfAborted();

@@ -174,7 +174,7 @@ export function YoutubeConfigurationPage() {
             })}>自动识别</Button>
             <Button size="sm" variant="ghost" disabled={disabled} onClick={()=>void run(async()=>{
               const result=await youtubeService.testBrowser(config.browserExecutablePath);if(!result.ok)throw new Error(result.message);setNotice(result.message);
-            })}>测试浏览器</Button>
+            }, {refresh:false})}>测试浏览器</Button>
           </div>
         </ConfigRow>
       </ConfigPanelSection>
@@ -262,6 +262,13 @@ export function YoutubeConfigurationPage() {
                   </div>
                 ))}
               </div>
+              {environment.acceleration && (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  人声分离：{environment.acceleration.device === "cpu" ? "CPU" : `GPU（${environment.acceleration.name || environment.acceleration.device}）`}
+                  {environment.acceleration.device === "cpu" && "。未启用 AI 显卡加速；支持的显卡可点击准备环境安装对应运行时。"}
+                  {environment.acceleration.errors.length > 0 && ` 检测详情：${environment.acceleration.errors.join("；")}`}
+                </p>
+              )}
               {environment.executable && (
                 <p className="break-all text-xs leading-5 text-muted-foreground">
                   当前 Python：{environment.executable}

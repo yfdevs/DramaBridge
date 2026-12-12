@@ -93,6 +93,32 @@ class NetdiskResumeTests(unittest.TestCase):
         self.assertEqual(worker.download(self.store.get(self.task['id'])), self.local)
         self.assertEqual(len(self.calls), 1)
 
+    def test_accepted_retry_does_not_queue_a_redundant_resume_behind_the_transfer(self):
+        worker = self.worker(['failed', 'queued', 'running', 'completed'],
+                             retry=lambda: {'taskId': 'original', 'attempt': 2, 'status': 'queued'})
+        task = self.store.get(self.task['id'])
+        task['_retry_remote'] = True
+        self.assertEqual(worker.download(task), self.local)
+        self.assertEqual(sum(path.endswith('/retry') for path, _ in self.calls), 1)
+        self.assertFalse(any(path.endswith('/resume') for path, _ in self.calls))
+
+    def test_retry_still_resumes_an_explicitly_paused_native_transfer(self):
+        worker = self.worker(['failed', 'queued', 'running', 'completed'],
+                             retry=lambda: {'taskId': 'original', 'attempt': 2, 'status': 'running'})
+        self.store.update(self.task['id'], remote_paused=1)
+        task = self.store.get(self.task['id'])
+        task['_retry_remote'] = True
+        self.assertEqual(worker.download(task), self.local)
+        self.assertEqual(sum(path.endswith('/resume') for path, _ in self.calls), 1)
+        self.assertEqual(self.store.get(self.task['id'])['remote_paused'], 0)
+
+    def test_status_timeout_does_not_pause_or_restart_a_running_download(self):
+        worker = self.worker(['running', 'completed'])
+        task = self.store.get(self.task['id'])
+        task['auto_retry_count'] = 1
+        self.assertEqual(worker.download(task), self.local)
+        self.assertEqual([payload for _, payload in self.calls], [None, None])
+
     def test_old_finalizer_cannot_pause_a_resumed_task(self):
         worker = self.worker([])
         paused = self.store.action(self.task['id'], 'pause')

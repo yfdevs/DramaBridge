@@ -34,7 +34,7 @@ for (const plan of ["暂不参与", "新剧保底", "热剧保底"] as const) {
         <div id="guaranteePlanType">${["新剧保底", "热剧保底", "暂不参与"].map(value => `<label><input type="radio" name="plan" value="${value}">${value}</label>`).join("")}</div>
         <div id="details" hidden>
           <div id="offsiteRankPlatform"><label><input name="platform" type="radio">dataeye</label><label><input name="platform" type="radio">其它</label></div>
-          <div class="next-form-item"><label for="offsiteRankScreenshotUrls">站外平台上榜截图</label><input type="file"><span id="count">0/9</span></div>
+          <div class="${plan === "新剧保底" ? "tbd" : "next"}-form-item"><label for="offsiteRankScreenshotUrls">站外平台上榜截图</label><input type="file"><span id="count">0/9</span></div>
         </div>
         <script>
           document.querySelector('#guaranteePlanType').onchange = event => { document.querySelector('#details').hidden = event.target.value === '暂不参与'; };

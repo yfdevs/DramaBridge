@@ -26,6 +26,7 @@ export type YoutubeEnvironment = {
   modules: Record<string, boolean>;
   ffmpeg: boolean;
   ffprobe: boolean;
+  acceleration?: { device: string; name?: string; torch_version?: string; errors: string[] };
 };
 export type YoutubeAccount = {
   id: string;
@@ -68,6 +69,8 @@ export type YoutubeEpisode = {
 export type YoutubeTask = {
   id: string;
   status: string;
+  auto_retry_count?: number;
+  retry_at?: string | null;
   payload: {
     resourceName: string;
     title?: string;
@@ -84,6 +87,8 @@ export type YoutubeTask = {
   };
   progress?: {
     failure?: YoutubeTaskFailure;
+    retryStage?: string;
+    retryLimit?: number;
     percent?: number | null;
     downloadAttempt?: number;
     transferredBytes?: number;

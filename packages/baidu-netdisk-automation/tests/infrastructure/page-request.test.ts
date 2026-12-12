@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { baiduPageRequest } from "../../src/infrastructure/page-request.js";
+import { baiduPageRequest, serializeBaiduPageRequest } from "../../src/infrastructure/page-request.js";
 
 function requestInPage(fetch: typeof globalThis.fetch) {
-  return runInNewContext(`(${baiduPageRequest.toString()})`, {
+  return runInNewContext(serializeBaiduPageRequest(), {
     fetch, AbortController, setTimeout, clearTimeout, URL,
     location: { href: "https://pan.baidu.com/s/1example" },
   }) as typeof baiduPageRequest;
@@ -131,8 +131,8 @@ test("transfer uses official XHR transport once, preserving body and credentials
     send(body: string) { sent++; assert.equal(body,'fsidlist=%5B1%5D'); assert.equal(this.withCredentials,true); assert.equal(this.headers['x-requested-with'],'XMLHttpRequest'); this.onload(); }
     abort() {}
   }
-  const request = runInNewContext(`(${baiduPageRequest.toString()})`, {
-    __name: (value: unknown) => value, XMLHttpRequest:Xhr, Headers, AbortController, setTimeout, clearTimeout, URL,
+  const request = runInNewContext(serializeBaiduPageRequest(), {
+    XMLHttpRequest:Xhr, Headers, AbortController, setTimeout, clearTimeout, URL,
     location:{href:'https://pan.baidu.com/s/1example'}, fetch:()=>{throw new Error('must not fetch transfer');},
   }) as typeof baiduPageRequest;
   assert.equal((await request<{errno:number}>('/share/transfer',{method:'POST',body:'fsidlist=%5B1%5D'})).errno,0);

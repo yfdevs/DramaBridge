@@ -1,6 +1,6 @@
 {
   "name": "dramabridge",
-  "version": "0.2.179",
+  "version": "0.2.195",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -49,6 +49,7 @@
     "@dramabridge/media-assets": "workspace:*",
     "@dramabridge/meituan-drama-automation": "workspace:*",
     "@dramabridge/pinduoduo-drama-automation": "workspace:*",
+    "@dramabridge/platform-prompts": "workspace:*",
     "@dramabridge/qq-drama-automation": "workspace:*",
     "@dramabridge/taobao-drama-automation": "workspace:*",
     "@dramabridge/tencent-huolong-drama-automation": "workspace:*",

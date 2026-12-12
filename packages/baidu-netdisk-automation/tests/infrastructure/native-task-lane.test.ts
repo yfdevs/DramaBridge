@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runNativeTaskOperationExclusive } from "../../src/infrastructure/native-task-lane.js";
+import { controlBaiduNetdiskDownloadTask } from "../../src/workflows/download-baidu-folder.js";
+
+test("an expired resume is discarded inside the native queue before touching the client", async () => {
+  const controller = new AbortController();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const read = runNativeTaskOperationExclusive(9337, () => gate);
+  const queued = controlBaiduNetdiskDownloadTask({
+    port: 9337, targetName: "episode", action: "resume", assertCurrent: () => controller.signal.throwIfAborted(),
+  });
+  controller.abort();
+  release();
+  await read;
+  await assert.rejects(queued, { name: "AbortError" });
+});
 
 test("polling and task controls for one native client cannot overwrite each other's callbacks", async () => {
   const events: string[] = [];

@@ -36,6 +36,7 @@ import {
 import { youtubeTaskElapsed } from "./task-progress-data";
 import { YoutubeWebTaskProgress, youtubeWebCreatedTime } from "./web-task-progress";
 import { YoutubeWebTaskFailure } from "./web-task-failure";
+import { youtubeTaskFailure } from "./task-failure";
 
 type TaskAction = "resume" | "retry" | "pause" | "cancel";
 function taskActions(task: YoutubeTask): TaskAction[] {
@@ -326,7 +327,7 @@ export function YoutubeWorkspacePage() {
                       />
                     </div>
                     <div className="flex min-w-0 items-start gap-3">
-                      <YoutubeTaskStatus status={task.status} running={status.running} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
+                      <YoutubeTaskStatus status={task.status} running={status.running} reason={youtubeTaskFailure(task)?.reason} />
                       <div className="min-w-0 flex-1">
                         <YoutubeWebTaskProgress task={task} running={status.running} />
                       </div>
@@ -390,7 +391,7 @@ export function YoutubeWorkspacePage() {
                           <OverflowText>{accountNames.get(task.payload.accountId ?? "default") ?? "未指定账号"}</OverflowText>
                         </TableCell>
                         <TableCell>
-                          <YoutubeTaskStatus status={task.status} running={status.running} reason={task.status === "failed" ? task.progress?.failure?.reason ?? task.error : undefined} />
+                          <YoutubeTaskStatus status={task.status} running={status.running} reason={youtubeTaskFailure(task)?.reason} />
                         </TableCell>
                         {isYoutubeWeb && <TableCell className="text-muted-foreground">{modes[task.payload.mode ?? "merge"] ?? "—"}</TableCell>}
                         <TableCell className="min-w-0">

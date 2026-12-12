@@ -538,6 +538,7 @@ export function shouldUploadApprovedShortplay(record: ShortplayApplyRecord): boo
 }
 
 export type ApprovedShortplayListPage = {
+  submittedRecords?: ShortplayApplyRecord[];
   createdTopicIds: number[];
   page: number;
   pageSize: number;
@@ -606,6 +607,7 @@ export async function fetchApprovedShortplays(
     (record) => record.status === APPROVED_SHORTPLAY_STATUS,
   );
   return {
+    submittedRecords: result.records,
     createdTopicIds: approvedRecords.flatMap((record) =>
       record.topicCreateStatus === CREATED_SHORTPLAY_TOPIC_STATUS && record.id !== undefined
         ? [record.id]

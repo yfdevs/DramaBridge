@@ -56,6 +56,7 @@ export function YoutubeAccountsPage() {
   const [adding, setAdding] = useState(false);
   const [creating, setCreating] = useState(false);
   const [addError, setAddError] = useState("");
+  const addNameError = /^账号名称/.test(addError);
   const [editing, setEditing] = useState<string | null>(null);
   const [editedName, setEditedName] = useState("");
   const [keyword, setKeyword] = useState("");
@@ -563,14 +564,18 @@ export function YoutubeAccountsPage() {
                   setAddError("");
                 }}
                 placeholder="输入账号名称"
-                aria-invalid={Boolean(addError)}
-                aria-describedby={addError ? "youtube-account-error" : undefined}
+                aria-invalid={addNameError}
+                aria-describedby={addNameError ? "youtube-account-error" : undefined}
               />
-              {addError && (
+              {addError && addNameError && (
                 <p id="youtube-account-error" role="alert" className="text-xs text-destructive">
                   {addError}
                 </p>
               )}
+              {addError && !addNameError && <Alert variant="destructive" role="alert">
+                <AlertTitle>账号未能添加</AlertTitle>
+                <AlertDescription className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{addError}</AlertDescription>
+              </Alert>}
             </div>
             <DrawerFooter className="flex-row justify-end border-t px-6 py-4">
               <Button

@@ -5,6 +5,7 @@ import path from "node:path";
 import { DOMMatrix, DOMPoint, DOMRect, ImageData, Path2D } from "@napi-rs/canvas";
 import sharp from "sharp";
 import type { TaobaoBatchUploadTask, TaobaoDramaRuntimeOptions } from "./types.js";
+import { log } from "./logger.js";
 
 const requireBuiltinModule = createRequire(import.meta.url);
 let pdfConverterPromise: Promise<typeof import("pdf-to-img")> | undefined;
@@ -22,7 +23,7 @@ function installPdfRuntimeGlobals() {
 
 async function localizeCostMaterial(reference: string, outputDir: string) {
   if (!/^https?:\/\//i.test(reference)) return reference;
-  const response = await fetch(reference);
+  const response = await fetch(reference, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) {
     throw new Error(`TAOBAO_DRAMA_COST_MATERIAL_DOWNLOAD_FAILED: status=${response.status}`);
   }
@@ -84,8 +85,13 @@ export async function prepareTaobaoCostConfigImage(
     throw new Error("TAOBAO_DRAMA_ASSET_DOWNLOAD_DIR_REQUIRED");
   }
   const outputDir = path.join(options.assetDownloadDir, "cost-materials", task.id);
+  log(options, "[taobao-drama] 成本材料准备：读取原始证明材料");
   const localFile = await localizeCostMaterial(reference, outputDir);
-  return path.extname(localFile).toLowerCase() === ".pdf"
+  if (path.extname(localFile).toLowerCase() === ".pdf") log(options, "[taobao-drama] 成本材料准备：将PDF第一页转换为上传图片");
+  const image = path.extname(localFile).toLowerCase() === ".pdf"
     ? renderFirstPdfPage(localFile, outputDir)
     : localFile;
+  const file = await image;
+  log(options, "[taobao-drama] 成本材料准备完成");
+  return file;
 }

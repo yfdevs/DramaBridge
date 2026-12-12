@@ -135,7 +135,8 @@ function diskIconClass(percent: number | null) {
   return "text-cyan-500";
 }
 
-function baiduNetdiskIconClass(status: BaiduNetdiskCdpStatus | null, error: string | null) {
+function baiduNetdiskIconClass(status: BaiduNetdiskCdpStatus | null, error: string | null, rechecking: boolean) {
+  if (rechecking) return "text-amber-500";
   if (error || (status && !status.ready)) {
     return "text-rose-500";
   }
@@ -231,6 +232,7 @@ export function AppTitlebarMemory() {
   const [runtimeStatus, setRuntimeStatus] = useState<AppRuntimeStatus | null>(null);
   const [baiduStatus, setBaiduStatus] = useState<BaiduNetdiskCdpStatus | null>(null);
   const [baiduError, setBaiduError] = useState<string | null>(null);
+  const [baiduRechecking, setBaiduRechecking] = useState(false);
   const [baiduQuota, setBaiduQuota] = useState<BaiduNetdiskQuota | null>(null);
   const [activePopup, setActivePopup] = useState<"storage" | "netdisk" | null>(null);
   const baiduReady = baiduStatus?.ready === true && !baiduError;
@@ -322,18 +324,35 @@ export function AppTitlebarMemory() {
   useEffect(() => {
     let disposed = false;
 
+    let reading = false;
+    let recentlyConnected = false;
+    let misses = 0;
     const refreshBaiduStatus = async () => {
+      if (reading) return;
+      reading = true;
       try {
         const nextStatus = await getBaiduNetdiskStatus();
 
         if (!disposed) {
+          if (nextStatus.ready) {
+            recentlyConnected = true;
+            misses = 0;
+          } else {
+            misses += 1;
+          }
+          setBaiduRechecking(!nextStatus.ready && nextStatus.supported && misses < 3 &&
+            (recentlyConnected || nextStatus.cdpRunning));
           setBaiduStatus(nextStatus);
           setBaiduError(null);
         }
       } catch (error) {
         if (!disposed) {
+          misses += 1;
+          setBaiduRechecking(recentlyConnected && misses < 3);
           setBaiduError(errorMessage(error));
         }
+      } finally {
+        reading = false;
       }
     };
 
@@ -393,7 +412,11 @@ export function AppTitlebarMemory() {
     : runtimeStatus
       ? "无法读取素材目录所在磁盘"
       : "读取中";
-  const baiduSummary = baiduNetdiskSummary(baiduStatus, baiduError);
+  const baiduSummary = baiduRechecking
+    ? "暂时没有收到网盘回复，正在重新检查连接。已有下载可能仍在进行。"
+    : baiduNetdiskSummary(baiduStatus, baiduError);
+  const baiduLabel = baiduRechecking ? "重连中" : baiduStatus?.supported === false ? "不支持" : "未连接";
+  const baiduIcon = baiduNetdiskIconClass(baiduStatus, baiduError, baiduRechecking);
   const baiduPercent =
     baiduQuota && baiduQuota.total > 0 ? (baiduQuota.used / baiduQuota.total) * 100 : null;
   const baiduCapacity = baiduQuota
@@ -462,13 +485,13 @@ export function AppTitlebarMemory() {
             }
           >
             <CloudDownload
-              className={`size-3.5 shrink-0 ${baiduNetdiskIconClass(baiduStatus, baiduError)}`}
+              className={`size-3.5 shrink-0 ${baiduIcon}`}
               aria-hidden="true"
             />
             <span>网盘</span>
             {!baiduReady && (baiduError || baiduStatus) ? (
               <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
-                {baiduStatus?.supported === false ? "不支持" : "未连接"}
+                {baiduLabel}
               </span>
             ) : (
               <span className="font-medium tabular-nums text-foreground">
@@ -478,10 +501,10 @@ export function AppTitlebarMemory() {
           </PopoverTrigger>
           <PopoverContent side="bottom" align="start" sideOffset={4} className="max-h-(--available-height) w-72 max-w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto p-2.5 text-xs data-closed:pointer-events-none">
             <div className="flex items-center gap-1.5">
-              <CloudDownload className={`size-3.5 ${baiduNetdiskIconClass(baiduStatus, baiduError)}`} aria-hidden="true" />
+              <CloudDownload className={`size-3.5 ${baiduIcon}`} aria-hidden="true" />
               <PopoverTitle className="min-w-0 flex-1 text-xs">百度网盘</PopoverTitle>
               <span className={`text-xs ${baiduReady ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}`}>
-                {baiduReady ? "已连接" : baiduError || baiduStatus ? "未连接" : "读取中"}
+                {baiduReady ? "已连接" : baiduError || baiduStatus ? baiduLabel : "读取中"}
               </span>
             </div>
             {baiduReady && baiduQuota && baiduPercent !== null ? (

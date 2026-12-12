@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 
 import {
   ensureBaiduNetdiskEpisodeVideos,
@@ -759,7 +759,18 @@ test("fails quickly when a submitted native download task disappears", async () 
   }
 });
 
-test("stops on unreadable native status without confusing it with an empty task list", async () => {
+function fastStatusRetries(t: TestContext) {
+  const delays: number[] = [];
+  const original = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 10_000) delays.push(ms);
+    return original(callback, ms === 10_000 ? 1 : ms, ...args);
+  });
+  return delays;
+}
+
+test("an unreadable status gets five read-only retries at ten seconds and is never treated as missing", async t => {
+  const delays = fastStatusRetries(t);
   const root = await mkdtemp(path.join(tmpdir(), "baidu-status-unavailable-"));
   try {
     for (const empty of [false, true]) {
@@ -767,7 +778,7 @@ test("stops on unreadable native status without confusing it with an empty task 
       await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
         shareText: "https://pan.baidu.com/s/test", resourceName: "读取失败测试剧",
         localEpisodeVideoRoot: root, episodeCount: 2, requiredPosterImages: 0,
-        timeoutMs: 2000, pollIntervalMs: 1, stableCompletePolls: 1,
+        timeoutMs: 60_000, pollIntervalMs: 1, stableCompletePolls: 1,
         downloadShare: async () => {
           submissions++;
           return { share: { link: "https://pan.baidu.com/s/test", pwd: "", name: "读取失败测试剧" },
@@ -778,13 +789,54 @@ test("stops on unreadable native status without confusing it with an empty task 
           if (empty) return undefined;
           throw new Error("客户端快照读取失败");
         },
-      }), /\[download-task-status-unavailable\].*连续3次/);
-      assert.equal(reads, 3);
+      }), /\[download-task-status-unavailable\].*重试查询下载状态 5 次.*已保留原下载/);
+      assert.equal(reads, 6);
+      assert.deepEqual(delays.splice(0), Array(5).fill(10_000));
       assert.equal(submissions, 1);
     }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+
+test("a client that keeps writing while unreachable can finish locally or resume the original status read", async t => {
+  const delays = fastStatusRetries(t);
+  for (const localOnly of [true, false]) {
+    const root = await mkdtemp(path.join(tmpdir(), "baidu-recover-read-"));
+    const folder = path.join(root, "download");
+    const partial = path.join(folder, "第1集.mp4.baiduyun.downloading");
+    const messages: string[] = [];
+    let submissions = 0, reads = 0, cancellations = 0;
+    try {
+      await mkdir(folder);
+      const result = await ensureBaiduNetdiskEpisodeVideos({
+        shareText:"https://pan.baidu.com/s/test", resourceName:"下载恢复", localEpisodeVideoRoot:root,
+        episodeCount:1, requiredPosterImages:0, timeoutMs:60_000, pollIntervalMs:1, stableCompletePolls:1,
+        downloadShare: async () => {
+          submissions++;
+          return { share:{link:"https://pan.baidu.com/s/test",pwd:"",name:"下载恢复"},
+            localPath:folder, downloadRoot:folder, completed:false, skippedExisting:false };
+        },
+        onLog: message => { messages.push(message); },
+        cancelDownloadTask: async () => { cancellations++; },
+        getDownloadTaskStatus: async () => {
+          reads++;
+          if (localOnly && reads <= 7) await writeFile(partial, "x".repeat(reads));
+          if (reads === (localOnly ? 7 : 6)) {
+            await writeFile(path.join(folder, "第1集.mp4"), "video");
+            if (!localOnly) return {found:true, completed:true, tasks:[], localPath:folder};
+          }
+          throw new Error("CdpConnectionError: Runtime.enable 超时（15 秒），网盘客户端未及时响应");
+        },
+      });
+      assert.equal(result.completed, true);
+      assert.equal(reads, localOnly ? 7 : 6);
+      assert.deepEqual(delays.splice(0), Array(localOnly ? 7 : 5).fill(10_000));
+      assert.equal(submissions, 1);
+      assert.equal(cancellations, 0);
+      assert.ok(messages.some(message => message.includes(localOnly ? "本地下载文件仍在变化" : "进度读取已恢复")));
+    } finally { await rm(root, {recursive:true,force:true}); }
+  }
+});
 
 test("limited downloads track individual episodes instead of failing on a missing parent task", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "drama-baidu-individual-"));

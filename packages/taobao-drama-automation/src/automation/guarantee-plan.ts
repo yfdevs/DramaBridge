@@ -23,7 +23,7 @@ export async function fillTaobaoGuaranteePlan(
     throw new Error("TAOBAO_DRAMA_GUARANTEE_PLAN_MATERIAL_REQUIRED: 请选择上榜站外平台并上传截图");
   }
   await selectPlanRadio(page, "offsiteRankPlatform", data.offsiteRankPlatform);
-  const field = page.locator('.next-form-item').filter({ has: page.locator('label[for="offsiteRankScreenshotUrls"]') });
+  const field = page.locator('.next-form-item, .tbd-form-item').filter({ has: page.locator('label[for="offsiteRankScreenshotUrls"]') });
   const input = field.locator('input[type="file"]').first();
   await input.waitFor({ state: "attached", timeout: 15_000 });
   const directory = await mkdtemp(path.join(os.tmpdir(), "dramabridge-taobao-rank-"));

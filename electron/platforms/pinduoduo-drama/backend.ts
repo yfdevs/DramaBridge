@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import ExcelJS from "exceljs";
 import type { PinduoduoUploadStore, PinduoduoUploadRecord } from "@dramabridge/pinduoduo-drama-automation";
+import type { ShortplayApplyRecord } from "../../../packages/pinduoduo-drama-automation/src/app/shortplay-manage-page";
 import { checkPinduoduoUploadCheckpoint } from "../../../packages/pinduoduo-drama-automation/src/storage/upload-checkpoint";
 import { claimIdentity, type RpaBackend, type RpaClaim, type RpaTask, type PublishResult } from "../shared/rpa-backend";
 
@@ -73,6 +74,55 @@ export class PinduoduoBackend {
     return true;
   }
   private tasks(filter = {}) { return this.api.all<RpaTask>(`${prefix}/accountTask/page`, filter); }
+  private async syncSubmittedApplyIds(account: PinduoduoBackendAccount, records: ShortplayApplyRecord[]) {
+    const tasks = await this.tasks({ pinduoduoAccountId: account.id });
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("拼多多申报ID补齐");
+    sheet.addRow(["剧名", "集数", "发布账号", "百度网盘链接", "平台申报ID"]);
+    const errors: string[] = [];
+    const bindings = new Map<number, string>();
+    for (const task of tasks) {
+      if (task.platformApplyId?.trim() || !["PENDING", "READY"].includes(task.rpaStatus)) continue;
+      const title = task.originalTitle.trim();
+      const matches = records.filter(record => record.title.trim() === title);
+      if (!matches.length) continue;
+      // Never guess between same-name applications, even if only one passed
+      // review. The imported task must bind to one account-local application.
+      if (matches.length !== 1 || tasks.filter(other => other.originalTitle.trim() === title).length !== 1) {
+        errors.push(`《${title}》存在同名任务或多条平台申报，未自动绑定`);
+        continue;
+      }
+      const match = matches[0]!;
+      const episodes = task.episodeCount ?? task.payloadJson?.episodeCount;
+      if (!Number.isSafeInteger(match.id) || match.id! <= 0 || !Number.isSafeInteger(episodes) || episodes! <= 0
+        || (match.episodeCount !== undefined && match.episodeCount !== episodes)
+        || tasks.some(other => other.platformApplyId === String(match.id))) {
+        errors.push(`《${title}》申报ID或集数不匹配，未自动绑定`);
+        continue;
+      }
+      const link = task.payloadJson?.baiduPanResourceLink?.trim();
+      if (!link) continue; // The Excel endpoint requires a full resource, never a platform demo URL.
+      sheet.addRow([task.originalTitle, episodes, account.name, link, String(match.id)]);
+      bindings.set(task.id, String(match.id));
+    }
+    if (sheet.rowCount > 1) {
+      const bytes = new Uint8Array(await workbook.xlsx.writeBuffer());
+      const form = new FormData();
+      form.append("file", new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "pinduoduo-application-ids.xlsx");
+      // Import supports binding an existing same-name task's optional ID.
+      // Unlike syncApproved, this endpoint does not assert platform approval.
+      const result = await this.api.request<{ failCount?: number; errors?: Array<{ message?: string }> }>(`${prefix}/accountTask/importExcel`, form);
+      errors.push(...(result.errors ?? []).map(item => item.message || "平台申报ID回写失败"));
+      if (result.failCount && !result.errors?.length) errors.push(`${result.failCount} 条平台申报ID回写失败`);
+      const saved = await this.tasks({ pinduoduoAccountId: account.id });
+      for (const [id, applyId] of bindings) {
+        if (!saved.some(task => task.id === id && task.platformApplyId === applyId)) {
+          errors.push(`任务 ${id} 的平台申报ID尚未保存到原任务，请刷新后重试`);
+        }
+      }
+    }
+    if (errors.length) throw new Error(errors.join("；"));
+  }
   private record(task: RpaTask, accounts: PinduoduoBackendAccount[]): PinduoduoUploadRecord & { accountTaskId: number } {
     const statuses: Record<string, PinduoduoUploadRecord["status"]> = { SUCCESS: "UPLOADED", RUNNING: "UPLOADING" };
     const id = Number(task.platformApplyId);
@@ -149,6 +199,7 @@ export class PinduoduoBackend {
       return send(id, "failCallback", { rpaStatus: value?.result.pendingPublishBatch ? "CONFIRM_REQUIRED" : status, failStage: stage, errorMessage: formatAutomationErrorReport(message, { maxLength: 10_000 }) }, undefined, true);
     };
     return {
+      syncSubmittedApplyIds: records => this.syncSubmittedApplyIds(account, records),
       resolveResource: async id => {
         await this.available(account);
         await this.completeResources(account, new Set([id]));

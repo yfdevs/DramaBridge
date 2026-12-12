@@ -1,10 +1,32 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { allowedYoutubeRequest, YoutubePythonRuntime, type YoutubeSettings } from "../src/index.js";
+
+test("a legacy Python ready message without pipe support never reports successful startup", async()=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"youtube-unreachable-bridge-"));
+  const server=createServer();
+  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const port=(server.address() as {port:number}).port;
+  await new Promise<void>(resolve=>server.close(()=>resolve()));
+  const runtime=new YoutubePythonRuntime();
+  try{
+    await mkdir(path.join(directory,"source","app"),{recursive:true});
+    await writeFile(path.join(directory,"source","app","desktop_bridge.py"),
+      `import json,sys\nsys.stdin.readline()\nprint(json.dumps({'kind':'ready','port':${port}}),flush=True)\nsys.stdin.read()\n`);
+    await assert.rejects(runtime.start({sourceDirectory:path.join(directory,"source"),workingDirectory:path.join(directory,"work"),
+      pythonExecutable:process.platform==="win32"?"python":"python3",mediaDirectories:[],settings:{proxy:"",paused:true},
+      netdisk:async()=>null,saveSettings:()=>{},log:()=>{}}),/后台版本不匹配/);
+    assert.equal(runtime.status().running,false);
+    assert.equal(runtime.status().starting,false);
+    assert.match(runtime.status().error!,/后台版本不匹配/);
+    await assert.rejects(runtime.request("/api/tasks"),/请先启动/);
+  }finally{await runtime.stop();await rm(directory,{recursive:true,force:true});}
+});
 
 test("request routes reject external URLs and path traversal", () => {
   for (const route of [

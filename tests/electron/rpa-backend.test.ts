@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
-import { RpaBackend, RpaBackendError, reportWithClaimRefresh, type RpaClaim } from "../../electron/platforms/shared/rpa-backend";
+import { RpaBackend, RpaBackendError, reportWithClaimRefresh, type RpaClaim, type RpaTask } from "../../electron/platforms/shared/rpa-backend";
 import { TransferRunner, type TransferCheckpoint } from "../../electron/platforms/shared/transfer-runner";
 import { PinduoduoBackend, type PublishCheckpoint } from "../../electron/platforms/pinduoduo-drama/backend";
 
@@ -32,6 +32,74 @@ test("backend shares concurrent login and reads all pages", async () => {
   }) as typeof fetch);
   assert.deepEqual(await Promise.all([api.all("/page"), api.all("/page")]), [[1, 2], [1, 2]]);
   assert.equal(logins, 1);
+});
+
+function applicationBinding(tasks: RpaTask[], persist = true) {
+  const imported: ExcelJS.CellValue[][] = [];
+  const api = new RpaBackend(config, (async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/user/login") return ok({ tokenValue: "test-token" });
+    if (path.endsWith("/page")) {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.pinduoduoAccountId, account.id);
+      const data = tasks.filter(task => !body.rpaStatus || task.rpaStatus === body.rpaStatus);
+      return ok({ total: data.length, data });
+    }
+    assert.ok(path.endsWith("/importExcel"), "binding must not claim or mark a submitted application as approved");
+    assert.ok(init?.body instanceof FormData);
+    const file = init.body.get("file") as File;
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(Buffer.from(await file.arrayBuffer()));
+    workbook.worksheets[0].eachRow((row, number) => {
+      if (number === 1) return;
+      const values = Array.from(row.values as ExcelJS.CellValue[]).slice(1);
+      imported.push(values);
+      assert.equal(values[2], account.name);
+      const task = tasks.find(task => task.originalTitle === values[0])!;
+      assert.ok(task);
+      assert.equal(values[3], task.payloadJson.baiduPanResourceLink, "preserve full imported resources");
+      if (persist) { task.platformApplyId = String(values[4]); task.rpaStatus = "READY"; }
+    });
+    return ok({ successCount: imported.length, failCount: 0 });
+  }) as typeof fetch);
+  const service = new PinduoduoBackend(api, { load: () => ({}), save: () => {} });
+  return { store: service.forAccount(account), imported };
+}
+
+test("submitted applications bind pending imported tasks even after a topic was created, preserving task IDs and full resources", async () => {
+  const tasks: RpaTask[] = [7, 8].map(id => ({ id, pinduoduoAccountId: account.id, originalTitle: `导入剧${id}`,
+    episodeCount: 81, rpaStatus: "PENDING", payloadJson: payload }));
+  const { store, imported } = applicationBinding(tasks);
+  assert.deepEqual(await store.findProcessableRecords(), []);
+  await store.syncSubmittedApplyIds!([
+    { id: 123, title: "导入剧7", episodeCount: 81, status: 2, topicCreateStatus: 1 },
+    { id: 124, title: "导入剧8", episodeCount: 81, status: 2, topicCreateStatus: 0 },
+    { id: 999, title: "无后台任务的剧", episodeCount: 81, status: 2 },
+  ]);
+  assert.deepEqual(imported.map(row => row[4]), ["123", "124"]);
+  assert.deepEqual((await store.findProcessableRecords()).map(row => [row.accountTaskId, row.platformApplyId]), [[7, 123], [8, 124]]);
+  await store.syncSubmittedApplyIds!([{ id: 123, title: "导入剧7", episodeCount: 81 }]);
+  assert.equal(imported.length, 2, "already-bound tasks must not be imported repeatedly");
+});
+
+test("application backfill refuses ambiguous names, mismatched episodes and IDs already bound to another task", async () => {
+  const tasks: RpaTask[] = [7, 8, 9, 10].map(id => ({ id, pinduoduoAccountId: account.id, originalTitle: `导入剧${id}`,
+    episodeCount: 81, rpaStatus: "PENDING", payloadJson: payload, ...(id === 10 ? { platformApplyId: "125" } : {}) }));
+  const { store, imported } = applicationBinding(tasks);
+  await assert.rejects(store.syncSubmittedApplyIds!([
+    { id: 123, title: "导入剧7", episodeCount: 81 }, { id: 124, title: "导入剧7", episodeCount: 81 },
+    { id: 126, title: "导入剧8", episodeCount: 80 }, { id: 125, title: "导入剧9", episodeCount: 81 },
+    { id: 127, title: "导入剧10", episodeCount: 81 },
+  ]), /同名.*集数不匹配/s);
+  assert.equal(imported.length, 0);
+  assert.equal(tasks[3].platformApplyId, "125", "user-provided IDs must be preserved");
+});
+
+test("application backfill verifies persistence on the original task rather than trusting a successful import response", async () => {
+  const tasks: RpaTask[] = [{ id: 7, pinduoduoAccountId: account.id, originalTitle: "导入剧7", episodeCount: 81, rpaStatus: "PENDING", payloadJson: payload }];
+  const { store } = applicationBinding(tasks, false);
+  await assert.rejects(store.syncSubmittedApplyIds!([{ id: 123, title: "导入剧7", episodeCount: 81 }]), /尚未保存到原任务/);
+  assert.deepEqual(await store.findProcessableRecords(), []);
 });
 
 test("transfer terminal callback failure survives restart without another transfer", async () => {

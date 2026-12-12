@@ -1,10 +1,11 @@
 import { createReadStream } from "node:fs";
-import { access, copyFile, mkdir, readFile, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import yaml from "js-yaml";
 import semver from "semver";
+import { renamePublishedFile } from "./rename-published-file.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const destination = "D:/FileServer/dramabridge";
@@ -91,18 +92,25 @@ export async function publishFileServer({ version, releaseRoot = path.join(root,
       temporary.push(temp);
       await copyFile(path.join(release, name), temp);
       if (name === installer && await digest(temp) !== hash) throw new Error("复制后安装包校验失败");
-      await rename(temp, output);
+      await renamePublishedFile(temp, output);
     }
     const tempManifest = `${manifestPath}.${randomUUID()}.tmp`;
     temporary.push(tempManifest);
     await writeFile(tempManifest, manifest);
-    await rename(tempManifest, manifestPath);
+    await renamePublishedFile(tempManifest, manifestPath);
     // Cleanup errors must not turn an already published release into a failed release.
     try { await cleanPublishedVersions(target, version); }
     catch (error) { console.warn(`发布成功，旧版本清理未完成：${error.message}`); }
   } finally {
-    await Promise.all(temporary.map(file => rm(file, { force: true })));
-    await rm(lock, { recursive: true });
+    // Always attempt lock removal, and never report a committed release as
+    // failed (or hide the original publish error) because cleanup failed.
+    const cleanup = await Promise.allSettled([
+      ...temporary.map(file => rm(file, { force: true, maxRetries: 5, retryDelay: 100 })),
+      rm(lock, { recursive: true, maxRetries: 5, retryDelay: 100 }),
+    ]);
+    for (const result of cleanup) {
+      if (result.status === "rejected") console.warn(`发布临时文件或锁清理未完成：${result.reason.message}`);
+    }
   }
   console.log(`文件服务器发布完成：${version} → ${target}`);
 }

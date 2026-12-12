@@ -50,11 +50,14 @@ observed = {'executable': sys.executable, 'inherited': {name: os.environ[name] f
 if '--check' in sys.argv:
     print(json.dumps({'kind': 'environment', 'value': observed}), flush=True)
 else:
-    sys.stdin.readline()
+    config = json.loads(sys.stdin.readline())
     print('ENV:' + json.dumps(observed), flush=True)
-    print(json.dumps({'kind': 'ready', 'port': 1}), flush=True)
+    print(json.dumps({'kind': 'ready', 'port': 1, 'apiTransport': 'stdio-v1'}), flush=True)
     for line in sys.stdin:
-        if json.loads(line).get('kind') == 'stop': break
+        request = json.loads(line)
+        if request.get('kind') == 'stop': break
+        if request.get('kind') == 'api':
+            print(json.dumps({'kind': 'api-result', 'id': request['id'], 'status': 200, 'value': {'tasks': []}}), flush=True)
 `,
       );
       for (const name of names) process.env[name] = path.join(root, "unrelated-environment");

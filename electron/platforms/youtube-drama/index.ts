@@ -25,6 +25,7 @@ import { trpcIpc as ipcMain } from "../../ipc";
 import { resolveGlobalPlatformDirectories } from "../../global-app-config";
 import { createElectronPlatformLogger } from "../../platform-logger";
 import { dispatchInternalBaiduRequest } from "../../local-api";
+import { ExternalApiError } from "../baidu-netdisk/external-downloads";
 import { selectDirectory, playwrightBrowsersPath } from "../shared";
 import { youtubeMediaDirectories } from "./media-tools";
 import { readYoutubeSavedData } from "./saved-data";
@@ -176,13 +177,26 @@ function options() {
       return direct.fetch(url, { signal });
     },
     netdisk: async (request: { path: string; body: Json }) => {
-      const result = await dispatchInternalBaiduRequest({
-        method: request.body === null ? "GET" : "POST",
-        url: new URL("http://127.0.0.1/api" + request.path),
-        body: request.body,
-        signal: AbortSignal.timeout(40_000),
-      }, "youtube-drama");
-      return result.data as Json;
+      const control = /\/(pause|resume)$/.exec(request.path)?.[1];
+      // Python waits 35s. Leave 8s for the native command and 2s for its reply.
+      const signal = AbortSignal.timeout(control ? 25_000 : 30_000);
+      try {
+        const result = await dispatchInternalBaiduRequest({
+          method: request.body === null ? "GET" : "POST",
+          url: new URL("http://127.0.0.1/api" + request.path),
+          body: request.body,
+          signal,
+        }, "youtube-drama");
+        return result.data as Json;
+      } catch (error) {
+        // The pipe forwards the message only. Preserve state-change codes for reconciliation.
+        if (error instanceof ExternalApiError) throw new Error(`[${error.code}] ${error.message}`, { cause: error });
+        if (control && signal.aborted && error === signal.reason) {
+          const action = control === "pause" ? "暂停下载" : "继续下载";
+          throw new Error(`[NETDISK_BRIDGE_TIMEOUT] ${action}等待网盘客户端超过 25 秒，已跳过这次操作`, { cause: error });
+        }
+        throw error;
+      }
     },
     browser: async (request: {
       action: string;
@@ -234,16 +248,27 @@ function options() {
             return result;
           });
         }
-        return browserSessions.withUpload(request.accountId, assertActive, (page, channelId) => uploadYoutubeInBrowser(page, {...upload,file}, {
-          channelId,
-          assertActive,
-          revalidateChannel: async () => {
-            await assertActive();
-            await verifyYoutubeStudioChannel(page, channelId);
-          },
-          progress: async (percent,message) => { await assertActive(); runtime.browserProgress(request.taskId,percent,message); },
-          checkpoint,
-        }));
+        let transferStarted = false;
+        try {
+          return await browserSessions.withUpload(request.accountId, assertActive, (page, channelId) => uploadYoutubeInBrowser(page, {...upload,file}, {
+            channelId,
+            assertActive,
+            beforeFileTransfer: () => { transferStarted = true; },
+            revalidateChannel: async () => {
+              await assertActive();
+              await verifyYoutubeStudioChannel(page, channelId);
+            },
+            progress: async (percent,message) => { await assertActive(); runtime.browserProgress(request.taskId,percent,message); },
+            checkpoint,
+          }));
+        } catch (error) {
+          // Once Studio may have received the file, a lost reply is not permission to resend.
+          if (!transferStarted && error instanceof Error &&
+              /page\.goto: (?:Timeout |net::ERR_(?:CONNECTION_|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED))/i.test(error.message)) {
+            throw new Error(`[BROWSER_NETWORK_ERROR] ${error.message}`, { cause: error });
+          }
+          throw error;
+        }
       }
       if (request.action !== "rights") throw new Error("未知的浏览器操作");
       await browserSessions.withVideo(
@@ -444,9 +469,11 @@ export function registerYoutubeHandlers() {
   ipcMain.handle("youtube-drama:config:select-browser",async(event)=>selectDirectory(event,{title:"选择本地 Chrome 或 Edge 程序",properties:["openFile"],
     ...(process.platform==="win32"?{filters:[{name:"浏览器程序",extensions:["exe"]}]}:{})}));
   ipcMain.handle("youtube-drama:browser:detect",()=>resolveYoutubeBrowserExecutable());
-  ipcMain.handle("youtube-drama:browser:test",(_event,file:string)=>{
+  ipcMain.handle("youtube-drama:browser:test",async(_event,file:string)=>{
     if(typeof file!=="string"||file.length>4096||file.includes("\0"))throw new Error("无效的浏览器路径");
-    return testYoutubeBrowserExecutable(file);
+    const result = await testYoutubeBrowserExecutable(file);
+    if (!result.ok) logger().error(`本地浏览器测试失败：${result.message}`);
+    return result;
   });
   ipcMain.handle("youtube-drama:credentials:import", async (event) => {
     if (runtime.status().running)

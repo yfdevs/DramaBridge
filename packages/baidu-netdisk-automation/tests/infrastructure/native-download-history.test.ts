@@ -23,4 +23,8 @@ test("unavailable history cannot be interpreted as confirmed task absence", () =
   assert.throws(() => decodeNativeDownloadHistory({ errorNo: 1, json: "{}" }), /不能确认任务缺失/);
   assert.throws(() => decodeNativeDownloadHistory({ errorNo: 0, json: "invalid json" }), /格式不可用/);
   assert.deepEqual(decodeNativeDownloadHistory({ errorNo: 0, json: '{"history_items":[]}' }), []);
+  const empty = { errorNo: 0, json: '{"history_items":""}' };
+  assert.deepEqual(decodeNativeDownloadHistory({ ...empty, count: 0 }), []);
+  assert.throws(() => decodeNativeDownloadHistory(empty), /格式不可用/);
+  assert.throws(() => decodeNativeDownloadHistory({ ...empty, count: 1 }), /格式不可用/);
 });

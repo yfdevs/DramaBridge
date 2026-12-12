@@ -59,6 +59,13 @@ def installation_plan(hardware, mode='auto'):
     if mode in ('auto', 'cuda') and nvidia and nvidia.get('cuda'):
         supported = tuple(nvidia['cuda'])
         capability = nvidia.get('compute_capability')
+        # Older nvidia-smi versions may omit compute_cap; RTX 50-series
+        # still must never be sent to pre-Blackwell CUDA wheels.
+        blackwell = (capability is not None and capability >= 10) or any(
+            re.search(r'\brtx\s*50\d{2}\b', name) for name in names)
+        if blackwell and supported < (12, 8):
+            return {'backend': 'cpu', 'reason': 'Blackwell / RTX 50 系列需要 CUDA 12.8 或更新的兼容运行时；'
+                    '当前 NVIDIA 驱动版本不足，请先更新驱动，再在 YouTube 配置中重新准备环境'}
         if supported >= (12, 8) and (capability is None or capability >= 7.5):
             index, version = 'cu128', '2.11.0'
         elif supported >= (12, 6) and (capability is None or capability >= 7.5):
@@ -82,7 +89,7 @@ def installation_plan(hardware, mode='auto'):
                 'packages': ['torch==2.11.0']}
     reason = '当前硬件未匹配已配置的 AI GPU 运行时，使用 CPU；视频硬件编码另行实测'
     if any('nvidia' in name for name in names):
-        reason = '检测到 NVIDIA 显卡，但驱动或 nvidia-smi 未就绪；请更新 NVIDIA 官方驱动后重新运行 install.bat'
+        reason = '检测到 NVIDIA 显卡，但驱动或 nvidia-smi 未就绪；请更新 NVIDIA 官方驱动后在 YouTube 配置中重新准备环境'
     return {'backend': 'cpu', 'reason': reason}
 
 
@@ -152,15 +159,21 @@ def runtime_probe(preference='auto', model=False):
 def worker_device(torch):
     preference = 'auto'
     device, errors = verified_device(torch, preference)
+    print(f'AI 运行时：PyTorch {torch.__version__} / 实际设备 {device}', flush=True)
     for error in errors:
         print(f'GPU 检测未通过，继续使用 CPU：{error}', flush=True)
+    if device == 'cpu' and not errors:
+        print('未检测到可用的 CUDA/XPU AI 加速；人声分离使用 CPU。'
+              '视频硬件编码独立检测，提高并发不会把 CPU 版 PyTorch 变成 GPU 版。', flush=True)
     return device
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--probe', action='store_true')
+    parser.add_argument('--plan', action='store_true')
     parser.add_argument('--device', default='auto')
     parser.add_argument('--model', action='store_true')
     args = parser.parse_args()
-    print(json.dumps(runtime_probe(args.device, args.model), ensure_ascii=False))
+    result = installation_plan(detect_hardware()) if args.plan else runtime_probe(args.device, args.model)
+    print(json.dumps(result, ensure_ascii=False))

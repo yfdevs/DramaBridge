@@ -91,6 +91,7 @@ export class YoutubeBrowserSessions {
   private channelPages = new Map<string,Map<string,Page>>();
   private opening = new Set<string>();
   private operations = new Set<string>();
+  private uploads = new Map<string, { channelId: string; count: number }>();
   private pending = new Map<string, string>();
   private manual = new Map<string,ManualLoginState>();
 
@@ -123,9 +124,9 @@ export class YoutubeBrowserSessions {
     return value;
   }
 
-  private async exclusive<T>(accountId: string, operation: () => Promise<T>) {
+  private async exclusive<T>(accountId: string, operation: () => Promise<T>, allowUploads = false) {
     const profileId = this.profile(accountId);
-    if (this.operations.has(profileId) || this.opening.has(profileId))
+    if (this.operations.has(profileId) || this.opening.has(profileId) || (!allowUploads && this.uploads.has(profileId)))
       throw new Error("同一 Google 登录正在执行操作，请等待完成后重试");
     this.operations.add(profileId);
     try {
@@ -138,14 +139,20 @@ export class YoutubeBrowserSessions {
     accountId: string,
     assertActive: () => Promise<void>,
     operation: () => Promise<T>,
+    uploadChannel?: () => string | undefined,
   ) {
     const profileId = this.profile(accountId);
     while (true) {
       await assertActive();
       if (this.profile(accountId) !== profileId)
         throw new Error("任务使用的浏览器登录已改变，请重新检查账号");
-      if (!this.operations.has(profileId) && !this.opening.has(profileId))
-        return this.exclusive(accountId, operation);
+      const active = this.uploads.get(profileId);
+      const channelId = uploadChannel?.();
+      // Switching Google identities while another channel uploads would change
+      // shared cookies. Only the same verified channel can share this profile.
+      const compatible = !active || (channelId === active.channelId && active.count < 3);
+      if (compatible && !this.operations.has(profileId) && !this.opening.has(profileId))
+        return this.exclusive(accountId, operation, Boolean(channelId));
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
@@ -166,7 +173,7 @@ export class YoutubeBrowserSessions {
       checkedAt: credential?.checkedAt,
       source: credential?.source,
       saved: credential?.source === "browser",
-      busy: this.opening.has(profileId) || this.operations.has(profileId) || (entry?.busy ?? false),
+      busy: this.opening.has(profileId) || this.operations.has(profileId) || this.uploads.has(profileId) || (entry?.busy ?? false),
       needsLogin: credential?.source !== "browser" || credential?.needsLogin,
       profileId,
     };
@@ -516,7 +523,7 @@ export class YoutubeBrowserSessions {
     return this.exclusive(accountId, () => this.checkSession(accountId, async () => {}));
   }
 
-  private async checkSession(accountId: string, assertActive: () => Promise<void>,background=false) {
+  private async checkSession(accountId: string, assertActive: () => Promise<void>,background=false, reuseIdentity=false) {
     let credential = this.credential(accountId);
     if ([...this.pending.values()].includes(this.profile(accountId)))
       throw new Error("请先完成或取消浏览器登录确认");
@@ -531,7 +538,7 @@ export class YoutubeBrowserSessions {
     try {
       await assertActive();
       let identityVerified=false;
-      if(credential.identityUrl||credential.channelKey){
+      if(!reuseIdentity && (credential.identityUrl||credential.channelKey)){
         const selected=credential.identityUrl&&credential.channelName?
           await this.openChannelIdentity(channelEntry,{name:credential.channelName,key:credential.channelKey??credential.channelId,identityUrl:credential.identityUrl}):
           await this.selectChannel(channelEntry,credential.channelKey!);
@@ -609,19 +616,32 @@ export class YoutubeBrowserSessions {
   }
 
   async withUpload<T>(accountId: string, assertActive: () => Promise<void>, upload: (page: Page, channelId: string) => Promise<T>): Promise<T> {
-    return this.taskOperation(accountId, assertActive, async () => {
-      await this.checkSession(accountId, assertActive);
-      const entry = await this.open(accountId);
-      entry.busy = true;
-      try {
-        const page = this.takeChannelPage(accountId);
-        await assertActive();
-        await verifyStudioChannel(page, this.credential(accountId).channelId);
-        const result = await upload(page, this.credential(accountId).channelId);
-        await page.close();
-        return result;
-      } finally { entry.busy = false; }
-    });
+    const profileId = this.profile(accountId);
+    const requested = this.credential(accountId);
+    // Serialize channel selection, then let uploads use dedicated tabs in parallel.
+    const { page, channelId } = await this.taskOperation(accountId, assertActive, async () => {
+      const current = this.credential(accountId);
+      if ((requested.channelId && current.channelId !== requested.channelId) || current.channelKey !== requested.channelKey)
+        throw new Error("任务使用的频道已改变，请重新检查账号");
+      await this.checkSession(accountId, assertActive, false, this.uploads.has(profileId));
+      const channelId = this.credential(accountId).channelId;
+      const page = this.takeChannelPage(accountId);
+      await assertActive();
+      await verifyStudioChannel(page, channelId);
+      const active = this.uploads.get(profileId) ?? { channelId, count: 0 };
+      active.count++;
+      this.uploads.set(profileId, active);
+      return { page, channelId };
+    }, () => this.credential(accountId).channelId || undefined);
+    try {
+      await assertActive();
+      const result = await upload(page, channelId);
+      await page.close();
+      return result;
+    } finally {
+      const active = this.uploads.get(profileId)!;
+      if (--active.count === 0) this.uploads.delete(profileId);
+    }
   }
 
   async forget(accountId: string) {

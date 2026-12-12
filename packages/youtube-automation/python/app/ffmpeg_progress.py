@@ -183,10 +183,10 @@ def input_duration(args):
         source = args[args.index('-i') + 1]
         if not Path(source).is_file() or Path(source).suffix == '.txt':
             return None
-        result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+        from media_probe import run_probe
+        result = run_probe(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
                                  '-of', 'default=noprint_wrappers=1:nokey=1', str(source)],
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
-                                **hidden_process_options())
+                           source, capture_output=True, text=True)
         return number(result.stdout.strip()) if result.returncode == 0 else None
     except (ValueError, IndexError, OSError, subprocess.SubprocessError):
         return None

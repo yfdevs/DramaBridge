@@ -6,12 +6,16 @@ settings are supplied on stdin and saved through Electron's electron-store.
 import hmac
 import importlib.util
 import json
+import io
+import re
+import sqlite3
 import shutil
 import signal
 import subprocess
 import sys
 import threading
 import uuid
+from email.message import Message
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -22,12 +26,15 @@ from task_workspaces import TaskWorkspaces, MIN_FREE, CRITICAL_FREE
 _write_lock = threading.Lock()
 _pending_lock = threading.Lock()
 _pending = {}
+_protocol_output = None
 
 
 def emit(value):
     with _write_lock:
         try:
-            print(json.dumps(value, ensure_ascii=False), flush=True)
+            stream = _protocol_output or sys.stdout
+            stream.write(json.dumps(value, ensure_ascii=False) + '\n')
+            stream.flush()
         except (BrokenPipeError, OSError):
             pass
 
@@ -41,6 +48,12 @@ def call_parent(kind, payload, timeout=35):
     try:
         emit({'kind': kind, 'id': request_id, 'payload': payload})
         if not event.wait(timeout):
+            if kind == 'netdisk':
+                operation = payload['path'].split('?', 1)[0].rsplit('/', 1)[-1]
+                label = {'pause': '暂停下载', 'resume': '继续下载', 'retry': '重试下载',
+                         'status': '检查网盘连接', 'start': '启动网盘连接', 'downloads': '提交下载'}.get(
+                             operation, '查询下载进度')
+                raise RuntimeError(f'[NETDISK_BRIDGE_TIMEOUT] {label}时，桌面端在 {timeout} 秒内未返回结果')
             raise RuntimeError('桌面桥接请求超时，请检查 DramaBridge 服务')
         if holder.get('error'):
             raise RuntimeError(holder['error'])
@@ -62,7 +75,7 @@ def media_available(name):
         return False
 
 
-def environment_status():
+def environment_status(detailed=False):
     modules = {}
     for name in ('demucs', 'numpy', 'googleapiclient', 'google_auth_oauthlib', 'socks'):
         try:
@@ -70,11 +83,15 @@ def environment_status():
         except (ImportError, ValueError):
             modules[name] = False
     ffmpeg, ffprobe = media_available('ffmpeg'), media_available('ffprobe')
-    return {'python': sys.version.split()[0], 'executable': sys.executable,
+    result = {'python': sys.version.split()[0], 'executable': sys.executable,
             'compatible': sys.version_info >= (3, 10),
             'modules': modules, 'ffmpeg': ffmpeg, 'ffprobe': ffprobe,
             'ready': sys.version_info >= (3, 10) and all(modules.values())
                      and ffmpeg and ffprobe}
+    if detailed:
+        from acceleration import runtime_probe
+        result['acceleration'] = runtime_probe()
+    return result
 
 
 class DesktopStore(vox.Store):
@@ -208,9 +225,52 @@ class DesktopHandler(vox.Handler):
             if not self.trusted_request():
                 self.send_json({'error': '无效的桌面桥接凭据'}, 403)
                 return
-            self.send_json(environment_status())
+            self.send_json(environment_status(detailed=True))
         else:
             super().do_GET()
+
+
+class DesktopPipeHandler(DesktopHandler):
+    """Run the same API handlers over the private parent/child pipe, without TCP."""
+    def __init__(self, server, method, route, body):
+        self.server, self.command, self.path = server, method, route
+        self.client_address = ('127.0.0.1', 0)
+        raw = json.dumps(body, ensure_ascii=False).encode('utf-8')
+        self.rfile = io.BytesIO(raw)
+        self.headers = Message()
+        self.headers['Host'] = f'127.0.0.1:{server.server_port}'
+        self.headers['Content-Type'] = 'application/json'
+        self.headers['Content-Length'] = str(len(raw))
+        self.result = (500, {'error': '本机后台未返回处理结果'})
+
+    def trusted_request(self):
+        return True  # Only the inherited parent pipe reaches this adapter.
+
+    def send_json(self, value, status=200):
+        self.result = status, value
+
+
+def dispatch_pipe_api(server, message):
+    method, route = message.get('method'), message.get('route')
+    reads = r'/api/(?:tasks(?:/[a-f0-9-]+)?|accounts|oauth/status|status|environment)'
+    writes = r'/api/(?:tasks(?:/[a-f0-9-]+/(?:retry|cancel|pause|resume|delete))?|accounts(?:/(?:default|[a-f0-9]{32})(?:/delete)?)?|oauth/(?:start|cancel|complete|test)|settings|netdisk/start)'
+    if not isinstance(route, str) or method not in ('GET', 'POST') or not re.fullmatch(reads if method == 'GET' else writes, route):
+        return 403, {'error': '不支持的 YouTube 进程管道请求'}
+    try:
+        handler = DesktopPipeHandler(server, method, route, message.get('body'))
+        if method == 'GET':
+            handler.do_GET()
+        else:
+            handler.do_POST()
+        if handler.result[0] >= 500:
+            print(f'进程管道后台请求失败：{method} {route}：{handler.result[1]}', file=sys.stderr, flush=True)
+        return handler.result
+    except sqlite3.OperationalError as error:
+        print(f'本机任务数据库请求失败：{route}：{error}', file=sys.stderr, flush=True)
+        return 503, {'error': f'本机任务数据库暂时不可用：{error}。请查看实时日志，等待当前数据库操作结束后重试。'}
+    except Exception as error:
+        print(f'进程管道请求失败：{route}：{type(error).__name__}: {error}', file=sys.stderr, flush=True)
+        return 500, {'error': f'本机后台处理失败：{type(error).__name__}: {error}'}
 
 
 def serve(config):
@@ -218,8 +278,13 @@ def serve(config):
     if root != vox.ROOT.resolve():
         raise ValueError('Python 工作目录必须与注入的数据目录一致')
     vox.prepare_layout(root)
-    store = DesktopStore(root / 'data', config['settings'])
-    lock = vox.InstanceLock(store.directory / 'worker.lock')
+    (root / 'data').mkdir(parents=True, exist_ok=True)
+    lock = vox.InstanceLock(root / 'data' / 'worker.lock')
+    try:
+        store = DesktopStore(root / 'data', config['settings'])
+    except BaseException:
+        lock.file.close()
+        raise
     vox.Netdisk = DesktopNetdisk
     vox.Worker = DesktopWorker
     server = ThreadingHTTPServer(('127.0.0.1', 0), DesktopHandler)
@@ -236,8 +301,18 @@ def serve(config):
     worker_thread.start()
     cleanup_thread = threading.Thread(target=server.cleanup.loop, daemon=True)
     cleanup_thread.start()
+    api_slots = threading.BoundedSemaphore(16)
+    stopping = threading.Event()
+
+    def answer_api(message):
+        try:
+            status, value = (503, {'error': 'YouTube 后台正在停止，请稍后重试'}) if stopping.is_set() else dispatch_pipe_api(server, message)
+            emit({'kind': 'api-result', 'id': message['id'], 'status': status, 'value': value})
+        finally:
+            api_slots.release()
 
     def stop():
+        stopping.set()
         server.worker.stop.set()
         server.cleanup.stop.set()
         server.authorization.cancel()
@@ -249,6 +324,16 @@ def serve(config):
                 message = json.loads(line)
                 if message.get('kind') == 'stop':
                     break
+                if message.get('kind') == 'api':
+                    request_id = message.get('id')
+                    if not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
+                        continue
+                    if api_slots.acquire(blocking=False):
+                        threading.Thread(target=answer_api, args=(message,), daemon=True).start()
+                    else:
+                        emit({'kind': 'api-result', 'id': request_id, 'status': 503,
+                              'value': {'error': 'YouTube 本机后台正在处理其他请求，请稍后重试'}})
+                    continue
                 if message.get('kind') == 'browser-progress':
                     task = store.get(message.get('taskId'))
                     if task and task['status'] in {'processing', 'uploading'} and task['payload'].get('uploadMethod') == 'browser':
@@ -274,7 +359,8 @@ def serve(config):
     reader.start()
     signal.signal(signal.SIGTERM, lambda *_: stop())
     signal.signal(signal.SIGINT, lambda *_: stop())
-    emit({'kind': 'ready', 'port': server.server_port})
+    print(f'YouTube 后台初始化：内部通信=进程管道，授权回调端口={server.server_port}，任务数据库={store.path}', file=sys.stderr, flush=True)
+    emit({'kind': 'ready', 'port': server.server_port, 'apiTransport': 'stdio-v1'})
     try:
         server.serve_forever(poll_interval=0.2)
     finally:
@@ -287,9 +373,11 @@ def serve(config):
 
 
 if __name__ == '__main__':
+    _protocol_output = sys.stdout
+    sys.stdout = sys.stderr  # Human logs must never corrupt protocol JSON frames.
     try:
         if '--check' in sys.argv:
-            emit({'kind': 'environment', 'value': environment_status()})
+            emit({'kind': 'environment', 'value': environment_status(detailed=True)})
         else:
             serve(json.loads(sys.stdin.readline()))
     except Exception as exc:

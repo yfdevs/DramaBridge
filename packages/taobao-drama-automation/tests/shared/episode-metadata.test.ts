@@ -89,12 +89,14 @@ test("reads synopsis text and generates all episode summaries", async () => {
   await mkdir(resourceDir, { recursive: true });
   await writeFile(path.join(resourceDir, "简介.txt"), "男主遭到背叛后寻找证据并完成反击。", "utf8");
   const client = {
-    async generateText() {
+    async generateText(request: Parameters<DramaAiClient["generateText"]>[0]) {
+      assert.match(request.prompt, /mainActors/);
       return {
         finishReason: "stop",
         model: "test-model",
         text: JSON.stringify({
           tag: "都市",
+          mainActors: "程远、林悦",
           episodes: [
             { episode: 1, summary: "男主意外发现骗局" },
             { episode: 2, summary: "搜集证据成功反击" },
@@ -117,9 +119,44 @@ test("reads synopsis text and generates all episode summaries", async () => {
       aiClientFactory: () => client,
     });
     assert.equal(metadata.dramaTag, "都市");
+    assert.equal(metadata.mainActors, "程远、林悦");
     assert.deepEqual(metadata.episodeSummaries, ["男主意外发现骗局", "搜集证据成功反击"]);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("falls back to Yang Aiping for missing or failed actor output without retrying valid summaries", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "taobao-actor-fallback-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const mainActors of [undefined, "", "  ", null, { error: "演员生成失败" }, "未知"]) {
+    let calls = 0;
+    const metadata = await prepareTaobaoEpisodeMetadata({
+      id: "actors", originalTitle: "演员回退", episodeCount: 1,
+      baiduPanResourceLink: "https://pan.baidu.com/s/example",
+    }, { localMaterialRoot: root, aiClientFactory: () => ({ generateText: async () => {
+      calls++;
+      return { model: "test", finishReason: "stop", text: JSON.stringify({
+        tag: "都市", mainActors, episodes: [{ episode: 1, summary: "男主识破骗局反击" }],
+      }) };
+    } }) as DramaAiClient });
+    assert.equal(calls, 1);
+    assert.equal(metadata.mainActors, "杨爱平");
+    assert.equal(createTaobaoCollectionMetadata({
+      id: "actors", originalTitle: "演员回退", episodeCount: 1,
+      baiduPanResourceLink: "https://pan.baidu.com/s/example",
+    }, metadata).mainActors, "杨爱平");
+  }
+});
+
+test("preserves cached actor names and falls back for old episode metadata without an extra AI request", async () => {
+  for (const mainActors of ["程远、林悦", undefined]) {
+    const task = { id: "cached", originalTitle: "缓存剧", episodeCount: 1,
+      baiduPanResourceLink: "https://pan.baidu.com/s/example", dramaTag: "都市",
+      episodeSummaries: ["男主识破骗局反击"], mainActors };
+    const metadata = await prepareTaobaoEpisodeMetadata(task, {});
+    assert.equal(metadata.mainActors, mainActors ?? "杨爱平");
+    assert.equal(createTaobaoCollectionMetadata(task, metadata).mainActors, mainActors ?? "杨爱平");
   }
 });
 
@@ -139,6 +176,7 @@ test("generates metadata in 100-episode ranges for a long Taobao drama", async (
         model: "test-model",
         text: JSON.stringify({
           tag: "都市",
+          mainActors: start === 1 ? "" : ["程远", "林悦"],
           episodes: Array.from({ length: end - start + 1 }, (_, index) => ({
             episode: start + index,
             summary: `剧情推进${start + index}`,
@@ -160,6 +198,7 @@ test("generates metadata in 100-episode ranges for a long Taobao drama", async (
     });
     assert.deepEqual(requestedRanges, ["1-100", "101-101"]);
     assert.equal(metadata.episodeSummaries.length, 101);
+    assert.equal(metadata.mainActors, "程远、林悦");
     assert.equal(metadata.episodeSummaries[100], "剧情推进101");
   } finally {
     await rm(root, { recursive: true, force: true });

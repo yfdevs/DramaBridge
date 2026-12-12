@@ -7,6 +7,7 @@ export type YoutubeBrowserUpload = { file: string; title: string; description: s
 export type YoutubeUploadCheckpoint = { videoId: string; confirmed: boolean };
 type YoutubeUploadHost = {
   assertActive(): Promise<void>;
+  beforeFileTransfer?(): void;
   revalidateChannel?(): Promise<void>;
   progress(percent: number | undefined, message: string): Promise<void>;
   channelId?: string;
@@ -433,11 +434,7 @@ async function finishYoutubeUpload(page:Page,request:YoutubeBrowserUpload,host:Y
   return {videoId};
 }
 
-export async function selectYoutubeVideo(page: Page, file: string, host: {
-  assertActive(): Promise<void>;
-  revalidateChannel?(): Promise<void>;
-  progress(percent: number | undefined, message: string): Promise<void>;
-}) {
+export async function selectYoutubeVideo(page: Page, file: string, host: Omit<YoutubeUploadHost, "checkpoint">) {
   let navigated = false;
   let featureNoticeDismissed = false;
   const featureNotice = page.getByText(/^你已经可以使用此功能[。！!]?$/).first();
@@ -467,6 +464,7 @@ export async function selectYoutubeVideo(page: Page, file: string, host: {
         page.waitForEvent("filechooser", {timeout:30_000}),
         page.locator('ytcp-uploads-file-picker #select-files-button').getByRole("button").click({timeout:30_000}),
       ]);
+      host.beforeFileTransfer?.();
       await chooser.setFiles(file, {timeout:60_000});
       const selected = await chooser.element().evaluate((node) => {
         const files = (node as HTMLInputElement).files;

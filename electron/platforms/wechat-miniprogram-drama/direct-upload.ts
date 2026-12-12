@@ -1,13 +1,14 @@
 import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
-import { createHash } from "node:crypto"
+import { prepareDirectUploadTasks, type DirectUploadCreateInput } from "./direct-upload-input"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import type {
   WechatMiniProgramDirectUploadRuntime,
   WechatMiniProgramRuntimeSettings,
+  WechatMiniProgramPortalAccount,
 } from "@dramabridge/wechat-miniprogram-drama-automation"
 import { ensureBaiduNetdiskShareDownloaded } from "../baidu-netdisk"
 import { createElectronPlatformLogger } from "../../platform-logger"
@@ -21,7 +22,7 @@ import type { WechatMiniProgramDirectUploadTask } from "../../storage/wechat-min
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const directUploadWindowMode = "wechat-miniprogram-baidu-upload"
-const directUploadWindowTitle = "百度网盘直传"
+const directUploadWindowTitle = "视频集合上传"
 
 function taskInterruptionError(message: string): Error {
   const error = new Error(message)
@@ -56,12 +57,15 @@ export type WechatMiniProgramDirectUploadWorkspace = {
   queue: {
     running: boolean
     activeTaskId?: string
+    activeTaskIds: string[]
     error?: string
   }
   browser: {
     launched: boolean
     loginState: "not-launched" | "login-required" | "logged-in" | "unknown"
     activeUrl?: string
+    accounts: WechatMiniProgramPortalAccount[]
+    currentAccountId?: string
   }
   tasks: WechatMiniProgramDirectUploadTask[]
   databasePath: string
@@ -72,8 +76,8 @@ export class WechatMiniProgramDirectUploadCoordinator {
   private runtime: WechatMiniProgramDirectUploadRuntime | null = null
   private queueRunning = false
   private queueError: string | undefined
-  private activeTaskId: string | undefined
-  private activeTaskAbortController: AbortController | null = null
+  private readonly activeTasks = new Map<string, AbortController>()
+  private runtimePromise: Promise<WechatMiniProgramDirectUploadRuntime> | null = null
   private workerPromise: Promise<void> | null = null
   private window: BrowserWindow | null = null
 
@@ -99,11 +103,12 @@ export class WechatMiniProgramDirectUploadCoordinator {
     )
     ipcMain.handle(
       "wechat-miniprogram-drama:baidu-upload:task:create",
-      (_event, input: { dramaName?: string; shareText?: string }) => this.createTask(input),
+      (_event, input: DirectUploadCreateInput) => this.createTask(input),
     )
     ipcMain.handle(
       "wechat-miniprogram-drama:baidu-upload:task:retry",
       (_event, id: string) => {
+        if (this.activeTasks.has(id)) throw new Error("请等待当前任务结束后再重试")
         this.repository.retry(id)
         this.autoStartQueue()
         return this.workspace()
@@ -112,12 +117,26 @@ export class WechatMiniProgramDirectUploadCoordinator {
     ipcMain.handle(
       "wechat-miniprogram-drama:baidu-upload:task:delete",
       (_event, id: string) => {
-        if (this.activeTaskId === id) throw new Error("正在执行的任务不能删除")
+        if (this.activeTasks.has(id)) throw new Error("正在执行的任务不能删除")
         this.repository.delete(id)
         this.broadcast()
         return this.workspace()
       },
     )
+    ipcMain.handle("wechat-miniprogram-drama:baidu-upload:accounts:refresh", async () => {
+      if (this.activeTasks.size) throw new Error("请等待执行中的任务结束后再刷新小程序")
+      await (await this.ensureRuntime()).refreshAccounts()
+      this.broadcast()
+      return this.workspace()
+    })
+    ipcMain.handle("wechat-miniprogram-drama:baidu-upload:task:set-account", (_event, id: string, miniProgramId: string) => {
+      const task = this.repository.findById(id)
+      if (!task || this.activeTasks.has(id) || task.state === "completed") throw new Error("当前任务不能修改小程序")
+      const account = this.requireAccount(miniProgramId)
+      this.repository.update(id, { miniProgramId: account.id, miniProgramName: account.name })
+      this.broadcast()
+      return this.workspace()
+    })
     ipcMain.handle("wechat-miniprogram-drama:baidu-upload:queue:start", () => {
       try {
         this.startQueue()
@@ -134,7 +153,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
       return this.workspace()
     })
     ipcMain.handle("wechat-miniprogram-drama:baidu-upload:task:cancel-active", async () => {
-      if (!this.activeTaskId) throw new Error("当前没有正在执行的任务")
+      if (!this.activeTasks.size) throw new Error("当前没有正在执行的任务")
       this.interruptActiveTask("用户已终止当前任务")
       await this.runtime?.closeBrowser().catch(() => undefined)
       this.broadcast()
@@ -145,7 +164,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
       return this.workspace()
     })
     ipcMain.handle("wechat-miniprogram-drama:baidu-upload:browser:close", async () => {
-      if (this.activeTaskId) throw new Error("任务上传期间不能关闭浏览器")
+      if (this.activeTasks.size) throw new Error("任务上传期间不能关闭浏览器")
       await this.runtime?.closeBrowser()
       this.broadcast()
       return this.workspace()
@@ -156,12 +175,14 @@ export class WechatMiniProgramDirectUploadCoordinator {
     return {
       queue: {
         running: this.queueRunning,
-        activeTaskId: this.activeTaskId,
+        activeTaskId: this.activeTasks.keys().next().value,
+        activeTaskIds: [...this.activeTasks.keys()],
         error: this.queueError,
       },
       browser: this.runtime?.getStatus() ?? {
         launched: false,
         loginState: "not-launched",
+        accounts: [],
       },
       tasks: this.repository.list(),
       databasePath: this.repository.databasePath,
@@ -173,7 +194,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
   }
 
   isActive(): boolean {
-    return this.queueRunning || Boolean(this.activeTaskId) || this.isBrowserLaunched()
+    return this.queueRunning || this.activeTasks.size > 0 || this.isBrowserLaunched()
   }
 
   getBrowserInstanceCount(): number {
@@ -190,22 +211,23 @@ export class WechatMiniProgramDirectUploadCoordinator {
   async stop(): Promise<void> {
     this.queueRunning = false
     this.interruptActiveTask("应用正在退出，当前任务已中断")
-    await this.runtime?.stop().catch(() => undefined)
+    const runtime = this.runtime ?? await this.runtimePromise?.catch(() => null)
+    await runtime?.stop().catch(() => undefined)
+    await this.workerPromise?.catch(() => undefined)
     this.runtime = null
     this.window?.destroy()
     this.window = null
   }
 
-  private createTask(input: { dramaName?: string; shareText?: string }) {
-    const dramaName = String(input.dramaName ?? "").trim()
-    const shareText = String(input.shareText ?? "").trim()
-    if (!dramaName) throw new Error("请填写剧目名称")
-    if (!shareText) throw new Error("请粘贴百度网盘分享内容")
-    if (!/https?:\/\/pan\.baidu\.com\/s\//i.test(shareText)) {
-      throw new Error("分享内容中没有找到有效的百度网盘链接")
-    }
-    const shareKey = createHash("sha256").update(shareText).digest("hex").slice(0, 24)
-    this.repository.create({ dramaName, shareText, shareKey })
+  private requireAccount(id?: string) {
+    const account = this.runtime?.getStatus().accounts.find(account => account.id === id)
+    if (!account) throw new Error("请先登录微信并刷新小程序列表，再选择目标小程序")
+    return account
+  }
+
+  private createTask(input: DirectUploadCreateInput) {
+    const tasks = prepareDirectUploadTasks(input, this.runtime?.getStatus().accounts ?? [])
+    this.repository.createMany(tasks)
     this.autoStartQueue()
     return this.workspace()
   }
@@ -225,7 +247,11 @@ export class WechatMiniProgramDirectUploadCoordinator {
 
   private startWorkerIfNeeded(): void {
     if (this.workerPromise) return
-    this.workerPromise = this.runQueue().finally(() => {
+    this.workerPromise = this.runQueue().catch(error => {
+      this.queueRunning = false
+      this.queueError = error instanceof Error ? error.message : String(error)
+      this.broadcast()
+    }).finally(() => {
       this.workerPromise = null
       if (this.queueRunning && this.repository.findNextQueued()) {
         this.startWorkerIfNeeded()
@@ -249,28 +275,36 @@ export class WechatMiniProgramDirectUploadCoordinator {
   }
 
   private async runQueue(): Promise<void> {
+    const { selectDirectUploadBatch } = await import("@dramabridge/wechat-miniprogram-drama-automation")
     while (this.queueRunning) {
-      const task = this.repository.findNextQueued()
-      if (!task) {
+      const batch = selectDirectUploadBatch(this.repository.list())
+      if (!batch.length) {
         this.queueRunning = false
         break
       }
-
-      this.activeTaskId = task.id
-      const abortController = new AbortController()
-      this.activeTaskAbortController = abortController
+      if (!batch[0]!.miniProgramId) throw new Error("队首任务尚未选择小程序，请在任务列表中指定后开始队列")
+      for (const task of batch) this.activeTasks.set(task.id, new AbortController())
       this.broadcast()
       try {
-        await this.processTask(task, abortController.signal)
+        const runtime = await this.ensureRuntime()
+        await runtime.selectAccount(batch[0]!.miniProgramId)
+        // A shared login session may switch only after both task promises have
+        // settled; separate task pages and cancellation controllers stay owned.
+        if (!this.queueRunning || [...this.activeTasks.values()].some(controller => controller.signal.aborted)) continue
+        const results = await Promise.allSettled(batch.map(task => {
+          const controller = this.activeTasks.get(task.id)!
+          return this.processTask(task, controller.signal).finally(() => {
+            if (this.activeTasks.get(task.id) === controller) this.activeTasks.delete(task.id)
+            this.broadcast()
+          })
+        }))
+        const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected")
+        if (failed) throw failed.reason
       } finally {
-        if (this.activeTaskAbortController === abortController) {
-          this.activeTaskAbortController = null
-        }
-        if (this.activeTaskId === task.id) this.activeTaskId = undefined
+        for (const task of batch) this.activeTasks.delete(task.id)
         this.broadcast()
       }
     }
-    this.activeTaskId = undefined
     this.broadcast()
   }
 
@@ -412,16 +446,18 @@ export class WechatMiniProgramDirectUploadCoordinator {
       this.broadcast()
 
       const runtime = await this.ensureRuntime()
-      await abortable(runtime.upload({
+      await runtime.upload({
+        taskId: task.id,
+        miniProgramId: task.miniProgramId!,
         resourceName: task.dramaName,
         dramaName: task.dramaName,
         episodeCount,
         episodeVideos,
         signal,
-        onAuthenticated: () => {
+        onAuthenticated: (account) => {
           this.repository.update(task.id, {
             state: "uploading",
-            uploadAccountLabel: "当前登录的微信小程序账号",
+            uploadAccountLabel: account.name,
           })
           this.broadcast()
         },
@@ -433,7 +469,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
           })
           this.broadcast()
         },
-      }), signal)
+      })
 
       this.repository.update(task.id, {
         state: "completed",
@@ -471,13 +507,19 @@ export class WechatMiniProgramDirectUploadCoordinator {
 
   private assertDirectModeAvailable(): void {
     if (this.options.regularServiceRunning()) {
-      throw new Error("微信小程序常规服务正在运行，请先关闭常规服务再使用百度资源直传")
+      throw new Error("微信小程序常规服务正在运行，请先关闭常规服务再使用视频集合上传")
     }
   }
 
   private async ensureRuntime(): Promise<WechatMiniProgramDirectUploadRuntime> {
     this.assertDirectModeAvailable()
     if (this.runtime) return this.runtime
+    if (this.runtimePromise) return this.runtimePromise
+    this.runtimePromise = this.createRuntime().finally(() => { this.runtimePromise = null })
+    return this.runtimePromise
+  }
+
+  private async createRuntime(): Promise<WechatMiniProgramDirectUploadRuntime> {
     process.env.PLAYWRIGHT_BROWSERS_PATH = this.options.playwrightBrowsersPath()
     const { startWechatMiniProgramDirectUploadRuntime } = await import(
       "@dramabridge/wechat-miniprogram-drama-automation"
@@ -490,7 +532,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
         "auth",
         "baidu-direct-upload",
       ),
-      onTaskInterrupted: (reason) => this.interruptActiveTask(reason),
+      onTaskInterrupted: (reason, taskId) => this.interruptActiveTask(reason, taskId),
     })
     return this.runtime
   }
@@ -542,22 +584,19 @@ export class WechatMiniProgramDirectUploadCoordinator {
     emitIpcEvent("wechat-miniprogram-drama:baidu-upload:workspace:changed", workspace)
   }
 
-  private interruptActiveTask(reason: string): void {
-    const taskId = this.activeTaskId
-    if (!taskId || this.activeTaskAbortController?.signal.aborted) return
-
+  private interruptActiveTask(reason: string, onlyTaskId?: string): void {
+    if (!this.activeTasks.size) return
     this.queueRunning = false
     this.queueError = reason
     const error = taskInterruptionError(reason)
-    this.activeTaskAbortController?.abort(error)
-    const task = this.repository.findById(taskId)
-    if (task && !["completed", "failed", "interrupted"].includes(task.state)) {
-      this.repository.update(taskId, {
-        state: "interrupted",
-        error: reason,
-        finishedAt: new Date().toISOString(),
-      })
-      this.logger(task).warn("Baidu direct upload task interrupted", { errorMessage: reason })
+    for (const [taskId, controller] of this.activeTasks) {
+      if (onlyTaskId && taskId !== onlyTaskId || controller.signal.aborted) continue
+      controller.abort(error)
+      const task = this.repository.findById(taskId)
+      if (task && !["completed", "failed", "interrupted"].includes(task.state)) {
+        this.repository.update(taskId, { state: "interrupted", error: reason, finishedAt: new Date().toISOString() })
+        this.logger(task).warn("视频集合上传任务已中断", { errorMessage: reason })
+      }
     }
     this.broadcast()
   }

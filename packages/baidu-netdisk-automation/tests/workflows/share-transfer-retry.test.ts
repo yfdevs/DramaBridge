@@ -36,7 +36,6 @@ async function transferFixture(failure: "404" | "500" | "network" | "timeout" | 
     try {
       const value = message.method === "Runtime.evaluate"
         ? await runInNewContext(message.params.expression, {
-          __name: (value: unknown) => value,
           URL, URLSearchParams, AbortController, Date: Clock,
           setTimeout: fastTimeout, clearTimeout,
           location: { href: "https://pan.baidu.com/s/1retry" },

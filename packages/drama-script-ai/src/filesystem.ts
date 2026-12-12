@@ -1,3 +1,4 @@
+import { describeScriptFileTool } from "@dramabridge/platform-prompts";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -49,7 +50,7 @@ export async function openScriptAiFilesystem(options: ScriptAiFilesystemOptions 
     const listed = await client.listTools({}, { signal: options.signal });
     const tools: ScriptAiTool[] = listed.tools.filter(tool => allowedTools.has(tool.name)).map(tool => ({
       name: tool.name,
-      description: `${tool.description ?? tool.name}\n只读目录：${readOnlyDirectories.join(", ") || "无"}\n可写目录：${writableDirectories.join(", ") || "无"}`,
+      description: describeScriptFileTool(tool.description ?? tool.name, readOnlyDirectories, writableDirectories),
       parameters: tool.inputSchema,
       execute: async (args, signal) => {
         const result = await client.callTool({ name: tool.name, arguments: args }, undefined, { signal, timeout: 30000 });

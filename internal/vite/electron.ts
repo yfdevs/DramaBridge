@@ -75,6 +75,7 @@ export function createElectronOptions(rootDir: string, development = false) {
         },
         resolve: {
           alias: [
+            { find: /^@dramabridge\/platform-prompts$/, replacement: path.join(rootDir, "packages/platform-prompts/src/index.ts") },
             { find: /^@dramabridge\/folio$/, replacement: path.join(rootDir, "packages/folio/src/index.ts") },
             { find: /^@dramabridge\/drama-script-ai$/, replacement: path.join(rootDir, "packages/drama-script-ai/src/index.ts") },
             { find: /^@dramabridge\/feishu$/, replacement: path.join(rootDir, "packages/feishu/src/index.ts") },

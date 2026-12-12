@@ -30,6 +30,8 @@ def update_timings(timings, values, at):
         return timings
     stage = progress.get("stage")
     status = values.get("status")
+    if stage == "waiting_retry":
+        return transition(timings, stage, at, "failed")
     if status in {"completed", "failed", "paused", "deleted", "cancelled"}:
         stage = None
     elif not stage:

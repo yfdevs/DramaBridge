@@ -7,11 +7,12 @@ import { selectYoutubeVideo, uploadYoutubeInBrowser, waitForYoutubeUploadInput, 
 
 test("verification navigation losing the file rechecks the channel before resending", async () => {
   let listener: (frame: unknown)=>void = ()=>{};
-  let sends = 0, checks = 0, removed = false;
+  let sends = 0, checks = 0, removed = false, transfers = 0;
   const frame = {};
   const input = {waitFor:async()=>{},setInputFiles:async()=>{throw new Error('must click the component');}};
   const chooser = {element:()=>({evaluate:async()=>({name:'video.mp4',size:123})}),setFiles:async()=>{
     sends++;
+    assert.equal(transfers, sends, "the retry guard must be set before the chooser receives the file");
     if (sends === 1) listener(frame);
     else assert.equal(checks,1);
   }};
@@ -29,6 +30,7 @@ test("verification navigation losing the file rechecks the channel before resend
     },
   };
   await selectYoutubeVideo(page as never,'video.mp4',{
+    beforeFileTransfer:()=>{transfers++;},
     assertActive:async()=>{},progress:async()=>{},revalidateChannel:async()=>{checks++;},
   });
   assert.equal(sends,2);

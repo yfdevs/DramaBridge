@@ -14,6 +14,8 @@ export type WechatMiniProgramDirectUploadTask = {
   dramaName: string
   shareText: string
   shareKey: string
+  miniProgramId?: string
+  miniProgramName?: string
   state: WechatMiniProgramDirectUploadTaskState
   inferredEpisodeCount?: number
   episodeIndexes?: number[]
@@ -32,6 +34,8 @@ export type WechatMiniProgramDirectUploadTask = {
 export type WechatMiniProgramDirectUploadTaskRow = Omit<
   WechatMiniProgramDirectUploadTask,
   | "inferredEpisodeCount"
+  | "miniProgramId"
+  | "miniProgramName"
   | "episodeIndexes"
   | "localPath"
   | "uploadAccountLabel"
@@ -40,6 +44,8 @@ export type WechatMiniProgramDirectUploadTaskRow = Omit<
   | "finishedAt"
 > & {
   inferredEpisodeCount: number | null
+  miniProgramId: string | null
+  miniProgramName: string | null
   episodeIndexesJson: string | null
   localPath: string | null
   uploadAccountLabel: string | null

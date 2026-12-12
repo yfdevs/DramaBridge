@@ -139,6 +139,7 @@ class TaskWorkspaces:
 
     def prepare(self, task_id):
         target = self.path(task_id)
+        existing = False
         with self.store.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             task = db.execute('SELECT status FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -148,10 +149,19 @@ class TaskWorkspaces:
             try:
                 target.mkdir()
             except FileExistsError:
-                self.validate(target, task_id)
-                inspect_tree(target)
+                existing = True
             else:
                 (target / MARKER).write_text(task_id, encoding='utf-8')
+        # A large cache can take seconds to inspect on a slow disk. Never hold
+        # the queue's write lock while walking it: accounts and task controls
+        # use the same database.
+        if existing:
+            self.validate(target, task_id)
+            inspect_tree(target)
+        with self.store.connect() as db:
+            task = db.execute('SELECT status FROM tasks WHERE id=?', (task_id,)).fetchone()
+            if not task or task['status'] not in ('processing', 'uploading'):
+                raise ValueError('任务已停止，不能继续使用临时目录')
         return target
 
     def eligible(self, task, directory, pressure=False):
@@ -173,12 +183,16 @@ class TaskWorkspaces:
             with task_lease(self.root, key):
                 self.validate(target, key)
                 with self.store.connect() as db:
+                    task = db.execute('SELECT id,status,updated FROM tasks WHERE id=?', (key,)).fetchone()
+                if not self.eligible(task, target, pressure):
+                    return {'removedBytes': 0, 'errors': []}
+                _, newest = inspect_tree(target)
+                if not task and time.time() - newest <= RETAIN_SECONDS:
+                    return {'removedBytes': 0, 'errors': []}
+                with self.store.connect() as db:
                     db.execute('BEGIN IMMEDIATE')
                     task = db.execute('SELECT id,status,updated FROM tasks WHERE id=?', (key,)).fetchone()
                     if not self.eligible(task, target, pressure):
-                        return {'removedBytes': 0, 'errors': []}
-                    _, newest = inspect_tree(target)
-                    if not task and time.time() - newest <= RETAIN_SECONDS:
                         return {'removedBytes': 0, 'errors': []}
                     if target.parent == self.tasks:
                         self.trash.mkdir(parents=True, exist_ok=True)
