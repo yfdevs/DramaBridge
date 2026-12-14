@@ -97,6 +97,11 @@ async function runTask(page: Page, task: ClaimedTaobaoDramaTask, options: Taobao
       return { stage, message };
     },
   });
+  if (result.expired) {
+    setLastTask(undefined);
+    log(options, "[taobao-drama] 已停止旧任务，交由巡检核对并重置");
+    return "expired";
+  }
   await flushPendingTaobaoReports({ store, apiBaseUrl: options.apiConfig!.baseUrl, accountId: options.accountId!,
     onError: (message) => errorLog(options, `[taobao-drama] ${message}`) });
   const record = store.get(result.record.id)!;
@@ -178,7 +183,7 @@ export async function startTaobaoDramaRuntime(options: TaobaoDramaRuntimeOptions
             reusableTaskPage = taskPage;
           } else if (!taskPage.isClosed() && outcome === "failure" && (options.closeFailedTaskPages === true || executionStore.get(task.executionId)?.report?.errorMessage?.includes("TAOBAO_DRAMA_COLLECTION_FORM_INVALID"))) {
             await taskPage.close().catch(() => undefined);
-          } else if (!taskPage.isClosed()) {
+          } else if (!taskPage.isClosed() && outcome !== "expired") {
             log(options, "[taobao-drama] 已保留失败任务页面供排查", { accountTaskId: task.accountTaskId, activeUrl: taskPage.url() });
           }
         } else {

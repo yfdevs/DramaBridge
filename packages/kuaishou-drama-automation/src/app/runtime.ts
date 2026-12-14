@@ -482,7 +482,8 @@ export async function startKuaishouDramaRuntime(
           break;
         }
         if (isStaleTaskError(error)) {
-          log(options, "[kuaishou-drama] 连续4小时无进展的任务已交由定时巡检回写失败");
+          lastTask = undefined;
+          log(options, "[kuaishou-drama] 已停止旧任务，交由巡检核对并重置");
           continue;
         }
         const message = formatAutomationErrorReport(error, {

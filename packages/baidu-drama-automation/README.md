@@ -15,6 +15,8 @@
 服务启动时为每个启用账号创建独立浏览器。浏览器登录态优先使用账号配置的
 `rpaProfileKey` 隔离；未配置时使用 `accountId`。
 
+领取任务后，程序先在当前账号的内容管理页通过页面脚本查询 `/pcui/article/lists`，使用即将填入表单的剧名 `playlet.title` 搜索。搜索会返回近似结果，程序逐页比对 `data.list[].title`，仅去除两端空白，保留标点、内部空格和大小写。完全同名时立即上报 `BAIDU_DRAMA_ALREADY_EXISTS`，跳过网盘下载、素材处理和创建。查重超时或结果不完整时上报 `BAIDU_DRAMA_LOOKUP_FAILED`，避免在无法确认时重复创建。
+
 启动服务和执行任务时，创建页若在 60 秒内未就绪，会刷新当前页面并重新等待 60 秒；仅刷新重试一次，仍未就绪则报 `BAIDU_DRAMA_CREATE_PAGE_NOT_READY`。
 
 领取响应中的 `payloadJson.baiduPlaylet` 保存百度表单字段，通用信息从 `payloadJson`

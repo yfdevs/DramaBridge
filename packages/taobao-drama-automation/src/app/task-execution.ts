@@ -36,7 +36,7 @@ export async function executeTaobaoClaimedTask<T>(options: {
   publish: (checkpoint: (value: TaobaoSubmitCheckpoint) => void) => Promise<T>;
   failure: (error: unknown) => Promise<{ stage: TaobaoDramaTaskFailStage; message: string }>;
   resultJson: () => Record<string, unknown>;
-}): Promise<{ record: TaobaoExecutionRecord; value?: T }> {
+}): Promise<{ record: TaobaoExecutionRecord; value?: T; expired?: boolean }> {
   const { store, task } = options;
   const saved = store.get(task.executionId);
   if (!saved || saved.phase !== "claimed" || saved.taskId !== task.accountTaskId ||
@@ -51,7 +51,7 @@ export async function executeTaobaoClaimedTask<T>(options: {
       record = updateTaobaoExecution(store, record, { checkpoints: [...record.checkpoints, checkpoint] });
     });
   } catch (error) {
-    if (isStaleTaskError(error)) return { record: store.get(task.executionId)! };
+    if (isStaleTaskError(error)) return { record: store.get(task.executionId)!, expired: true };
     const { stage, message } = await options.failure(error);
     if (needsTaobaoSubmissionReview(record.checkpoints)) {
       return { record: updateTaobaoExecution(store, record, { phase: "review-required",

@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { chromium } from "playwright";
+import { chromium, type Browser } from "playwright";
 import { ensureBaiduEpisodeCovers } from "../../src/automation/episode-covers.js";
 
 const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
@@ -12,6 +12,18 @@ const placeholder = {
   portrait: "https://pic.rmb.bdstatic.com/54339722e9ad4f6439bee8a46720d96d.svg+xml",
   landscape: "https://pic.rmb.bdstatic.com/282cf76964d0854681a8d4ecdd4fbf94.svg+xml",
 };
+
+// Cover detection checks the CSS URL. Keep Baidu's actual placeholder names
+// without depending on the CDN to finish loading the test document.
+async function coverTestPage(browser: Browser) {
+  const page = await browser.newPage();
+  await page.route("https://pic.rmb.bdstatic.com/**", route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+  }));
+  return page;
+}
+
 const card = (vertical: boolean, horizontal: boolean, episode = 1) => `<div class="test-selfVideo">
   <div class="test-num">第${episode}集</div>
   <div class="test-verticalCover" style="background-image:url('${vertical ? image : placeholder.portrait}')"><div class="test-replaceCover">更换</div></div>
@@ -21,7 +33,7 @@ const card = (vertical: boolean, horizontal: boolean, episode = 1) => `<div clas
 test("waits for both automatic episode covers even after upload completion", async () => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await coverTestPage(browser);
     await page.setContent(card(true, false));
     await page.evaluate((image) => {
       setTimeout(() => {
@@ -39,7 +51,7 @@ test("repairs only missing episode covers through the upload dialog", async () =
   try {
     const file = path.join(dir, "cover.png");
     await writeFile(file, Buffer.from(image.split(',')[1]!, 'base64'));
-    const page = await browser.newPage();
+    const page = await coverTestPage(browser);
     const warnedCard = card(true, true, 4).replace('<div>改剧集', '<div class="test-coverWarn"><span>横封面缺失</span></div><div>改剧集');
     await page.setContent(warnedCard + card(false, false, 2) + `<script>
       window.uploads = 0;
@@ -80,7 +92,7 @@ test("repairs only missing episode covers through the upload dialog", async () =
 test("rejects missing episode cards instead of considering a partial list ready", async () => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   try {
-    const page = await browser.newPage();
+    const page = await coverTestPage(browser);
     await page.setContent(card(true, true));
     await assert.rejects(ensureBaiduEpisodeCovers(page, 2, files, { automaticWaitMs: 0 }), /COVER_COUNT_MISMATCH/);
     await assert.rejects(ensureBaiduEpisodeCovers(page, 0, files), /COVER_COUNT_MISMATCH/);
@@ -92,7 +104,7 @@ test("preserves episode identity across reordered cards and repairs a late cover
   t.after(() => browser.close());
   const dir = await mkdtemp(path.join(tmpdir(), "baidu-cover-races-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const page = await browser.newPage();
+  const page = await coverTestPage(browser);
   const first = path.join(dir, "episode-1.png");
   const second = path.join(dir, "episode-2.png");
   for (const file of [first, second]) await writeFile(file, Buffer.from(image.split(",")[1]!, "base64"));
@@ -147,7 +159,7 @@ test("preserves episode identity across reordered cards and repairs a late cover
 test("rejects duplicate or unreadable episode identities before selecting a frame", async (t) => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await coverTestPage(browser);
   for (const html of [card(true, true) + card(true, true), card(true, true) + card(true, true, 2).replace("第2集", "加载中")]) {
     await page.setContent(html);
     await assert.rejects(ensureBaiduEpisodeCovers(page, 2, files, { automaticWaitMs: 0 }), /EPISODE_COVER_IDENTITY/);
@@ -157,7 +169,7 @@ test("rejects duplicate or unreadable episode identities before selecting a fram
 test("waits for a late card and its cover slots to mount in separate updates", async (t) => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await coverTestPage(browser);
   await page.setContent(card(true, true, 1));
   await page.evaluate(({ html }) => {
     setTimeout(() => {
@@ -174,7 +186,7 @@ test("waits for a late card and its cover slots to mount in separate updates", a
 test("detects a missing orientation masked by a duplicate slot on another card", async (t) => {
   const browser = await chromium.launch({ channel: "chromium", headless: true });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await coverTestPage(browser);
   await page.setContent(card(true, true, 1) + card(true, true, 2));
   await page.evaluate(() => {
     document.querySelector(".test-selfVideo")!.append(document.querySelectorAll(".test-horizontalCover")[1]);
@@ -189,7 +201,7 @@ test("stops with the affected episode when stale responses repeatedly undo compl
   t.after(() => rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, "cover.png");
   await writeFile(file, Buffer.from(image.split(",")[1]!, "base64"));
-  const page = await browser.newPage();
+  const page = await coverTestPage(browser);
   await page.setContent(card(false, false, 7));
   await page.evaluate(({ image, placeholder }) => {
     document.querySelectorAll<HTMLElement>(".test-replaceCover").forEach(button => {

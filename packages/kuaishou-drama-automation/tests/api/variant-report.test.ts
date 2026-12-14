@@ -9,6 +9,34 @@ import type { KuaishouDramaHttpClient } from "../../src/api/http-client.js";
 import { KuaishouDramaVariantFailures } from "../../src/automation/variant-results.js";
 import type { KuaishouDramaPublishVariant } from "../../src/shared/types.js";
 
+test("reports a failed Baidu share check without blaming the AI service", async () => {
+  const cause = new Error("没有进入分享文件列表。提取尝试=0；重新打开=2；页面路径=/s/1example；"
+    + "页面文本=HTTP ERROR 404；原分享链接只读复查（未登录）HTTP 404");
+  const failure = new KuaishouDramaVariantFailures([], [{
+    variant: { kind: "ad-unlock", title: "测试剧", saleMode: "观看广告解锁", episodePriceRanges: [] },
+    error: new Error("快手上传素材准备失败", { cause }),
+  }]);
+  let report = "";
+  await reportKuaishouDramaTaskErrorApi({
+    client: {
+      async post(_path, body) {
+        report = (body as { errorMessage: string }).errorMessage;
+        return { code: 0, data: true } as never;
+      },
+    },
+    accountTaskId: 12,
+    workerId: "worker-test",
+    attemptCount: 3,
+    failStage: "UPLOAD_FILE",
+    errorMessage: formatAutomationErrorReport(failure),
+  });
+  assert.match(report, /快手上传素材准备失败[\s\S]*百度网盘没有进入分享文件列表[\s\S]*未登录复查原分享链接返回 HTTP 404/);
+  assert.match(report, /核对链接和提取码/);
+  assert.match(report, /广告版1“测试剧”[\s\S]*KUAISHOU_DRAMA_PUBLISH_VARIANTS_FAILED/);
+  assert.doesNotMatch(report, /模型|配置|已过期|已删除|1example/);
+  assert.equal(formatAutomationErrorReport(report), report);
+});
+
 test("reports every failed version without truncation or suppressing a closed version tab", async () => {
   const failures = Array.from({ length: 8 }, (_, index) => ({
     variant: {

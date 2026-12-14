@@ -17,6 +17,7 @@ import {
   launchBaiduDramaBrowserContext,
 } from "../automation/browser-session.js";
 import { runBaiduDramaPublishTask } from "../automation/publish-runner.js";
+import { BaiduDramaAlreadyExistsError, checkBaiduDramaTitle } from "../automation/existing-playlet.js";
 import { BAIDU_DRAMA_CREATE_URL, BAIDU_DRAMA_LOGIN_URL } from "../shared/constants.js";
 import {
   cleanupOldBaiduDramaLogFiles,
@@ -110,7 +111,9 @@ async function runPublishTaskWithPageRefreshRetry(
 }
 
 function failStage(error: unknown): BaiduDramaTaskFailStage {
+  if (error instanceof BaiduDramaAlreadyExistsError) return "OTHER";
   const message = errorMessage(error);
+  if (message.startsWith("BAIDU_DRAMA_LOOKUP_FAILED:")) return "RECOGNIZE_RESULT";
   if (/LOGIN/i.test(message)) return "LOGIN";
   if (/FILE|UPLOAD|VIDEO|COVER|POSTER|文件|上传|视频|封面|海报/i.test(message))
     return "UPLOAD_FILE";
@@ -121,7 +124,7 @@ function failStage(error: unknown): BaiduDramaTaskFailStage {
   return "OTHER";
 }
 
-async function runTask(
+export async function runBaiduDramaTask(
   basePage: Page,
   task: ClaimedBaiduDramaTask,
   options: BaiduDramaRuntimeOptions,
@@ -142,6 +145,9 @@ async function runTask(
   const taskPage = await basePage.context().newPage();
   let baiduNetdiskResource: unknown;
   try {
+    log(options, `[baidu-drama] 正在核对百度账号下是否已存在《${task.playlet.title}》`,
+      { accountTaskId: task.accountTaskId }, "task");
+    await checkBaiduDramaTitle(taskPage, task.playlet.title);
     log(
       options,
       "[baidu-drama] 任务资源准备开始：检查百度网盘与本地剧集、封面文件",
@@ -192,7 +198,7 @@ async function runTask(
       fallbackMessage: "百度任务提交失败，未获取到具体错误原因",
     });
     const stage = failStage(error);
-    const diagnostics = await captureAutomationFailureDiagnostics({
+    const diagnostics = error instanceof BaiduDramaAlreadyExistsError ? undefined : await captureAutomationFailureDiagnostics({
       platform: "baidu-drama",
       error,
       page: taskPage,
@@ -299,7 +305,7 @@ export async function startBaiduDramaRuntime(
         runtimeError = undefined;
         if (task) {
           statusMessage = `正在处理：${task.originalTitle}`;
-          const dailyPublishLimitReached = await runTask(page, task, options, (value) => {
+          const dailyPublishLimitReached = await runBaiduDramaTask(page, task, options, (value) => {
             lastTask = value;
           });
           if (dailyPublishLimitReached) {

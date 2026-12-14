@@ -82,8 +82,56 @@ test("keeps structured AI provider rejection details and the SDK fallback status
   ), { cause: fallback });
   const report = formatAutomationErrorReport(error);
   assert.match(report, /HTTP 400[\s\S]*服务返回：size must be at least 3686400 pixels；InvalidParameter；size/);
-  assert.match(report, /根因：服务地址或模型不存在（HTTP 404）[\s\S]*服务返回：status code \(no body\)/);
+  assert.match(report, /根因：未找到请求的资源（HTTP 404）[\s\S]*服务返回：status code \(no body\)/);
   assert.equal(formatAutomationErrorReport(report), report);
+});
+
+test("keeps probe status separate from download failure and explicit share rejection", () => {
+  for (const status of [200, 302, 403, 404, 500]) {
+    const report = formatAutomationErrorReport("没有进入分享文件列表。原分享链接只读复查（未登录）HTTP " + status);
+    assert.ok(report.includes("未登录复查原分享链接返回 HTTP " + status));
+    assert.equal(formatAutomationErrorReport(report), report);
+    assert.doesNotMatch(report, /模型|已过期|已删除|服务请求失败/);
+  }
+  assert.match(formatAutomationErrorReport("分享链接不可用：分享文件已过期"), /分享文件已过期/);
+  assert.match(formatAutomationErrorReport("百度网盘接口 HTTP 404：\/share\/list；method=GET"), /百度网盘接口请求失败.*HTTP 404/);
+});
+
+test("identifies downloads and platform requests without guessing a model or leaking URL parameters", () => {
+  for (const [prefix, description] of [
+    ["KUAISHOU_DRAMA_ASSET_DOWNLOAD_FAILED:", "快手素材下载"],
+    ["IQIYI_DRAMA_ASSET_DOWNLOAD_FAILED:", "爱奇艺素材下载"],
+    ["TENCENT_HUOLONG_DRAMA_ASSET_DOWNLOAD_FAILED:", "腾讯火龙漫剧素材下载"],
+    ["DOUYIN_DRAMA_MATERIAL_DOWNLOAD_FAILED:", "抖音素材下载"],
+    ["BAIDU_DRAMA_MATERIAL_DOWNLOAD_FAILED:", "百度素材下载"],
+    ["MEITUAN_ASSET_DOWNLOAD_FAILED:", "美团素材下载"],
+    ["TAOBAO_DRAMA_RANK_IMAGE_DOWNLOAD_FAILED:", "淘宝短剧榜单图片下载"],
+    ["DRAMA_AI_IMAGE_DOWNLOAD_FAILED:", "AI 生成图片下载"],
+    ["[remote-file-download-failed]", "远程素材下载"],
+    ["Failed to download asset:", "素材下载"],
+    ["获取拼多多主播列表失败：", "获取拼多多主播列表失败"],
+    ["视频号剧集统计数据请求失败：", "视频号剧集统计数据请求失败"],
+  ]) {
+    const report = formatAutomationErrorReport(prefix + " HTTP 404: https://example.org/a?pwd=SECRET_URL_TOKEN");
+    assert.ok(report.includes(description), report);
+    assert.match(report, /HTTP 404/);
+    assert.doesNotMatch(report, /模型|服务配置|SECRET|pwd=/);
+    assert.equal(formatAutomationErrorReport(report), report);
+  }
+  assert.match(formatAutomationErrorReport("WEIBO_DRAMA_ACCOUNT_CONFIG_REQUEST_FAILED: status=401"), /微博账号配置请求失败.*HTTP 401/);
+  assert.match(formatAutomationErrorReport("TAOBAO_DRAMA_COVER_DOWNLOAD_FAILED: status=404"), /淘宝短剧封面下载失败.*HTTP 404/);
+  assert.doesNotMatch(formatAutomationErrorReport("KUAISHOU_DRAMA_EXISTING_STATUS_UNKNOWN: title=测试; status=404"), /HTTP|模型/);
+});
+
+test("ordinary HTTP failures never infer API keys, quota or a missing model", () => {
+  for (const status of [400, 401, 403, 404, 422, 429, 503]) {
+    const report = formatAutomationErrorReport("HTTP " + status);
+    assert.ok(report.includes("HTTP " + status));
+    assert.doesNotMatch(report, /API Key|额度|模型|服务配置/);
+  }
+  assert.doesNotMatch(formatAutomationErrorReport("Unauthorized"), /API Key/);
+  assert.doesNotMatch(formatAutomationErrorReport("HTTP 200; invalid response"), /请求失败（HTTP 200）/);
+  assert.match(formatAutomationErrorReport("DRAMA_AI_IMAGE_GENERATION_FAILED: HTTP 404; model_not_found"), /服务返回：model_not_found/);
 });
 
 test("keeps plain text, truncated JSON and empty AI provider responses", () => {

@@ -98,6 +98,11 @@ export type AutomationErrorReportOptions = {
 };
 
 const errorCodeDescriptions: Readonly<Record<string, string>> = {
+  "remote-file-download-failed": "远程素材下载失败",
+  TAOBAO_DRAMA_RANK_IMAGE_DOWNLOAD_FAILED: "淘宝短剧榜单图片下载失败",
+  TAOBAO_DRAMA_COVER_DOWNLOAD_FAILED: "淘宝短剧封面下载失败",
+  TAOBAO_DRAMA_COST_MATERIAL_DOWNLOAD_FAILED: "淘宝短剧成本材料下载失败",
+  TAOBAO_MTOP_REQUEST_FAILED: "淘宝平台接口请求失败",
   DRAMA_AI_API_KEY_REQUIRED: "请先配置 AI 服务 API Key",
   DRAMA_AI_BASE_URL_REQUIRED: "请先配置 AI 服务地址",
   DRAMA_AI_IMAGE_DATA_URL_INVALID: "AI 图片数据格式无效",
@@ -164,10 +169,12 @@ const platformCodePrefixes: ReadonlyArray<readonly [string, string]> = [
   ["BAIDU_DRAMA_", "百度"],
   ["WECHAT_DRAMA_", "微信视频号"],
   ["QQ_DRAMA_", "QQ"],
+  ["WEIBO_DRAMA_", "微博"],
   ["MEITUAN_", "美团"],
 ];
 
 const codeSuffixDescriptions: ReadonlyArray<readonly [RegExp, string]> = [
+  [/API_REQUEST_FAILED$/, "接口请求失败"],
   [/ACCOUNT_CONFIG_REQUEST_FAILED$/, "账号配置请求失败"],
   [/ACCOUNT_CONFIG_RESPONSE_DATA_REQUIRED$/, "账号配置接口未返回有效数据"],
   [/ACCOUNT_TASK_CLAIM_FAILED$|TASK_CLAIM_FAILED$/, "领取提交任务失败"],
@@ -296,6 +303,8 @@ function primitiveErrorValue(value: unknown): string {
 function sanitizeErrorMessage(message: string): string {
   return message
     .replace(ansiEscapePattern, "")
+    // Keep signed URLs and share tokens out of both user reports and error-code matching.
+    .replace(/https?:\/\/[^\s；，。）」"']+\?[^\s；，。）」"']*/gi, "[链接已隐藏]")
     .split(/\nCall log:|\n=+ logs =+/i)[0]
     .replace(/\n\s*-\s*waiting for[\s\S]*$/i, "")
     .replace(/\r\n?/g, "\n")
@@ -331,18 +340,18 @@ function translateErrorMessage(message: string): string {
     if (actionableMessage) return actionableMessage;
     const description = describeErrorCode(code);
     if (description) {
-      return detail ? `${description}：${translateTechnicalDetail(detail, code.startsWith("DRAMA_AI_"))}` : description;
+      return detail ? `${description}：${translateTechnicalDetail(detail, code)}` : description;
     }
     const platform = platformForErrorCode(code);
     if (detail) {
       return `${platform ? `${platform}任务执行失败` : "任务执行失败"}：${translateTechnicalDetail(
-        detail,
+        detail, code,
       )}`;
     }
     return platform ? `${platform}任务执行失败` : "任务执行失败";
   }
 
-  const translated = translateTechnicalDetail(message, true);
+  const translated = translateTechnicalDetail(message);
   return translated.startsWith("技术信息：") ? `任务执行失败，${translated}` : translated;
 }
 
@@ -525,7 +534,7 @@ function platformForErrorCode(code: string): string | undefined {
   return platformCodePrefixes.find(([prefix]) => code.startsWith(prefix))?.[1];
 }
 
-function translateTechnicalDetail(detail: string, preserveHttpDetail = false): string {
+function translateTechnicalDetail(detail: string, code = ""): string {
   const normalized = detail.trim();
   if (!normalized) return "";
   if (/versionResults|成功版本需包含对应\s*coverUrl|新版快手成功回报/.test(normalized)) {
@@ -534,6 +543,17 @@ function translateTechnicalDetail(detail: string, preserveHttpDetail = false): s
   }
   if (/不是可用百度网盘 CDP|百度网盘 CDP 核心页面不可用/.test(normalized)) {
     return translateActionableError("BAIDU_NETDISK_CLIENT_RESTART_REQUIRED", "")!;
+  }
+  // This probe is anonymous. Its status alone cannot explain why the client failed.
+  if (normalized.includes("百度网盘没有进入分享文件列表")) return normalized;
+  if (/没有进入分享文件列表|原分享链接只读复查/.test(normalized)) {
+    const probe = normalized.match(/原分享链接只读复查（未登录）HTTP\s*(\d{3})/i)?.[1];
+    const result = probe ? `。未登录复查原分享链接返回 HTTP ${probe}` : "";
+    const state = normalized.split("页面文本=")[0].match(
+      /(?:提取尝试|重新打开)=\d+|readyState=(?:loading|interactive|complete)|(?:needsCode|hasShareMetadata)=(?:true|false)/g,
+    );
+    return `百度网盘没有进入分享文件列表${result}。\n处理建议：请在浏览器打开任务中的原分享链接，核对链接和提取码是否完整，确认能看到文件列表后再重试。`
+      + (state ? `\n技术信息：${state.join("；")}` : "");
   }
   if (
     /Target (?:page, context or browser|page|context|browser) has been closed|Target closed/i.test(
@@ -547,21 +567,33 @@ function translateTechnicalDetail(detail: string, preserveHttpDetail = false): s
     const milliseconds = timeout[1] ?? timeout[2];
     return `页面或服务响应超时（等待 ${humanDuration(milliseconds)}），请检查网络和当前页面后重试`;
   }
+  // A bare status field can also be an audit state or upload progress.
+  const requestStatus = /(?:REQUEST|DOWNLOAD|REPORT|CLAIM)_FAILED$/.test(code)
+    ? normalized.match(/\bstatus[=: ]+([45]\d{2})\b/i)?.[1] : undefined;
   const httpStatus =
-    normalized.match(/\bHTTP\s*(\d{3})\b/i)?.[1] ??
-    normalized.match(/\b(?:status|statusCode)[=: ]+(\d{3})\b/i)?.[1];
+    normalized.match(/\bHTTP\s*([45]\d{2})\b/i)?.[1] ??
+    normalized.match(/\bstatusCode[=: ]+([45]\d{2})\b/i)?.[1] ?? requestStatus;
   if (httpStatus) {
-    const summary = httpFailureMessage(Number(httpStatus));
-    const response = normalized.replace(/^.*?\bHTTP\s*\d{3}\b\s*[;:：,-]?\s*/i, "");
-    const reason = preserveHttpDetail && response !== normalized ? providerErrorDetail(response) : "";
+    if (normalized.includes(`（HTTP ${httpStatus}）`)) return normalized;
+    const aiRequest = /^DRAMA_AI_IMAGE_(GENERATION|BATCH)_FAILED$/.test(code);
+    const summary = httpFailureMessage(Number(httpStatus), aiRequest);
+    if (/百度网盘(?:上传)?接口/.test(normalized)) return `百度网盘接口请求失败：${summary}`;
+    if (/^Failed to download asset/i.test(normalized)) return `素材下载失败：${summary}`;
+    if (httpStatus === "404" && /DOWNLOAD_FAILED$|^remote-file-download-failed$/.test(code)) {
+      return `${summary}。\n处理建议：请核对任务中的素材链接，确认可以打开并下载对应文件。`;
+    }
+    const operation = normalized.match(/^([\p{Script=Han} ]{2,40}(?:失败|上传|下载|请求))[:：\s]+HTTP/u)?.[1];
+    if (operation) return `${operation}：${summary}`;
+    const response = normalized.match(/^HTTP\s*[45]\d{2}\b\s*[;:：,-]?\s*([\s\S]*)/i)?.[1];
+    const reason = response && (aiRequest || !code) ? providerErrorDetail(response) : "";
     return reason ? `${summary}；服务返回：${reason}` : summary;
   }
-  if (/incorrect api key|invalid api key|unauthorized|authentication failed/i.test(normalized)) {
+  if (/incorrect api key|invalid api key/i.test(normalized)) {
     return "服务鉴权失败，请检查 API Key 是否正确且有效";
   }
-  if (/rate limit|too many requests|insufficient_quota|quota exceeded/i.test(normalized)) {
-    return "服务调用频率或额度已达上限，请稍后重试并检查账户额度";
-  }
+  if (/unauthorized|authentication failed/i.test(normalized)) return "身份验证未通过，请检查登录或授权状态";
+  if (/rate limit|too many requests/i.test(normalized)) return "请求过于频繁，请稍后重试";
+  if (/insufficient_quota|quota exceeded/i.test(normalized)) return "服务提示额度不足，请检查账户额度";
   if (
     /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|network error|socket hang up/i.test(normalized)
   ) {
@@ -611,14 +643,16 @@ function providerErrorDetail(response: string): string {
   return response;
 }
 
-function httpFailureMessage(status: number): string {
+function httpFailureMessage(status: number, aiRequest: boolean): string {
   if (status === 400 || status === 422)
-    return `服务拒绝了请求（HTTP ${status}），请检查模型及请求参数`;
-  if (status === 401) return "服务鉴权失败（HTTP 401），请检查 API Key";
-  if (status === 403) return "服务拒绝访问（HTTP 403），请检查账号权限或可用额度";
-  if (status === 404) return "服务地址或模型不存在（HTTP 404），请检查服务配置";
+    return `服务拒绝了请求（HTTP ${status}），请检查请求参数`;
+  if (status === 401) return aiRequest
+    ? "服务鉴权失败（HTTP 401），请检查 API Key"
+    : "身份验证未通过（HTTP 401），请检查登录或授权状态";
+  if (status === 403) return "服务拒绝访问（HTTP 403），请检查访问权限";
+  if (status === 404) return "未找到请求的资源（HTTP 404）";
   if (status === 408 || status === 504) return `服务响应超时（HTTP ${status}），请稍后重试`;
-  if (status === 429) return "服务调用过于频繁或额度不足（HTTP 429），请稍后重试";
+  if (status === 429) return "请求受到频率限制（HTTP 429），请稍后重试";
   if (status >= 500) return `服务暂时不可用（HTTP ${status}），请稍后重试`;
   return `服务请求失败（HTTP ${status}）`;
 }

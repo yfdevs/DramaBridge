@@ -93,18 +93,21 @@ function taskMonitor() {
       const current = taskMonitor();
       await seedUnconfirmedClaims("taobao-drama", executions().list(readConfig().apiBaseUrl), current, record => executions().save(record));
     },
-    onResolved: identity => {
+    onResolved: (identity, reason) => {
       for (const record of executions().list(identity.apiBaseUrl, identity.accountId)) {
+        if (["reported", "released", "claim-rejected"].includes(record.phase)) continue;
         if (record.taskId !== identity.taskId || record.workerId !== identity.workerId || record.attemptCount !== identity.attemptCount) continue;
-        executions().save({ ...record, phase: "released", updatedAt: new Date().toISOString(), errorMessage: "定时巡检确认后台任务已结束或领取归属已变更，解除旧领取记录" });
+        executions().save({ ...record, phase: "released", updatedAt: new Date().toISOString(),
+          ...(reason === "reset" ? { report: undefined, errorMessage: undefined }
+            : { errorMessage: "后台任务已结束或领取归属已变更，解除旧领取记录" }) });
       }
     },
-    onReported: (identity, success) => {
+    onReported: identity => {
       for (const record of executions().list(identity.apiBaseUrl, identity.accountId)) {
+        if (["reported", "released", "claim-rejected"].includes(record.phase)) continue;
         if (record.taskId !== identity.taskId || record.workerId !== identity.workerId || record.attemptCount !== identity.attemptCount) continue;
-        executions().save({ ...record, phase: "reported", updatedAt: new Date().toISOString(),
-          report: { taskId: identity.taskId, workerId: identity.workerId, attemptCount: identity.attemptCount, success,
-            ...(!success && { failStage: "OTHER" as const, errorMessage: "任务领取后连续4小时无进展，定时巡检已清理并上报失败" }) },
+        executions().save({ ...record, phase: "reported", updatedAt: new Date().toISOString(), errorMessage: undefined,
+          report: { taskId: identity.taskId, workerId: identity.workerId, attemptCount: identity.attemptCount, success: true },
         });
       }
     },

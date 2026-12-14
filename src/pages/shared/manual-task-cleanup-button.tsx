@@ -18,10 +18,14 @@ export function ManualTaskCleanupButton({ onCleanup, onComplete, disabled }: {
         toast.info("任务清理正在进行，请稍后再试");
         return;
       }
-      const handled = result.failed + result.succeeded + result.released;
-      const message = handled ? `已处理 ${handled} 个超时任务` : "暂无需要清理的超时任务";
-      if (result.errors) toast.warning(`清理完成，${result.errors} 项处理失败`);
-      else toast.success(message);
+      const message = [
+        result.reset && `已重置 ${result.reset} 个任务`,
+        result.succeeded && `已补报成功 ${result.succeeded} 个`,
+        result.released && `已解除 ${result.released} 条旧领取记录`,
+        result.errors && `${result.errors} 项待重试`,
+      ].filter(Boolean).join("，");
+      if (result.errors) toast.warning(message);
+      else toast.success(message || "暂无需要清理的超时任务");
       await onComplete();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error));
@@ -29,7 +33,7 @@ export function ManualTaskCleanupButton({ onCleanup, onComplete, disabled }: {
   };
   return (
     <Button size="sm" variant="outline" disabled={disabled || processing} aria-busy={processing}
-      title="检查该平台全部账号和电脑领取的任务，清理连续4小时无变化的超时任务"
+      title="检查该平台全部账号和电脑领取的任务，将连续4小时无进展的任务重置为待领取"
       onClick={() => void cleanup()}>
       {processing ? "正在清理…" : "清理超时任务"}
     </Button>

@@ -46,6 +46,18 @@ async function claim(workerId = "machine-1-process-1", store = memoryExecutionSt
 }
 function failure(error: unknown) { return Promise.resolve({ stage: "OTHER" as const, message: String(error) }); }
 
+test("a watchdog cancellation leaves the reset to the monitor without queueing a failure", async () => {
+  const { task, store } = await claim();
+  const result = await executeTaobaoClaimedTask({
+    store, task,
+    publish: async () => { throw new Error("STALE_TASK_NO_PROGRESS"); },
+    failure: async () => assert.fail("no normal failure callback during reset"),
+    resultJson: () => ({}),
+  });
+  assert.equal(result.expired, true);
+  assert.equal(store.get(task.executionId)?.report, undefined);
+});
+
 test("two workers race on the same stale candidate; only the successful claimant may publish", async () => {
   const server = backend();
   const stores = [memoryExecutionStore(), memoryExecutionStore()];
