@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -73,7 +73,7 @@ else:
           executable: string;
           inherited: Record<string, string>;
         };
-        assert.equal(path.normalize(inspected.executable), path.normalize(managed));
+        assert.equal(await realpath(inspected.executable), await realpath(managed));
         assert.deepEqual(inspected.inherited, {});
         await runtime.start(options);
         assert.equal(runtime.status().running, true);
@@ -83,7 +83,7 @@ else:
             .at(-1)!
             .slice(4),
         );
-        assert.equal(path.normalize(launched.executable), path.normalize(managed));
+        assert.equal(await realpath(launched.executable), await realpath(managed));
         assert.deepEqual(launched.inherited, {});
         await runtime.stop();
       }

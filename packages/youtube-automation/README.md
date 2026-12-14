@@ -32,7 +32,7 @@ DramaBridge 的独立 YouTube 平台。复用 `drama-vox` 的 Python 下载、�
 
 任务列表、详情和账号授权状态可直接读取已有本地数据库，无需启动 Python 或处理队列；新增授权和执行任务仍需启动服务。
 
-配置页的“检查环境”无需启动服务即可检查 Python 版本、依赖及应用自带的 FFmpeg/FFprobe。未就绪时拒绝创建任务。macOS 当前使用 CPU 分离；未声明或验证 MPS 加速。YouTube 上传依赖账号授权、API 配额和可用网络。
+配置页的“检查环境”无需启动服务即可检查 Python 版本、依赖及应用自带的 FFmpeg/FFprobe。未就绪时拒绝创建任务。Apple Silicon macOS 自动实测 MPS 算子后用于人声分离；算子不支持或推理失败时回退 CPU。视频转码和静音压缩优先实测 Apple VideoToolbox，失败回退 CPU，日志显示实际设备/编码器。原本可以直接复制的画面继续免转码。YouTube 上传依赖账号授权、API 配额和可用网络。
 
 ## 边界与存储
 
@@ -46,7 +46,7 @@ DramaBridge 的独立 YouTube 平台。复用 `drama-vox` 的 Python 下载、�
 
 ## 源码来源与验证
 
-上游为本机 `../drama-vox`，版本及原始文件校验和见 `python/UPSTREAM.json`。桌面入口为新增的 `desktop_bridge.py`；人声设备选择改为自动探测 CUDA/XPU、回退 CPU，线程数从 CPU 数量派生；授权回调页面改为返回 DramaBridge。
+上游为本机 `../drama-vox`，版本及原始文件校验和见 `python/UPSTREAM.json`。桌面入口为新增的 `desktop_bridge.py`；人声设备选择改为自动探测 MPS/CUDA/XPU、回退 CPU，线程数从 CPU 数量派生；授权回调页面改为返回 DramaBridge。
 
 执行 `pnpm youtube-drama:check`、`pnpm youtube-drama:build`、`pnpm youtube-drama:test`。`tests/electron/youtube-bridge-smoke.test.ts` 检查实际 Electron 页面、配置 IPC、Python 生命周期和自带 FFmpeg 路径。桥接测试不调用真实百度下载、模型推理或 Google 上传；这些需要用户环境及授权后验证。
 

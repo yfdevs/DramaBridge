@@ -83,12 +83,31 @@ function stagingFfmpegPath() {
 
 async function validateFfmpegExecutable(filePath, label) {
   await access(filePath);
+  if (targetPlatform.platform === "darwin") await assertMacArm64(filePath);
   const output = await runExecutable(filePath, ["-version"]);
   if (!/^ffmpeg version\b/im.test(output)) {
     throw new Error(`${label} did not return a valid FFmpeg version: ${filePath}`);
   }
   const { size } = await stat(filePath);
   console.log(`Validated ${label}: ${filePath} (${size} bytes).`);
+}
+
+async function assertMacArm64(filePath) {
+  // A directory called arm64 does not guarantee the binary inside is native.
+  const architectures = (await runExecutable("/usr/bin/lipo", ["-archs", filePath])).trim();
+  if (architectures !== "arm64") throw new Error(`Expected native ARM64 binary, got ${architectures}: ${filePath}`);
+}
+
+async function stageMacFfprobe() {
+  if (targetPlatform.platform !== "darwin") return;
+  const load = createRequire(path.join(stagingDir, "package.json"));
+  const native = path.join(path.dirname(load.resolve("@ffprobe-installer/darwin-arm64/package.json")), "ffprobe");
+  await assertMacArm64(native);
+  // Also replace the legacy package's incorrectly labelled Intel probe so any
+  // third-party consumers of that package remain native in the installed app.
+  const legacy = path.join(stagingDir, "node_modules", "ffprobe-static", "bin", "darwin", "arm64", "ffprobe");
+  await mkdir(path.dirname(legacy), { recursive: true });
+  await cp(native, legacy);
 }
 
 async function previousPackagedFfmpegPaths() {
@@ -209,7 +228,8 @@ async function validatePackagedNativeModules(version) {
     '(async () => {',
     'const path = require("node:path")',
     'const load = require("node:module").createRequire(path.join(process.argv[1], "package.json"))',
-    'const probe = load("ffprobe-static").path.replace("app.asar", "app.asar.unpacked")',
+    'const probe = (process.platform === "darwin" ? path.join(path.dirname(load.resolve("@ffprobe-installer/darwin-arm64/package.json")), "ffprobe") : load("ffprobe-static").path).replace("app.asar", "app.asar.unpacked")',
+    'if (process.platform === "darwin") { for (const binary of [probe, load("ffprobe-static").path.replace("app.asar", "app.asar.unpacked"), load("ffmpeg-static").replace("app.asar", "app.asar.unpacked")]) { if (require("node:child_process").execFileSync("/usr/bin/lipo", ["-archs", binary], {encoding:"utf8"}).trim() !== "arm64") throw new Error("Non-ARM64 media binary: " + binary) } }',
     'const probeVersion = require("node:child_process").execFileSync(probe, ["-version"], { encoding: "utf8", windowsHide: true })',
     'if (!probeVersion.startsWith("ffprobe version")) throw new Error("Invalid packaged ffprobe")',
     'const Database = load("better-sqlite3")',
@@ -235,10 +255,10 @@ async function validatePackagedNativeModules(version) {
     'console.log("Canvas check passed")',
     'load("write-file-atomic")._getTmpname("runtime-check")',
     'console.log("Atomic write check passed")',
-    // Native worker pools can keep this one-shot Electron/Node probe alive.
-    // Every awaited operation has finished before success is reported.
-    'process.exit(0)',
-    '})().catch(error => { console.error(error); process.exit(1) })',
+    // Let Node run native addon cleanup hooks. A forced process.exit() after
+    // ONNX release aborts on macOS while its native mutexes are being destroyed.
+    'if (process.platform === "darwin") process.exitCode = 0; else process.exit(0)',
+    '})().catch(error => { console.error(error); if (process.platform === "darwin") process.exitCode = 1; else process.exit(1) })',
   ].join(";\n");
   await runExecutable(packaged.executable, [
     "-e", source, path.join(packaged.resources, "app.asar"),
@@ -445,6 +465,7 @@ async function prepareRuntimeDependencies(target, electronDist) {
     },
   });
 
+  await stageMacFfprobe();
   await Promise.all([
     stageValidatedFfmpeg(sourceFfmpeg),
     trimStagedNativeBinaries("ffprobe-static/bin", targetPlatform.platform === "win32" ? "ffprobe.exe" : "ffprobe"),
