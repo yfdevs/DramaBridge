@@ -205,6 +205,7 @@ export async function startKuaishouDramaRuntime(
   log(options, "[kuaishou-drama] starting browser");
   context = await openKuaishouBrowserContext(userDataDir, {
     credentialStatePath: options.credentialStatePath,
+    onWarning: message => log(options, `[warn] ${message}`),
     onError: error => log(options, `[kuaishou-drama] 登录凭证保存失败：${error instanceof Error ? error.message : String(error)}`),
     headless: options.config?.browser?.headless ?? false,
     slowMo: options.config?.browser?.slowMo ?? 0,

@@ -1,10 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+test("a broken credential snapshot does not close the browser or erase the persistent login", { timeout: 30_000 }, async () => {
+  process.env.PLAYWRIGHT_BROWSERS_PATH ??= fileURLToPath(new URL("../../../../.cache/playwright-browsers", import.meta.url));
+  const { openKuaishouBrowserContext } = await import("../../src/automation/shared-browser.js");
+  const root = await mkdtemp(path.join(tmpdir(), "kuaishou-broken-login-"));
+  const profile = path.join(root, "profile");
+  const credentialStatePath = path.join(root, "storage-state.json");
+  const options = { headless: true, channel: "chromium" };
+  const warnings: string[] = [];
+  const contexts: Awaited<ReturnType<typeof openKuaishouBrowserContext>>[] = [];
+  try {
+    const initial = await openKuaishouBrowserContext(profile, options);
+    contexts.push(initial);
+    await initial.addCookies([{ name: "login", value: "keep", url: "https://example.test", expires: Date.now() / 1000 + 86400 }]);
+    await initial.close();
+    const broken = "W-private-content";
+    await writeFile(credentialStatePath, broken);
+    const restartOptions = { ...options, credentialStatePath, onWarning: (message: string) => warnings.push(message) };
+    const recovered = await openKuaishouBrowserContext(profile, restartOptions);
+    contexts.push(recovered);
+    assert.equal(recovered.browser()?.isConnected(), true);
+    assert.ok((await recovered.cookies()).some(cookie => cookie.name === "login" && cookie.value === "keep"));
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /已备份/);
+    assert.doesNotMatch(warnings[0], /private/);
+    const backup = (await readdir(root)).find(name => name.startsWith("storage-state.json.") && name.endsWith(".bak"));
+    assert.ok(backup);
+    assert.equal(await readFile(path.join(root, backup), "utf8"), broken);
+    await recovered.close();
+    const saved = JSON.parse(await readFile(credentialStatePath, "utf8"));
+    assert.ok(saved.cookies.some((cookie: { value: string }) => cookie.value === "keep"));
+    const reopened = await openKuaishouBrowserContext(profile, restartOptions);
+    contexts.push(reopened);
+    assert.equal(warnings.length, 1);
+  } finally {
+    await Promise.all(contexts.map(context => context.close().catch(() => undefined)));
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test("instance and sync share live login, save updated credentials and close only their own tabs", { timeout: 30_000 }, async () => {
   process.env.PLAYWRIGHT_BROWSERS_PATH ??= fileURLToPath(new URL("../../../../.cache/playwright-browsers", import.meta.url));

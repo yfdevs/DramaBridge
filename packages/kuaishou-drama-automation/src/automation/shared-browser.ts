@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
 import type { BrowserContext, Page } from "playwright";
+import { z } from "zod";
 
 type Entry = {
   context: BrowserContext;
@@ -16,18 +17,57 @@ type Entry = {
 const sessions = new Map<string, Promise<Entry>>();
 const writes = new Map<string, Promise<void>>();
 
+// Keep additional Playwright fields such as partitionKey and IndexedDB data.
+const credentialSnapshot = z.object({
+  cookies: z.array(z.looseObject({
+    name: z.string(), value: z.string(), domain: z.string(), path: z.string(),
+    expires: z.number(), httpOnly: z.boolean(), secure: z.boolean(),
+    sameSite: z.enum(["Strict", "Lax", "None"]),
+  })),
+  origins: z.array(z.looseObject({
+    origin: z.string(),
+    localStorage: z.array(z.object({ name: z.string(), value: z.string() })),
+  })),
+});
+
+async function readCredentialSnapshot(file: string, onWarning?: (message: string) => void) {
+  let stored: string;
+  try {
+    stored = await readFile(file, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return undefined;
+    throw new Error(`无法读取快手登录文件 ${path.basename(file)}（${code}），请检查账号目录权限和文件占用情况。`, { cause: error });
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored.replace(/^\uFEFF/, ""));
+  } catch (error) {
+    // SyntaxError messages can contain parts of the credentials.
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const snapshot = credentialSnapshot.safeParse(parsed);
+  if (snapshot.success) return snapshot.data;
+
+  const backup = `${file}.corrupt-${randomUUID()}.bak`;
+  try {
+    await rename(file, backup);
+  } catch (error) {
+    throw new Error(`快手登录文件 ${path.basename(file)} 已损坏，无法备份。请检查账号目录权限和文件占用情况。`, { cause: error });
+  }
+  onWarning?.(`快手登录文件已损坏，原文件已备份为 ${path.basename(backup)}。将继续使用浏览器的登录状态，如提示登录请重新登录。`);
+  return undefined;
+}
+
 /** Credentials are runtime artifacts, written atomically and serially per account. */
-export async function persistKuaishouCredentials(context: BrowserContext, file: string) {
+export async function persistKuaishouCredentials(context: BrowserContext, file: string, onWarning?: (message: string) => void) {
   const previous = writes.get(file) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(async () => {
     // storageState opens a visible temporary tab for every previously visited
     // origin without a live page (including login redirects). Never use it in
     // the background saver. The persistent profile already retains IndexedDB.
-    const stored = await readFile(file, "utf8").catch(error => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    });
-    const previousState = stored ? JSON.parse(stored) as Awaited<ReturnType<BrowserContext["storageState"]>> : undefined;
+    const previousState = await readCredentialSnapshot(file, onWarning);
     const origins = new Map((previousState?.origins ?? []).map(origin => [origin.origin, origin]));
     for (const page of context.pages()) {
       if (page.isClosed() || !/^https?:/.test(page.url())) continue;
@@ -56,6 +96,7 @@ export async function openKuaishouBrowserContext(userDataDir: string, options: {
   headless?: boolean;
   slowMo?: number;
   channel?: string;
+  onWarning?: (message: string) => void;
   onError?: (error: unknown) => void;
 } = {}): Promise<BrowserContext> {
   const absolute = path.resolve(userDataDir);
@@ -68,12 +109,8 @@ export async function openKuaishouBrowserContext(userDataDir: string, options: {
         try {
           // Migrate older snapshot-only sessions without replacing a populated profile.
           if (options.credentialStatePath) {
-            const stored = await readFile(options.credentialStatePath, "utf8").catch(error => {
-              if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-              throw error;
-            });
-            if (stored) {
-              const snapshot = JSON.parse(stored) as Awaited<ReturnType<BrowserContext["storageState"]>>;
+            const snapshot = await readCredentialSnapshot(options.credentialStatePath, options.onWarning);
+            if (snapshot) {
               const current = await context.cookies();
               if (!current.length) await context.setStorageState(snapshot);
               else {
@@ -90,7 +127,7 @@ export async function openKuaishouBrowserContext(userDataDir: string, options: {
             }
           }
           const entry: Entry = { context, users: 0, closed: false, credentialStatePath: options.credentialStatePath,
-            flush: async () => { if (entry.credentialStatePath && !entry.closed) await persistKuaishouCredentials(context, entry.credentialStatePath); },
+            flush: async () => { if (entry.credentialStatePath && !entry.closed) await persistKuaishouCredentials(context, entry.credentialStatePath, options.onWarning); },
             dispose: () => undefined };
           let saving: Promise<void> | undefined;
           const save = () => {

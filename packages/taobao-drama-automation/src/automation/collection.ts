@@ -1,13 +1,11 @@
 import { fillTaobaoGuaranteePlan } from "./guarantee-plan.js";
 import type { Locator, Page, Response } from "playwright";
-import { TAOBAO_DRAMA_FIXED_FIELDS, TAOBAO_DRAMA_HOME_URL, TAOBAO_DRAMA_LOGIN_URL, TAOBAO_DRAMA_MIN_SETTLE_MS } from "../shared/constants.js";
+import { TAOBAO_DRAMA_FIXED_FIELDS, TAOBAO_DRAMA_HOME_URL, TAOBAO_DRAMA_LOGIN_URL } from "../shared/constants.js";
 import { errorLog, log } from "../shared/logger.js";
 import type { TaobaoCollectionMetadata, TaobaoDramaRuntimeOptions } from "../shared/types.js";
-import { isTaobaoCreatorSuccessNavigation, waitForTaobaoPage } from "./browser-session.js";
-import {
-  runWithTaobaoVerificationRetry,
-  waitForTaobaoHumanVerification,
-} from "./human-verification.js";
+import { waitForTaobaoPage } from "./browser-session.js";
+import { runWithTaobaoVerificationRetry } from "./human-verification.js";
+import { submitTaobaoCollection, type VerifyCollection } from "./collection-submit.js";
 
 const exactFieldContainerClasses = ["next-form-item", "ant-form-item", "tbd-form-item", "semi-form-field"];
 const fieldControlPredicate =
@@ -476,52 +474,13 @@ export async function uploadTaobaoCostConfigMaterial(page: Page, file: string, o
   }
 }
 
-async function validationMessages(page: Page) {
-  const messages = (await page.locator(validationSelector).allInnerTexts().catch(() => []))
-    .map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
-  if (await page.locator("[aria-invalid='true']:visible").count().catch(() => 0)) {
-    messages.push("存在未通过校验的字段");
-  }
-  return [...new Set(messages)];
-}
-
-export function isTaobaoCollectionCreateSuccessSignal(state: {
-  navigated: boolean;
-  successMessageVisible: boolean;
-  createButtonVisible: boolean;
-  settlePeriodComplete: boolean;
-}) {
-  return state.navigated || state.successMessageVisible ||
-    (state.settlePeriodComplete && !state.createButtonVisible);
-}
-
-export function shouldRetryTaobaoCollectionCreate(state: {
-  success: boolean;
-  alreadyRetried: boolean;
-  settlePeriodComplete: boolean;
-  createButtonVisible: boolean;
-  createButtonEnabled: boolean;
-}) {
-  return !state.success && !state.alreadyRetried && state.settlePeriodComplete &&
-    state.createButtonVisible && state.createButtonEnabled;
-}
-
-async function createSucceeded(page: Page, createButton: Locator, clickedAt: number) {
-  return isTaobaoCollectionCreateSuccessSignal({
-    navigated: isTaobaoCreatorSuccessNavigation(page.url(), "collection"),
-    successMessageVisible: await page.getByText(/创建成功|合集创建成功|已创建/)
-      .filter({ visible: true }).first().isVisible().catch(() => false),
-    createButtonVisible: await createButton.isVisible().catch(() => false),
-    settlePeriodComplete: Date.now() - clickedAt >= TAOBAO_DRAMA_MIN_SETTLE_MS,
-  });
-}
-
 export async function fillAndCreateTaobaoCollection(
   page: Page,
   task: TaobaoCollectionMetadata,
   coverFile: string,
   costConfigImage: string,
   options: TaobaoDramaRuntimeOptions,
+  verify: VerifyCollection,
 ) {
   log(options, "[taobao-drama] 开始填写合集必填信息", {
     title: task.title,
@@ -532,14 +491,13 @@ export async function fillAndCreateTaobaoCollection(
   const runStep = async <T>(
     label: string,
     action: () => Promise<T>,
-    retryAfterSuccessfulVerification = true,
   ) => {
     log(options, `[taobao-drama] 合集表单：开始${label}`);
     const startedAt = Date.now();
     const heartbeat = setInterval(() => log(options,
       `[taobao-drama] 合集表单：${label}仍在等待，已等待${Math.floor((Date.now() - startedAt) / 1_000)}秒`), 15_000);
     try {
-      const result = await runWithTaobaoVerificationRetry(page, options, action, label, retryAfterSuccessfulVerification);
+      const result = await runWithTaobaoVerificationRetry(page, options, action, label);
       log(options, `[taobao-drama] 合集表单：完成${label}`);
       return result;
     } catch (error) {
@@ -603,57 +561,5 @@ export async function fillAndCreateTaobaoCollection(
 
   await runStep("填写新热剧保底计划", () => fillTaobaoGuaranteePlan(page, task));
 
-  const createButton = page.getByRole("button", { name: /^\s*(?:确认创建|创建合集|创建)\s*$/ })
-    .filter({ visible: true }).last();
-  await createButton.waitFor({ state: "visible", timeout: 30_000 });
-  const confirmDialog = page
-    .locator(".next-dialog:visible, .ant-modal:visible, .semi-modal:visible, [role='dialog']:visible")
-    .filter({ hasText: /创建/ }).last();
-  const clickCreate = async () => {
-    await options.onSubmitCheckpoint?.({ kind: "collection", state: "submitting" });
-    await createButton.click({ timeout: 30_000 });
-    let submittedAt = Date.now();
-    if (await confirmDialog.isVisible({ timeout: 2_000 }).catch(() => false)) {
-      await confirmDialog.getByRole("button", { name: /^\s*(?:确认创建|确定|确认)\s*$/ })
-        .filter({ visible: true }).last().click({ timeout: 30_000 });
-      submittedAt = Date.now();
-    }
-    return submittedAt;
-  };
-  let clickedAt = await runStep("创建合集", clickCreate, false);
-  log(options, "[taobao-drama] 已点击创建合集，进入至少10秒结算期");
-  let success = false;
-  let retriedCreate = false;
-  let deadline = clickedAt + 60_000;
-  while (Date.now() < deadline) {
-    deadline += await waitForTaobaoHumanVerification(page, options);
-    const validation = await validationMessages(page);
-    if (validation.length) {
-      await options.onSubmitCheckpoint?.({ kind: "collection", state: "rejected" });
-      await page.waitForTimeout(Math.max(0, TAOBAO_DRAMA_MIN_SETTLE_MS - (Date.now() - clickedAt)));
-      throw new Error(`TAOBAO_DRAMA_COLLECTION_FORM_INVALID: ${validation.join("；")}`);
-    }
-    success ||= await createSucceeded(page, createButton, clickedAt);
-    if (success && Date.now() - clickedAt >= TAOBAO_DRAMA_MIN_SETTLE_MS) break;
-    const settlePeriodComplete = Date.now() - clickedAt >= TAOBAO_DRAMA_MIN_SETTLE_MS;
-    if (shouldRetryTaobaoCollectionCreate({
-      success,
-      alreadyRetried: retriedCreate,
-      settlePeriodComplete,
-      createButtonVisible: await createButton.isVisible().catch(() => false),
-      createButtonEnabled: await createButton.isEnabled().catch(() => false),
-    })) {
-      retriedCreate = true;
-      clickedAt = await runStep("再次确认创建合集", clickCreate, false);
-      deadline = clickedAt + 60_000;
-      log(options, "[taobao-drama] 创建按钮仍可用，已补点一次并重新进入结算期");
-      continue;
-    }
-    await page.waitForTimeout(250);
-  }
-  if (!success) throw new Error("TAOBAO_DRAMA_COLLECTION_CREATE_RESULT_NOT_RECOGNIZED");
-  const remaining = TAOBAO_DRAMA_MIN_SETTLE_MS - (Date.now() - clickedAt);
-  if (remaining > 0) await page.waitForTimeout(remaining);
-  await options.onSubmitCheckpoint?.({ kind: "collection", state: "confirmed" });
-  log(options, "[taobao-drama] 合集创建成功且10秒结算期完成");
+  return submitTaobaoCollection(page, options, verify, validationSelector);
 }

@@ -52,7 +52,7 @@ export async function saveCredentialState(
     return;
   }
 
-  await persistKuaishouCredentials(context, options.credentialStatePath);
+  await persistKuaishouCredentials(context, options.credentialStatePath, message => runtimeLogger(options).warn(message));
   log(options, `[kuaishou-drama] credential snapshot saved: ${options.credentialStatePath}`);
 }
 

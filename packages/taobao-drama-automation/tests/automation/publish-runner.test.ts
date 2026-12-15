@@ -90,6 +90,28 @@ test("a collection query failure cannot fall back to creating a duplicate collec
   await assert.rejects(findExistingTaobaoCollectionPlan(context, "兽语少年勇夺珍宝", 127, {}), /LOGIN_TOKEN_REQUIRED/);
 });
 
+test("checks the receipt ID directly or reconciles a unique title, always validating the episode count", async () => {
+  const calls: string[] = [];
+  const detail = { collectionInfo: { collectionId: 123, title: "新合集", episodeCount: 2, contentCount: 0, contentIds: [] } };
+  const context = {
+    cookies: async () => [{ name: "_m_h5_tk", value: "token_1999999999999" }],
+    request: { get: async (url: string) => {
+      const isDetail = url.includes("collection.detail");
+      calls.push(isDetail ? "detail" : "list");
+      return { ok: () => true, text: async () => JSON.stringify({ ret: ["SUCCESS"], data: {
+        model: isDetail ? detail : { data: [detail], totalCount: 1, pageIndex: 1, pageCount: 1 },
+      } }) };
+    } },
+  } as unknown as BrowserContext;
+  const verify = (id?: string, count = 2) => findExistingTaobaoCollectionPlan(context, "新合集", count, {}, { collectionId: id });
+  assert.equal((await verify("123"))?.collectionId, "123");
+  assert.deepEqual(calls, ["detail"]);
+  assert.deepEqual((await verify())?.missingEpisodeNumbers, [1, 2]);
+  assert.deepEqual(calls, ["detail", "list", "detail"]);
+  await assert.rejects(verify("124"), /DETAIL_ID_MISMATCH/);
+  await assert.rejects(verify("123", 3), /登记总集数/);
+});
+
 test("a full collection finishes without navigation, downloads, AI or another upload", async () => {
   const detail = { collectionInfo: { collectionId: 1, title: "完整剧", episodeCount: 2, contentCount: 2, contentIds: [11, 12] },
     contentCards: [1, 2].map((episode) => ({ baseInfo: { id: episode + 10, collectionId: 1, title: `第${episode}集|简介` } })) };

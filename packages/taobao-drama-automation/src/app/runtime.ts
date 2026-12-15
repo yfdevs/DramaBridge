@@ -40,6 +40,7 @@ export function taobaoDownloadInfrastructurePauseReason(error: unknown): string 
 
 export function classifyTaobaoDramaFailStage(error: unknown): TaobaoDramaTaskFailStage {
   const message = errorMessage(error);
+  if (/^TAOBAO_DRAMA_COLLECTION_CREATE_(REJECTED|RESULT_NOT_RECOGNIZED)/.test(message)) return "SUBMIT";
   if (/TAOBAO_DRAMA_CONTENT_TAG_|TAOBAO_DRAMA_VIDEO_DESCRIPTION_/.test(message)) return "FILL_FORM";
   if (/TAOBAO_COLLECTION_SESSION_RECOVERY_FAILED|FAIL_SYS_SESSION_EXPIRED|LOGIN|登录|校验/i.test(message)) return "LOGIN";
   if (/FIELD|TEXTBOX|SELECT|COLLECTION_FORM|CONTENT_TAG|字段|表单|内容标签/i.test(message)) return "FILL_FORM";

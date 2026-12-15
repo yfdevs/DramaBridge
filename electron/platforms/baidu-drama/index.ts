@@ -1,6 +1,6 @@
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
-import { app } from "electron";
+import { app, net } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { randomUUID } from "node:crypto";
@@ -454,6 +454,7 @@ async function startAccountRuntime(selectedAccountIds: string[], canClaimTask: (
       const paths = storagePaths(config, accountProfileName);
       ensureStorageDirectories(paths);
       const runtime = await startBaiduDramaRuntime({
+        fetchCdnScript: (url: string, init: RequestInit) => net.fetch(url, init),
         workerId: await getBaiduWorkerId(() => {
           const saved = getStore().get("installationId");
           if (saved) return saved;

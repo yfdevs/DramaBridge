@@ -164,6 +164,19 @@ test("ownership rejection stops automatic retries, and old-round callbacks canno
   await assert.rejects(reportTaobaoAccountTaskApi({ apiBaseUrl, report: store.get(task.executionId)!.report!, client: server.client }), TaobaoApiBusinessError);
 });
 
+test("only a rejected collection creation may produce a failure report after clicking", async () => {
+  for (const rejected of [false, true]) {
+    const { task, store } = await claim();
+    const outcome = await executeTaobaoClaimedTask({ store, task, publish: async checkpoint => {
+      checkpoint({ kind: "collection", state: "submitting" });
+      if (rejected) checkpoint({ kind: "collection", state: "rejected" });
+      throw new Error(rejected ? "淘宝明确拒绝" : "未收到创建结果");
+    }, failure, resultJson: () => ({}) });
+    assert.equal(outcome.record.phase, rejected ? "report-pending" : "review-required");
+    assert.equal(outcome.record.report?.success, rejected ? false : undefined);
+  }
+});
+
 test("submit uncertainty and partial multi-batch success require review and never create a failure report", async () => {
   for (const partial of [false, true]) {
     const { task, store } = await claim();

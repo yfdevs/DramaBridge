@@ -356,6 +356,12 @@ function translateErrorMessage(message: string): string {
 }
 
 function translateActionableError(code: string, detail: string): string | undefined {
+  if (code === "TAOBAO_DRAMA_COLLECTION_CREATE_REJECTED") {
+    return `淘宝未通过合集创建请求。\n淘宝返回：${detail}\n处理建议：请按淘宝提示核对合集资料。`;
+  }
+  if (code === "TAOBAO_DRAMA_COLLECTION_CREATE_RESULT_NOT_RECOGNIZED") {
+    return `淘宝合集创建结果待核实，未重复提交。\n${detail}\n处理建议：请在淘宝合集管理中核对剧名、合集 ID 和集数。`;
+  }
   if (code === "TAOBAO_DRAMA_COST_MATERIAL_SESSION_EXPIRED") {
     return "淘宝成本材料上传签名会话未恢复，本账号已暂停领单。\n原因：" + detail
       + "\n处理建议：在该账号的淘宝浏览器完成登录，重启该账号服务后重试任务。";

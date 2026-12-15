@@ -54,7 +54,10 @@ export function registerKuaishouAccountSyncHandlers(options: {
       const sessions = new Map<string, Awaited<ReturnType<typeof runtime.openKuaishouAccountSync>>>();
       close = async () => { await Promise.all([...sessions.values()].map(session => session.close())); };
       for (const account of accounts) {
-        const session = await runtime.openKuaishouAccountSync(account);
+        const session = await runtime.openKuaishouAccountSync({
+          ...account,
+          onWarning: message => logMain("warn", `快手账号同步（${account.accountName}）${message}`),
+        });
         sessions.set(account.accountId, session);
         session.context.on("close", () => {
           if (!state.running) return;

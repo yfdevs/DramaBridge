@@ -40,15 +40,22 @@ export function syncHistoryLabels(response: unknown): string[] {
   });
 }
 
-export async function openKuaishouAccountSync(options: { credentialStatePath: string; userDataDir: string }) {
-  const context = await openKuaishouBrowserContext(options.userDataDir, { credentialStatePath: options.credentialStatePath });
+export async function openKuaishouAccountSync(options: {
+  credentialStatePath: string;
+  userDataDir: string;
+  onWarning?: (message: string) => void;
+}) {
+  const context = await openKuaishouBrowserContext(options.userDataDir, {
+    credentialStatePath: options.credentialStatePath,
+    onWarning: options.onWarning,
+  });
   try {
     const idle = context.pages()[0] ?? await context.newPage();
     await idle.goto("https://kdj.kuaishou.com/home/content/content-management", { waitUntil: "domcontentloaded", timeout: 60_000 });
     await idle.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => undefined);
     // Keep the login page available even with no previous credentials. Task tabs
     // can report login-required while the user signs in on this shared profile.
-    await persistKuaishouCredentials(context, options.credentialStatePath);
+    await persistKuaishouCredentials(context, options.credentialStatePath, options.onWarning);
     return { context, close: () => context.close(), isConnected: () => context.browser()?.isConnected() !== false };
   } catch (error) { await context.close(); throw error; }
 }

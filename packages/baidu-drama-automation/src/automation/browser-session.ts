@@ -5,6 +5,7 @@ import type { BrowserContext, Page } from "playwright";
 import { BAIDU_DRAMA_CREATE_URL, BAIDU_DRAMA_LOGIN_URL } from "../shared/constants.js";
 import { log, warn } from "../shared/logger.js";
 import type { BaiduDramaLoginState, BaiduDramaRuntimeOptions } from "../shared/types.js";
+import { baiduCdnBrowserArgs } from "./cdn.js";
 
 type BaiduDramaTitleWindow = Window & {
   __baiduDramaFixedTitle?: string;
@@ -84,7 +85,7 @@ export async function launchBaiduDramaBrowserContext(
   options: BaiduDramaRuntimeOptions,
 ) {
   const context = await launchPlatformBrowserContext(userDataDir, {
-    args: ["--disable-blink-features=AutomationControlled"],
+    args: ["--disable-blink-features=AutomationControlled", ...await baiduCdnBrowserArgs(options)],
     extraHTTPHeaders: { "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" },
     headless: options.config?.browser?.headless ?? false,
     ignoreDefaultArgs: ["--enable-automation"],

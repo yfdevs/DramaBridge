@@ -130,6 +130,7 @@ export type BaiduDramaRuntimeOptions = {
   logRetentionDays?: number;
   baiduAccountId?: string;
   baiduAccountName?: string;
+  fetchCdnScript?: (url: string, init: RequestInit) => Promise<Response>;
   apiConfig?: BaiduDramaApiConfig;
   localEpisodeVideoRoot?: string;
   baiduNetdiskDownloadRetryAttempts?: number;

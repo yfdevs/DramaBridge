@@ -8,12 +8,13 @@ import path from "node:path";
 import { TAOBAO_DRAMA_FIXED_FIELDS } from "../../src/shared/constants.js";
 import { taobaoEpisodeBatchPagePlan } from "../../src/shared/constants.js";
 import { requestTaobaoMtop, verifyTaobaoCollectionSession } from "../../src/api/collection-list.js";
+import { parseCollectionReceipt, submitTaobaoCollection } from "../../src/automation/collection-submit.js";
 import { waitForTaobaoPage } from "../../src/automation/browser-session.js";
 
 const workspaceRoot = path.resolve(import.meta.dirname, "../../../../");
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(workspaceRoot, ".cache/playwright-browsers");
 
-const [{ chromium }, { fillAndCreateTaobaoCollection, isTaobaoCollectionCreateSuccessSignal, selectFieldValue, selectTaobaoDramaCollectionTags, shouldRetryTaobaoCollectionCreate, uploadTaobaoCollectionCover, uploadTaobaoCostConfigMaterial }] = await Promise.all([
+const [{ chromium }, { fillAndCreateTaobaoCollection, selectFieldValue, selectTaobaoDramaCollectionTags, uploadTaobaoCollectionCover, uploadTaobaoCostConfigMaterial }] = await Promise.all([
   import("playwright"),
   import("../../src/automation/collection.js"),
 ]);
@@ -77,6 +78,8 @@ test("waits for asynchronously mounted collection dropdown options", async () =>
   } finally { await page.close(); }
 });
 
+const verifiedPlan = { collectionId: "123", title: "新版备案验证", episodeCount: 3, uploadedEpisodeNumbers: [], missingEpisodeNumbers: [1, 2, 3] };
+
 for (const prefix of ["next", "tbd"]) {
   test(`creates with the ${prefix} filing form and keeps the page through the submit settle period`, { timeout: 25_000 }, async () => {
     const page = await browser.newPage();
@@ -122,7 +125,7 @@ for (const prefix of ["next", "tbd"]) {
         mainActors: prefix === "next" ? "程远、林悦" : "  ",
       }, path.join(workspaceRoot, "public/taobao.png"), path.join(workspaceRoot, "public/taobao.png"), {
         onSubmitCheckpoint: checkpoint => { checkpoints.push({ state: checkpoint.state, at: Date.now() }); },
-      });
+      }, async () => verifiedPlan);
       assert.equal(await page.evaluate("window.submitCount"), 1);
       assert.equal(await page.locator("#text-0").inputValue(), "明星说（北京）科技有限公司");
       assert.equal(await page.locator("#text-4").inputValue(), prefix === "next" ? "程远、林悦" : "杨爱平");
@@ -243,39 +246,12 @@ test("uses Yang Aiping for Taobao collection people fields", () => {
   assert.equal(TAOBAO_DRAMA_FIXED_FIELDS.productionCompany, "明星说（北京）科技有限公司");
 });
 
-test("recognizes a missing collection-create button after the settle period", () => {
-  assert.equal(isTaobaoCollectionCreateSuccessSignal({
-    navigated: false,
-    successMessageVisible: false,
-    createButtonVisible: false,
-    settlePeriodComplete: true,
-  }), true);
-  assert.equal(isTaobaoCollectionCreateSuccessSignal({
-    navigated: false,
-    successMessageVisible: false,
-    createButtonVisible: false,
-    settlePeriodComplete: false,
-  }), false);
-  assert.equal(isTaobaoCollectionCreateSuccessSignal({
-    navigated: false,
-    successMessageVisible: false,
-    createButtonVisible: true,
-    settlePeriodComplete: true,
-  }), false);
-});
-
-test("retries collection creation only once when the button remains usable", () => {
-  const retryable = {
-    success: false,
-    alreadyRetried: false,
-    settlePeriodComplete: true,
-    createButtonVisible: true,
-    createButtonEnabled: true,
-  };
-  assert.equal(shouldRetryTaobaoCollectionCreate(retryable), true);
-  assert.equal(shouldRetryTaobaoCollectionCreate({ ...retryable, alreadyRetried: true }), false);
-  assert.equal(shouldRetryTaobaoCollectionCreate({ ...retryable, createButtonEnabled: false }), false);
-  assert.equal(shouldRetryTaobaoCollectionCreate({ ...retryable, settlePeriodComplete: false }), false);
+test("reads business status separately from transport success", () => {
+  assert.deepEqual(parseCollectionReceipt('cb({"ret":["SUCCESS::ok"],"data":{"fail":false,"model":"123"}})'), { id: "123" });
+  assert.deepEqual(parseCollectionReceipt('{"data":{"model":{"collectionId":123}}}'), { id: "123" });
+  assert.deepEqual(parseCollectionReceipt('{"ret":["SUCCESS::ok"],"data":{"fail":true,"errorMsg":"备案材料不全"}}'), { rejection: "备案材料不全" });
+  assert.equal(parseCollectionReceipt('{"ret":["FAIL_SYS_TOKEN_EXPIRED::expired"]}').rejection, undefined);
+  assert.equal(parseCollectionReceipt('{"ret":["SUCCESS::ok"],"data":{"model":true}}').id, undefined);
 });
 
 test("fills a Fusion Next textbox without mistaking its label wrapper for the form item", async () => {
@@ -300,7 +276,7 @@ test("fills a Fusion Next textbox without mistaking its label wrapper for the fo
         shortDramaType: "AI动漫短剧",
         shortDramaTags: ["3D漫"],
         audience: "男",
-      }, "unused-cover.jpg", "unused-cost.png", {}),
+      }, "unused-cover.jpg", "unused-cost.png", {}, async () => assert.fail()),
       /TAOBAO_DRAMA_FIELD_NOT_FOUND: labels=合集类型/u,
     );
     assert.equal(await page.locator("#collection-title").inputValue(), "测试短剧");
@@ -587,7 +563,7 @@ for (const persistent of [false, true]) {
       await page.goto("https://creator.guanghe.taobao.com/page/unify/collect-create");
       await assert.rejects(fillAndCreateTaobaoCollection(page, {
         title: "蹭饭的同事", summary: "简介", episodeCount: 58, shortDramaType: "AI动漫短剧", shortDramaTags: [], audience: "男",
-      }, path.join(workspaceRoot, "public/taobao.png"), "", {}), persistent
+      }, path.join(workspaceRoot, "public/taobao.png"), "", {}, async () => assert.fail()), persistent
         ? /COVER_IMAGE_INFO_FAILED.*获取图片信息失败.*HTTP 503/
         : /FIELD_NOT_FOUND: labels=备案类型/);
       assert.equal(loads, 2);
@@ -740,3 +716,80 @@ test("uses the creator SDK for the original read and verifies the same detail be
     assert.equal(await task.locator("input").inputValue(), "草稿");
   } finally { await context.close(); }
 });
+test("collection submission handles overlays, delayed confirmation, rejections and list reconciliation",
+  { timeout: 35_000, concurrency: true }, async t => {
+    await Promise.all(["receipt", "rejected", "toast", "pending", "invalid", "disappeared"].map(scenario =>
+      t.test(scenario, async () => {
+        const page = await browser.newPage();
+        const checkpoints: string[] = [];
+        let lookups = 0;
+        let requests = 0;
+        try {
+          await page.route("**/*", route => {
+            if (route.request().url().includes("collection.create/")) {
+              requests++;
+              const data = scenario === "rejected" ? { fail: true, errorMsg: "备案材料与剧名不一致" } : { fail: false, model: "123" };
+              return route.fulfill({ json: { ret: ["SUCCESS::调用成功"], data } });
+            }
+            return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+              <button id="create">确认创建</button>
+              <div class="PendantWrapper_example scenario-widget" style="position:fixed;inset:0;z-index:100000">
+                <img style="width:100%;height:100%;pointer-events:auto">
+              </div>
+              <div role="dialog" hidden>确认创建合集？<button id="ok">确定</button></div>
+              <script>
+                window.clicks = 0;
+                const send = () => fetch('/h5/mtop.taobao.gcm.collection.create/1.0/', { method: 'POST' });
+                const scenario = '${scenario}';
+                create.onclick = () => {
+                  window.clicks++;
+                  if (scenario === "receipt") setTimeout(() => { ok.parentNode.hidden = false }, 450);
+                  if (scenario === "rejected") send();
+                  if (scenario === "toast") {
+                    const msg = document.createElement("div");
+                    msg.className = "tbd-message-error";
+                    msg.textContent = "作品暂不支持该类型";
+                    document.body.append(msg);
+                    setTimeout(() => msg.remove(), 60);
+                  }
+                  if (scenario === "invalid") create.insertAdjacentHTML("afterend", '<div class="field">请填写集数</div>');
+                  if (scenario === "disappeared") create.remove();
+                };
+                ok.onclick = () => { window.finalClick = Date.now(); ok.parentNode.hidden = true; send() };
+              </script>` });
+          });
+          await page.goto("https://creator.guanghe.taobao.com/page/unify/collect-create");
+          assert.equal(await page.locator("#create").innerText(), "确认创建");
+          assert.equal(await page.evaluate(() => document.elementFromPoint(20, 16)?.tagName), "IMG");
+          const before = Date.now();
+          const result = submitTaobaoCollection(page, {
+            onSubmitCheckpoint: checkpoint => { checkpoints.push(checkpoint.state); },
+          }, async id => {
+            lookups++;
+            if (scenario === "disappeared") throw new Error("同名合集无法确认");
+            if (scenario === "pending" && lookups === 1) return;
+            if (scenario === "toast") return;
+            assert.equal(id, scenario === "receipt" ? "123" : undefined);
+            return verifiedPlan;
+          }, ".field:visible");
+          if (scenario === "rejected" || scenario === "invalid") {
+            await assert.rejects(result, scenario === "rejected" ? /CREATE_REJECTED: 备案材料与剧名不一致/ : /FORM_INVALID: 请填写集数/);
+            assert.deepEqual(checkpoints, ["submitting", "rejected"]);
+            assert.equal(lookups, 0);
+          } else if (scenario === "toast" || scenario === "disappeared") {
+            await assert.rejects(result, scenario === "toast" ? /淘宝页面提示：作品暂不支持该类型/ : /同名合集无法确认/);
+            assert.deepEqual(checkpoints, ["submitting"]);
+          } else {
+            assert.equal((await result).collectionId, "123");
+            assert.deepEqual(checkpoints, ["submitting", "confirmed"]);
+            assert.equal(lookups, scenario === "pending" ? 2 : 1);
+          }
+          assert.ok(Date.now() - before >= 10_000);
+          if (scenario === "receipt") assert.ok(await page.evaluate("Date.now() - window.finalClick >= 10000"));
+          assert.equal(requests, ["receipt", "rejected"].includes(scenario) ? 1 : 0);
+          assert.equal(await page.evaluate("window.clicks"), 1);
+          assert.equal(await page.locator(".scenario-widget img").evaluate(el => getComputedStyle(el).pointerEvents), "auto");
+          assert.equal(page.listenerCount("response"), 0);
+        } finally { await page.close(); }
+      })));
+  });

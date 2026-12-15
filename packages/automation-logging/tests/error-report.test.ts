@@ -187,6 +187,14 @@ test("explains a Baidu cover upload that never becomes confirmable", () => {
   assert.match(report, /错误码：BAIDU_DRAMA_COVER_CONFIRM_NOT_READY/);
 });
 
+test("keeps Taobao collection rejection and uncertain receipt diagnostics distinct", () => {
+  const rejected = formatAutomationErrorReport("TAOBAO_DRAMA_COLLECTION_CREATE_REJECTED: 备案材料不完整");
+  assert.match(rejected, /淘宝返回：备案材料不完整/);
+  const pending = formatAutomationErrorReport("TAOBAO_DRAMA_COLLECTION_CREATE_RESULT_NOT_RECOGNIZED: 创建接口返回 HTTP 503");
+  assert.match(pending, /创建结果待核实，未重复提交[\s\S]*创建接口返回 HTTP 503/);
+  assert.doesNotMatch(pending, /淘宝未通过|重试|模型/);
+});
+
 test("explains a Taobao video rejection without suggesting a retry", () => {
   const report = formatAutomationErrorReport(
     "TAOBAO_DRAMA_VIDEO_UPLOAD_REJECTED: 上传失败 上传视频的宽高是720x1280不符合要求，视频宽高均要大于1080 我知道了",
