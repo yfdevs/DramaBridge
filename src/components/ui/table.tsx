@@ -2,11 +2,16 @@ import * as React from "react"
 import { cn } from "cn"
 import { OverflowText } from "./overflow-text"
 
-function Table({ className, containerClassName, stickyActions = false, ...props }: React.ComponentProps<"table"> & { containerClassName?: string; stickyActions?: boolean }) {
+function Table({ className, containerClassName, containerRef, stickyActions = false, ...props }: React.ComponentProps<"table"> & {
+  containerClassName?: string
+  containerRef?: React.Ref<HTMLDivElement>
+  stickyActions?: boolean
+}) {
   return (
     <div
+      ref={containerRef}
       data-slot="table-container"
-      className={cn("@container relative w-full min-w-0 max-w-full overflow-x-auto bg-background", containerClassName)}
+      className={cn("@container relative w-full min-h-0 min-w-0 max-w-full grow overflow-auto bg-background", containerClassName)}
     >
       <table
         data-slot="table"
@@ -21,7 +26,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      className={className}
       {...props}
     />
   )
@@ -31,7 +36,7 @@ function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
   return (
     <tbody
       data-slot="table-body"
-      className={cn("[&_tr:last-child]:border-0", className)}
+      className={className}
       {...props}
     />
   )
@@ -55,7 +60,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b motion-safe:transition-colors",
+        "motion-safe:transition-colors",
         className
       )}
       {...props}
@@ -67,8 +72,9 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       data-slot="table-head"
+      scope="col"
       className={cn(
-        "h-8 px-2 py-1 text-left align-middle text-xs font-medium whitespace-nowrap text-muted-foreground [&:has([role=checkbox])]:pr-0",
+        "px-2 py-1 text-left align-middle font-normal whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}

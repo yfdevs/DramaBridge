@@ -22,6 +22,13 @@ export const youtubeModeLabels: Record<string, string> = {
 
 export const youtubeActiveStatuses = ["downloading", "processing", "uploading", "waiting"];
 
+export function youtubeProgressTone(status: string, running: boolean) {
+  if (status === "completed") return "complete";
+  if (status === "failed") return "failed";
+  if (!running || !["downloading", "processing", "uploading"].includes(status)) return "paused";
+  return "active";
+}
+
 export function YoutubeTaskStatus({ status, reason, running=true }: { status: string; reason?: string | null;running?:boolean }) {
   const needsService=!running&&(youtubeActiveStatuses.includes(status)||status==="queued");
   const color =

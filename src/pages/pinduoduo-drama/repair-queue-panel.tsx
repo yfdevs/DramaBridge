@@ -1,3 +1,4 @@
+import { StateView } from "@/components/ui/state-view";
 import { RepairReplayLink } from "./repair-replay-link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -102,7 +103,11 @@ function TaskChecks({
           {done} / {rows.length} 阶段
         </span>
       </div>
-      <Progress aria-label="本集阶段进度" value={(done / rows.length) * 100} />
+      <Progress
+        aria-label="本集阶段进度"
+        value={(done / rows.length) * 100}
+        tone={rows.some((row) => row.status === "failed") ? "failed" : !running && done < rows.length ? "paused" : undefined}
+      />
       <ol aria-label="本集处理阶段" className="grid gap-3 @2xl:grid-flow-col @2xl:auto-cols-fr">
         {rows.map((row) => {
           const Icon =
@@ -328,7 +333,7 @@ export function RepairQueuePanel({
                     </span>
                   </DropdownMenuCheckboxItem>
                 ))}
-                {!accounts.length && <p className="p-2 text-xs">暂无可用账号</p>}
+                {!accounts.length && <StateView size="inline" variant="account" title="暂无可用账号" />}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>

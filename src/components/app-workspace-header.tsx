@@ -21,30 +21,36 @@ export function AppWorkspaceHeader() {
   const tool = toolNavigation.find((item) => item.route === route);
   if (route === "app/updates") return null;
   return (
-    <header className={cn(
-      "flex shrink-0 items-center gap-1.5 border-b border-border/60 bg-sidebar px-2 font-workspace [&_[data-slot=button]]:text-xs [&_[data-slot=tabs-list][data-orientation=horizontal]]:h-7 [&_[data-slot=tabs-trigger]]:px-2 [&_[data-slot=tabs-trigger]]:text-xs",
-      route === "app/config" ? "@container min-h-10 flex-wrap py-1" : "h-10",
-    )}>
-      {route === "app/config" && <h1 className="shrink-0 text-xs font-medium whitespace-nowrap">全局配置</h1>}
-      {tool && route !== "tools/video-separation" && route !== "tools/jianying" && <h1 className="text-xs font-medium">{tool.title}</h1>}
-      {!route.startsWith("app/") && !tool && (
-        <Tabs value={route} className="shrink-0">
-          <TabsList aria-label="当前平台页面" activateOnFocus={false}>
-            {pages.map((page) => (
-              <TabsTrigger
-                key={page.route}
-                value={page.route}
-                nativeButton={false}
-                render={<NavLink to={routePath(page.route)} />}
-              >
-                {page.title}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+    <header
+      className={cn(
+        "workspace-header flex shrink-0 items-center gap-2 bg-sidebar font-workspace [&_[data-slot=button]]:text-xs",
+        route === "app/config" && "@container flex-wrap",
       )}
-      {(route === "tools/jianying" || route === "tools/video-separation") && <WorkspaceNavigationHost />}
-      {route === "tools/video-separation" && <Separator orientation="vertical" className="mx-2 h-5 data-vertical:self-center" />}
+    >
+      {!route.startsWith("app/") && !tool && (
+        <div className="min-w-0 overflow-x-auto">
+          <Tabs value={route}>
+            <TabsList aria-label="当前平台页面" activateOnFocus={false}>
+              {pages.map((page) => (
+                <TabsTrigger
+                  key={page.route}
+                  value={page.route}
+                  nativeButton={false}
+                  render={<NavLink to={routePath(page.route)} />}
+                >
+                  {page.title}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        </div>
+      )}
+      {(route === "tools/jianying" || route === "tools/video-separation") && (
+        <WorkspaceNavigationHost />
+      )}
+      {route === "tools/video-separation" && (
+        <Separator orientation="vertical" className="mx-2 h-5 data-vertical:self-center" />
+      )}
       <WorkspaceActionHost fullWidth={route === "tools/video-separation"} />
     </header>
   );

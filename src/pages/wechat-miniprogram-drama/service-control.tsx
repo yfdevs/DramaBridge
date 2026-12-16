@@ -18,7 +18,7 @@ function successMessage(status: WechatMiniProgramServiceStatus) {
 }
 
 export function WechatMiniProgramServiceControlPage() {
-  const { loading, pendingAction, refreshStatus, status, toggleService } = useServiceControl({
+  const { initialLoading, loading, pendingAction, refreshStatus, status, toggleService } = useServiceControl({
     initialStatus,
     service: wechatMiniProgramService,
     successMessage,
@@ -39,6 +39,7 @@ export function WechatMiniProgramServiceControlPage() {
       onToggle={() => void toggleService()}
       beforeBrowserInstances={
         <RuntimeInstances
+          loading={initialLoading}
           controls={wechatMiniProgramService.accountControl}
           running={status.running}
           instances={status.videoAccounts.map((account) => ({

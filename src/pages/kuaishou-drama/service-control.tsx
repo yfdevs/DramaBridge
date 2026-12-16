@@ -61,21 +61,18 @@ export function KuaishouDramaServiceControlPage() {
       running={state.status.running}
       startDisabled={accountsLoading || accountsError !== null || selectedIds.length === 0}
       onToggle={() => void state.toggleService()}
+      toolbarAction={<ManualTaskCleanupButton disabled={state.loading} onCleanup={kuaishouDramaService.cleanupTasks} onComplete={() => state.refreshStatus(true)} />}
       beforeBrowserInstances={
         <AccountSelection controls={kuaishouDramaService.accountControl} runtimes={state.status.accounts}
           locked={state.loading || state.status.running}
           selection={{
-            accounts: accounts.map(account => {
-            const runtime = state.status.accounts.find(item => item.accountId === account.accountId);
-            return { ...account, runtimeLabel: runtime?.launched ? (runtime.loginState === "logged-in" ? "已登录" : runtime.loginState === "login-required" ? "等待登录" : "浏览器已打开") : undefined };
-          }),
+            accounts,
             selected: selectedIds,
             setSelected: setSelectedIds,
             fetching: accountsLoading,
             error: accountsError ?? "",
             refresh: loadAccounts,
           }}
-          actions={<ManualTaskCleanupButton disabled={state.loading} onCleanup={kuaishouDramaService.cleanupTasks} onComplete={() => state.refreshStatus(true)} />}
         />
       }
     >

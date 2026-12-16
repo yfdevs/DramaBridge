@@ -4,22 +4,35 @@ import { Progress as ProgressPrimitive } from "@base-ui/react/progress"
 import { cn } from "cn"
 import { motion, useReducedMotion, type HTMLMotionProps } from "motion/react"
 
+export const progressColors = {
+  active: "bg-linear-to-r from-cyan-400 to-blue-500",
+  complete: "bg-linear-to-r from-teal-400 to-emerald-500",
+  failed: "bg-linear-to-r from-orange-400 to-rose-500",
+  paused: "bg-muted-foreground/60",
+}
+
+type ProgressTone = keyof typeof progressColors
+
 function Progress({
   className,
   children,
   value,
+  max = 100,
+  tone = value === max ? "complete" : "active",
   ...props
-}: ProgressPrimitive.Root.Props) {
+}: ProgressPrimitive.Root.Props & { tone?: ProgressTone }) {
   return (
     <ProgressPrimitive.Root
       value={value}
+      max={max}
+      data-tone={tone}
       data-slot="progress"
       className={cn("flex flex-wrap gap-3", className)}
       {...props}
     >
       {children}
       <ProgressTrack>
-        <ProgressIndicator />
+        <ProgressIndicator tone={tone} />
       </ProgressTrack>
     </ProgressPrimitive.Root>
   )
@@ -29,7 +42,7 @@ function ProgressTrack({ className, ...props }: ProgressPrimitive.Track.Props) {
   return (
     <ProgressPrimitive.Track
       className={cn(
-        "relative flex h-1.5 w-full items-center overflow-hidden rounded-full bg-muted shadow-[inset_0_1px_2px_rgb(0_0_0/0.06)]",
+        "progress-ticks relative flex h-3 w-full items-center overflow-hidden bg-foreground/10 dark:bg-foreground/15",
         className
       )}
       data-slot="progress-track"
@@ -41,21 +54,36 @@ function ProgressTrack({ className, ...props }: ProgressPrimitive.Track.Props) {
 function ProgressIndicator({
   className,
   render,
+  tone = "active",
   ...props
-}: ProgressPrimitive.Indicator.Props) {
+}: ProgressPrimitive.Indicator.Props & { tone?: ProgressTone }) {
   const reduced = useReducedMotion()
   return (
     <ProgressPrimitive.Indicator
       data-slot="progress-indicator"
-      className={cn("relative h-full rounded-[inherit] bg-primary after:pointer-events-none after:absolute after:inset-x-0 after:top-0 after:h-px after:bg-white/20", className)}
+      className={cn("h-full", progressColors[tone], className)}
       render={render ?? ((elementProps, state) => {
         const { style, ...rest } = elementProps
         const { width, ...remainingStyle } = style ?? {}
         const unknown = state.status === "indeterminate"
-        return <motion.div {...rest as HTMLMotionProps<"div">} style={remainingStyle} initial={false}
-          animate={{width:unknown?"35%":width, x:unknown&&!reduced?["-110%","310%"]:0,opacity:unknown&&reduced?0.6:1}}
-          transition={unknown&&!reduced?{x:{duration:1.5,repeat:Infinity,ease:"easeInOut"},width:{duration:0}}:
-            {width:{duration:reduced?0:0.38,ease:[0.22,1,0.36,1]},x:{duration:0},opacity:{duration:0.2}}} />
+        const sweep = unknown && tone === "active" && !reduced
+        return (
+          <motion.div
+            {...rest as HTMLMotionProps<"div">}
+            style={remainingStyle}
+            initial={false}
+            animate={{
+              width: unknown ? (tone === "active" ? "35%" : "0%") : width,
+              x: sweep ? ["-110%", "310%"] : "0%",
+              opacity: unknown && reduced ? 0.6 : 1,
+            }}
+            transition={{
+              width: { duration: unknown || reduced ? 0 : 0.3, ease: "easeOut" },
+              x: sweep ? { duration: 1.5, repeat: Infinity, ease: "easeInOut" } : { duration: 0 },
+              opacity: { duration: 0 },
+            }}
+          />
+        )
       })}
       {...props}
     />

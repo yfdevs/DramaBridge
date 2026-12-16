@@ -2,7 +2,6 @@ import { createRoot } from "react-dom/client";
 import { useEffect } from "react";
 import {
   HashRouter,
-  Link,
   Navigate,
   Route,
   Routes,
@@ -12,8 +11,6 @@ import {
 import { Toaster } from "@/components/ui/notifications";
 import { MoonIcon, SunIcon } from "@/components/ui/solar-icons";
 
-import appLogo from "@/assets/dramabridge-logo.png";
-import youtubeMark from "@/assets/youtube-mark.svg";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -59,26 +56,6 @@ function WebNavigation() {
   );
 }
 
-function WebBrand() {
-  return (
-    <Link
-      to="/youtube-drama/service"
-      aria-label="DramaBridge & YouTube 首页"
-      className="flex shrink-0 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <img src={appLogo} alt="" width={28} height={28} className="size-7 object-contain" />
-      <span className="hidden text-sm font-semibold sm:inline">DramaBridge</span>
-      <img
-        src={youtubeMark}
-        alt="YouTube"
-        width={20}
-        height={15}
-        className="hidden h-[15px] w-5 sm:block"
-      />
-    </Link>
-  );
-}
-
 function WebRouteBehavior() {
   const { pathname } = useLocation();
   useEffect(() => {
@@ -103,7 +80,6 @@ export function YoutubeWebApp() {
               <div className="flex min-w-0 flex-1 flex-col">
                 <header className="sticky top-0 z-20 border-b bg-background">
                   <div className="mx-auto flex h-14 w-full max-w-[1440px] items-center gap-3 px-2.5 sm:gap-4">
-                    <WebBrand />
                     <WebNavigation />
                     <div className="ml-auto flex shrink-0 items-center gap-2">
                       <WorkspaceActionHost />
@@ -141,7 +117,7 @@ export function YoutubeWebApp() {
                 </a>
                 <div
                   id="youtube-web-content"
-                  className="flex min-w-0 flex-1 flex-col outline-none"
+                  className="flex h-[calc(100dvh-3.5rem-1px)] min-w-0 flex-none flex-col outline-none"
                   tabIndex={-1}
                 >
                   <WorkspacePageActivity active>

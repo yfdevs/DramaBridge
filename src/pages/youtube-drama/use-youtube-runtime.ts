@@ -29,6 +29,7 @@ export function useYoutubeRuntime() {
   const [paused, setPaused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [listErrors, setListErrors] = useState({ tasks: false, accounts: false });
   const [refreshError, setRefreshError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -52,6 +53,7 @@ export function useYoutubeRuntime() {
         next.running ? youtubeService.request<YoutubeOauth>("/api/oauth/status") : Promise.resolve(null),
       ]);
       if (sequence !== refreshSequence.current) return;
+      setListErrors({ tasks: taskResult.status === "rejected", accounts: accountResult.status === "rejected" });
       if (taskResult.status === "fulfilled") {
         const taskData = taskResult.value;
         setTasks(taskData.tasks.map(task=>({...task,payload:{...task.payload,accountName:task.payload.accountName?youtubeAccountName(task.payload.accountName):undefined}})));
@@ -68,6 +70,9 @@ export function useYoutubeRuntime() {
       const failures = [taskResult, accountResult, envResult, authResult]
         .flatMap((result,index) => result.status === "rejected" ? [`${["任务列表","账号列表","运行环境","授权状态"][index]}：${errorText(result.reason)}`] : []);
       setRefreshError(failures.length ? `部分页面数据未能更新，已保留上次记录。\n${failures.join("\n")}` : "");
+    } catch (error) {
+      if (sequence === refreshSequence.current) setListErrors({ tasks: true, accounts: true });
+      throw error;
     } finally {
       if (sequence === refreshSequence.current) setLoading(false);
     }
@@ -131,6 +136,7 @@ export function useYoutubeRuntime() {
     locked,
     error,
     refreshError,
+    listErrors,
     notice,
     run,
     refresh,

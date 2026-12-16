@@ -1,0 +1,216 @@
+.db-state-artwork {
+  @apply relative h-28 w-40 shrink-0;
+}
+.db-state-backdrop {
+  @apply pointer-events-none absolute inset-0 h-full w-full overflow-visible fill-current/5;
+}
+.db-state-satellite {
+  @apply absolute top-4 right-4 size-2 rounded-full bg-current/30;
+}
+.db-state-art-line {
+  @apply block h-1.5 w-full rounded-full bg-current/15;
+}
+.db-state-art-line-short {
+  @apply w-3/5;
+}
+.db-state-paper,
+.db-state-paper-back {
+  @apply absolute top-3 left-12 flex h-22 w-17 flex-col gap-2 rounded-xl border border-border bg-popover p-3 shadow-sm;
+}
+.db-state-paper {
+  @apply rotate-6;
+}
+.db-state-paper-back {
+  @apply -translate-x-4 -rotate-12 bg-muted;
+}
+.db-state-art-badge {
+  @apply absolute right-6 bottom-1 grid size-10 place-items-center rounded-full border-4 border-popover bg-popover shadow-sm;
+}
+.db-state-search-lens {
+  @apply absolute right-5 bottom-0 grid size-14 -rotate-12 place-items-center rounded-full bg-popover shadow-sm;
+}
+.db-state-cloud-shape {
+  @apply absolute top-2 left-14 text-primary/45;
+}
+.db-state-plug {
+  @apply absolute top-15 flex h-8 w-9 items-center justify-center gap-1 rounded-xl border border-border bg-popover shadow-sm;
+}
+.db-state-plug-left {
+  @apply left-8 -rotate-12;
+}
+.db-state-plug-right {
+  @apply right-8 rotate-12;
+}
+.db-state-plug i {
+  @apply absolute -right-2 h-1 w-2 rounded-full bg-current/40;
+}
+.db-state-plug i:first-child {
+  @apply top-2;
+}
+.db-state-plug i:last-child {
+  @apply bottom-2;
+}
+.db-state-plug-right i {
+  @apply right-auto -left-2;
+}
+.db-state-disconnect {
+  @apply absolute top-16 left-18 text-sm tracking-widest text-primary/50;
+}
+.db-state-success-ring {
+  @apply absolute top-2 left-10 size-22 rounded-full border border-dashed border-current/25;
+}
+.db-state-success-seal {
+  @apply absolute top-5 left-13 grid size-16 place-items-center rounded-full border border-border bg-popover shadow-sm;
+}
+.db-state-confetti {
+  @apply absolute h-2 w-1 rounded-full bg-current/40;
+}
+.db-state-confetti-one {
+  @apply top-5 left-8 -rotate-30;
+}
+.db-state-confetti-two {
+  @apply right-7 bottom-5 rotate-30;
+}
+.db-state-loading-orbit {
+  @apply absolute top-2 left-10 size-22 rounded-full border border-dashed border-current/20;
+}
+.db-state-loading-orbit i {
+  @apply absolute -top-1 left-10 size-2 rounded-full bg-current/60 ring-4 ring-popover;
+}
+.db-state-loading-orbit i:nth-child(2) {
+  @apply top-15 left-0 bg-current/30;
+}
+.db-state-loading-orbit i:nth-child(3) {
+  @apply top-15 left-19 bg-current/15;
+}
+.db-state-loading-core {
+  @apply absolute top-6 left-14 grid size-14 place-items-center rounded-2xl border border-border bg-popover shadow-sm;
+}
+.db-state-calendar {
+  @apply absolute top-4 left-10 h-22 w-21 -rotate-6 rounded-xl border border-border bg-popover shadow-sm;
+}
+.db-state-calendar-rings {
+  @apply absolute -top-2 left-4 flex gap-8;
+}
+.db-state-calendar-rings i {
+  @apply block h-4 w-1 rounded-full bg-current/35;
+}
+.db-state-calendar-grid {
+  @apply absolute inset-x-4 top-7 grid grid-cols-3 gap-2;
+}
+.db-state-calendar-grid i {
+  @apply block size-2 rounded bg-current/15;
+}
+.db-state-calendar-grid i:nth-child(4) {
+  @apply bg-current/40;
+}
+.db-state-server-stack {
+  @apply absolute top-3 left-8 flex w-25 flex-col gap-2;
+}
+.db-state-server-stack > div {
+  @apply flex h-6 items-center justify-between rounded-lg border border-border bg-popover px-3 shadow-sm;
+}
+.db-state-server-stack span {
+  @apply h-1 w-7 rounded-full bg-current/15;
+}
+.db-state-server-stack i {
+  @apply size-1.5 rounded-full bg-current/35;
+}
+.db-state-inbox-sheet {
+  @apply absolute top-2 left-14 flex h-18 w-14 -rotate-6 flex-col gap-2 rounded-xl border border-border bg-popover p-3 shadow-sm;
+}
+.db-state-inbox {
+  @apply absolute bottom-2 left-8 h-14 w-25 rounded-xl border border-border bg-popover shadow-sm;
+}
+.db-state-inbox::before {
+  content: "";
+  @apply absolute -top-2 left-2 h-4 w-20 rounded-t-lg border border-border bg-muted;
+}
+.db-state-inbox span {
+  @apply absolute top-4 left-9 h-1.5 w-7 rounded-full bg-current/20;
+}
+.db-state-code-window {
+  @apply absolute rounded-xl border border-border bg-popover p-3 shadow-sm top-5 left-5 grid h-19 w-29 -rotate-3 place-items-center pt-5;
+}
+.db-state-window-controls {
+  @apply absolute inset-x-0 top-0 flex h-5 items-center gap-1 border-b border-border px-3;
+}
+.db-state-window-controls i {
+  @apply size-1 rounded-full bg-current/25;
+}
+.db-state-upload-cloud {
+  @apply absolute top-1 left-12 grid h-15 w-20 place-items-center rounded-3xl bg-popover shadow-sm;
+}
+.db-state-upload-file {
+  @apply absolute bottom-1 left-7 grid h-13 w-11 -rotate-12 place-items-center rounded-lg border border-border bg-popover shadow-sm;
+}
+.db-state-upload-trail {
+  @apply absolute right-10 bottom-3 flex flex-col gap-1;
+}
+.db-state-upload-trail i {
+  @apply block h-1 w-1 rounded-full bg-current/30;
+}
+.db-state-upload-trail i:first-child {
+  @apply w-2 bg-current/60;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .db-state-artwork > :not(.db-state-backdrop) {
+    transition:
+      transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      rotate 280ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      translate 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-paper {
+    rotate: 0deg;
+    translate: 0 -3px;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-paper-back {
+    rotate: -16deg;
+    translate: -19px 0;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-art-badge {
+    transform: rotate(-8deg) scale(1.06);
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-search-lens {
+    rotate: -20deg;
+    translate: 3px -3px;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-plug-left {
+    translate: 3px 0;
+    rotate: -6deg;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-plug-right {
+    translate: -3px 0;
+    rotate: 6deg;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-success-seal {
+    transform: scale(1.07);
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-calendar {
+    rotate: 0deg;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-server-stack {
+    translate: 0 -3px;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-inbox-sheet {
+    translate: 0 -6px;
+    rotate: 0deg;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-satellite {
+    translate: 3px -3px;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-code-window {
+    rotate: 0deg;
+  }
+  [data-state-view]:is(:hover, :focus-within) .db-state-upload-file {
+    translate: 0 -5px;
+  }
+  .db-state-loading-orbit {
+    animation: db-state-loading 5s linear infinite;
+  }
+}
+@keyframes db-state-loading {
+  to {
+    transform: rotate(360deg);
+  }
+}

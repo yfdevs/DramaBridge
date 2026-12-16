@@ -94,7 +94,7 @@ export function PinduoduoScriptAiPage() {
     <section aria-label="视频分析任务" className="space-y-4">
       <form onSubmit={event => { event.preventDefault(); if (!locked && validUrl && config.reviewPrompt.trim()) void start(); }}>
         <Label htmlFor="review-url" className="sr-only">视频直链</Label>
-        <InputGroup className="h-auto rounded-xl">
+        <InputGroup className="h-auto">
           <InputGroupTextarea id="review-url" value={url} onChange={event => setUrl(event.target.value)} disabled={locked} rows={3} className="min-h-28 max-h-48 overflow-y-auto px-4 py-4 text-sm leading-relaxed" placeholder="粘贴 MP4 视频直链，开始分析…" aria-describedby="review-url-help" />
           <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-3 px-3 pb-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">

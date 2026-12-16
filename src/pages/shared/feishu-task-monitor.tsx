@@ -1,4 +1,4 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { managementContentClass } from "@/pages/shared/management-layout";
 import { ManagementListSkeleton } from "@/pages/shared/management-skeleton";
 import { useNotification } from "@/hooks/use-notification";
@@ -12,13 +12,14 @@ import type { FeishuRunnerState } from "@/platforms/feishu/task-types";
 
 export function FeishuTaskCard({ state }: { state: FeishuRunnerState }) {
   const task = state.current;
-  if (!task)
-    return (
-      <EmptyStateCard
-        title={state.running ? "等待新任务" : "暂无处理中的任务"}
-        description={state.message || undefined}
-      />
-    );
+  if (!task) {
+    const variant = state.phase === "error" ? "error"
+      : state.running ? "pending"
+      : state.completed > 0 && !state.failed ? "success"
+      : "empty";
+    const titles = { error: "任务处理异常", pending: "等待新任务", success: "已处理完当前任务", empty: "暂无处理中的任务" };
+    return <StateView variant={variant} title={titles[variant]} description={state.message || undefined} />;
+  }
 
   const failed = task.state === "failed";
   const writebackDone = task.state === "completed" && task.message === "转存已完成";
@@ -153,18 +154,11 @@ export function FeishuTaskMonitorPage({
         <div data-skeleton-transition>
           {!state && !error ? (
             <ManagementListSkeleton label="正在读取任务进度" rows={2} />
-          ) : <FeishuTaskCard
-            state={
-              state ?? {
-                running: false,
-                stopping: false,
-                phase: "idle",
-                message: "",
-                completed: 0,
-                failed: 0,
-              }
-            }
-          />}
+          ) : state ? (
+            <FeishuTaskCard state={state} />
+          ) : (
+            <StateView variant="offline" title="无法读取任务进度" description="正在自动重连" />
+          )}
         </div>
       </div>
     </main>

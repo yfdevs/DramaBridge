@@ -440,7 +440,8 @@ export function AppUpdateControl({
       {progress ? (
         <div className="flex items-center gap-4 py-2">
           <AnimatedCircularProgressBar value={progress.percent}
-            gaugePrimaryColor="var(--color-emerald-500)" gaugeSecondaryColor="var(--muted)"
+            gaugePrimaryColor={status?.state === "downloaded" ? "var(--color-emerald-500)" : "var(--color-blue-500)"}
+            gaugeSecondaryColor="color-mix(in srgb, var(--foreground) 12%, transparent)"
             className={page ? "size-24" : "size-20 text-base"} />
           <div className="grid min-w-0 gap-1.5">
             <span className="text-sm font-medium">{status?.state === "downloaded" ? "下载完成" : "正在下载更新"}</span>

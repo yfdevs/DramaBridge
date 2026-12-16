@@ -1,9 +1,9 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { ManagementStatusSkeleton, ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { CheckCircleIcon as CheckCircle, DangerTriangleIcon as DangerTriangle } from "@/components/ui/solar-icons";
+import { RefreshIcon, CheckCircleIcon as CheckCircle, DangerTriangleIcon as DangerTriangle } from "@/components/ui/solar-icons";
 import { toast } from "@/components/ui/notifications";
 
 import { WorkspaceActions, useWorkspacePageActive } from "@/components/workspace-toolbar";
@@ -283,7 +283,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
               </Button>
             ) : null}
           </div>}
-      <header className="shrink-0 border-b p-3" data-skeleton-transition>
+      <header className="shrink-0 border-b px-4 py-2" data-skeleton-transition>
         {initialLoading ? (
           <ManagementStatusSkeleton label="正在读取视频集合上传任务" />
         ) : (
@@ -321,34 +321,33 @@ export function WechatMiniProgramBaiduUploadWindow() {
         )}
       </header>
 
-      <section className="min-h-0 flex-1 overflow-auto p-3" data-skeleton-transition>
+      <section className="min-h-0 flex-1 overflow-auto" data-skeleton-transition>
         {initialLoading || Boolean(workspace?.tasks.length) ? (
-          <div className="overflow-x-auto">
-            <Table stickyActions aria-busy={initialLoading} className="min-w-[960px] table-fixed">
+          <div className="h-full">
+            <Table containerClassName="h-full" stickyActions aria-busy={initialLoading} className="min-w-[960px] table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-12 text-center">序号</TableHead>
+                  <TableHead className="w-12">序号</TableHead>
                   <TableHead>剧目</TableHead>
                   <TableHead className="w-36">目标小程序</TableHead>
                   <TableHead className="w-16">集数</TableHead>
                   <TableHead className="w-22">状态</TableHead>
                   <TableHead className="w-44">进度</TableHead>
                   <TableHead className="w-28">更新时间</TableHead>
-                  <TableHead className="w-28 text-left">操作</TableHead>
+                  <TableHead className="w-28">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {initialLoading && (
                   <ManagementTableSkeleton
-                    columns={["mx-auto w-5", "w-3/4 max-w-36", "w-24", "w-9", "h-4 w-14 rounded-full", "h-1.5 w-4/5 rounded-full", "w-16", "h-5 w-12"]}
-                    rowClassName="h-9"
+                    columns={["w-5", "w-3/4 max-w-36", "w-24", "w-9", "h-4 w-14 rounded-full", "h-1.5 w-4/5 rounded-full", "w-16", "h-5 w-12"]}
                   />
                 )}
                 {workspace?.tasks.map((task) => {
                   const active = activeTaskIds.includes(task.id);
                   return (
                     <TableRow key={task.id} data-active={active || undefined}>
-                      <TableCell className="text-center text-xs tabular-nums text-muted-foreground">
+                      <TableCell className="text-xs tabular-nums text-muted-foreground">
                         {task.queueOrder}
                       </TableCell>
                       <TableCell className="min-w-0">
@@ -428,9 +427,13 @@ export function WechatMiniProgramBaiduUploadWindow() {
               </TableBody>
             </Table>
           </div>
+        ) : !workspace ? (
+          <StateView className="h-full" variant="error" title="无法读取上传任务"
+            action={<Button size="sm" variant="outline" onClick={() => { setLoading(true); void refresh(); }}><RefreshIcon data-icon="inline-start" />重试</Button>} />
         ) : (
-          <EmptyStateCard
-            className="min-h-64"
+          <StateView
+            variant="upload"
+            className="h-full min-h-64"
             title="还没有视频集合上传任务"
             description="登录微信后选择目标小程序，再填写剧名和百度网盘链接"
             action={

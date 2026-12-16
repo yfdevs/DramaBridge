@@ -1,4 +1,4 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { useEffect, useState } from "react";
 import { LoaderIcon as LoaderCircle } from "@/components/ui/solar-icons";
 import { Button } from "@/components/ui/button";
@@ -45,12 +45,12 @@ export function JianyingTranscription({ parentError }: { parentError: string }) 
         <Button size="sm" variant="ghost" disabled={pending} onClick={() => void action(() => jianying.openTranscriptOutput())}>打开结果目录</Button>
       </>}
     </WorkspaceActions>}
-    <section aria-labelledby="jianying-transcription-title" aria-busy={running || batchRunning} className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-3">
-      <div className="space-y-2">
+    <section aria-labelledby="jianying-transcription-title" aria-busy={running || batchRunning} className={mode === "batch" ? "flex h-full min-h-0 flex-col gap-3 pt-3" : "mx-auto flex h-full w-full max-w-[1440px] flex-col gap-5 p-3"}>
+      <div className={mode === "batch" ? "space-y-2 px-4" : "space-y-2"}>
         <h2 id="jianying-transcription-title" className="text-base font-semibold">视频转文字</h2>
         <p className="max-w-prose text-sm text-muted-foreground">使用剪映账号生成字幕，请先在剪映中登录</p>
       </div>
-      <div role="group" aria-label="识别模式" className="flex items-center gap-2">
+      <div role="group" aria-label="识别模式" className={`flex items-center gap-2 ${mode === "batch" ? "px-4" : ""}`}>
         <Button size="sm" variant="state" data-active={mode === "batch" ? "" : undefined} aria-pressed={mode === "batch"} disabled={pending || running || batchRunning} onClick={() => setMode("batch")}>多集识别</Button>
         <Button size="sm" variant="state" data-active={mode === "single" ? "" : undefined} aria-pressed={mode === "single"} disabled={pending || running || batchRunning} onClick={() => setMode("single")}>单个视频</Button>
       </div>
@@ -68,10 +68,12 @@ export function JianyingTranscription({ parentError }: { parentError: string }) 
         <Textarea id="jianying-transcript-text" readOnly value={state.text ?? ""} className="h-[min(52vh,560px)] min-h-64 resize-y [field-sizing:fixed] leading-relaxed" placeholder="未检测到可识别的语音" />
         {state.text?.length === 100_000 && <p className="text-xs text-muted-foreground">页面仅预览前 10 万字，复制和导出的文件包含全部文字</p>}
         <p className="break-all text-xs text-muted-foreground">文件已保存至：{state.output}</p>
-      </div> : !running && state.status === "idle" ? <EmptyStateCard
+      </div> : !running && state.status === "idle" ? <StateView
         className="min-h-64"
-        title="选择一个视频，开始提取对白"
-        description="支持 MP4、MOV、MKV 等视频格式"
+        variant={!ready ? error ? "error" : "loading" : "video"}
+        title={!ready ? error ? "无法读取识别状态" : "正在读取识别状态" : "选择一个视频，开始提取对白"}
+        description={ready ? "支持 MP4、MOV、MKV 等视频格式" : undefined}
+        action={ready && <Button size="sm" variant="outline" disabled={pending} onClick={() => void action(() => jianying.transcribe())}>选择视频并识别</Button>}
       /> : null}
       </>}
     </section>

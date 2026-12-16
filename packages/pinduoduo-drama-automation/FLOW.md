@@ -34,7 +34,7 @@
 
 本地 electron-store 只记录本客户端领取身份及待补报请求；后端保存任务与断点。回调失败只补报，禁止重新发布。启动恢复只处理本客户端记录的领取身份，不抢占其他设备 RUNNING 任务。飞书账号表、任务表、全集来源表已退出当前执行入口。
 
-下文保留历史流程说明，涉及 SQLite、旧任务接口和飞书的内容以本节后端入口为准。
+当前主循环从 [runtime.ts](src/app/runtime.ts) 调用 [runApprovedShortplayCycle](src/app/approved-shortplay-cycle.ts)。下文保留历史流程说明。旧版提报入口 `task-runner.ts` 和本地提报表实现已移至 Git 历史，涉及 SQLite、旧任务接口和飞书的内容以本节后端入口为准。
 
 ## 1. 代码边界
 

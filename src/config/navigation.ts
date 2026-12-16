@@ -1,6 +1,6 @@
 import { platformIcons } from "@/assets/platform-icons";
 import type { SolarIcon } from "@/components/ui/solar-icons";
-import { ChartBarIcon as ChartBar, CloudUploadIcon as CloudUpload, FineTuneIcon as FineTune, ListIcon as List, TerminalIcon as Terminal } from "@/components/ui/solar-icons";
+import { FileTerminalIcon, ChartBarIcon as ChartBar, CloudUploadIcon as CloudUpload, FineTuneIcon as FineTune, ListIcon as List, TerminalIcon as Terminal } from "@/components/ui/solar-icons";
 
 export type PlatformId =
   | "wechat-drama"
@@ -537,7 +537,7 @@ export const navigationGroups: NavigationGroup[] = platformNavigationGroups.map(
     {
       title: "实时日志",
       route: `${platformNavigation[index].id}/logs`,
-      icon: List,
+      icon: FileTerminalIcon,
     },
   ],
 }));

@@ -24,24 +24,21 @@ export function YoutubePageContent({
   children: ReactNode;
   variant?: "wide" | "form" | "accounts";
 }) {
-  if (isYoutubeWeb) {
+  if (variant !== "form") {
     return (
-      <div className="@container mx-auto flex w-full max-w-[1440px] flex-col p-3">
-        <div
-          className={`flex min-w-0 flex-col gap-6 ${variant === "form" ? "max-w-[880px]" : variant === "accounts" ? "max-w-[1120px]" : ""}`}
-        >
-          {children}
-        </div>
+      <div className="youtube-list-content @container flex min-h-0 w-full flex-1 flex-col font-workspace text-sm [&_[data-slot=button]]:text-xs">
+        {children}
       </div>
     );
   }
-  return (
-    <div
-      className={cn(managementContentClass, variant === "form" && "max-w-[920px]")}
-    >
-      {children}
-    </div>
-  );
+  if (isYoutubeWeb) {
+    return (
+      <div className="@container mx-auto flex w-full max-w-[1440px] flex-col p-3">
+        <div className="flex min-w-0 max-w-[880px] flex-col gap-6">{children}</div>
+      </div>
+    );
+  }
+  return <div className={cn(managementContentClass, "max-w-[920px]")}>{children}</div>;
 }
 
 export function YoutubeSelect({

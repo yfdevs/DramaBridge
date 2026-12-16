@@ -1,8 +1,9 @@
+import videoIcon from "@/assets/video-processing.svg";
 import jianyingIcon from "@/assets/platform-icons/jianying.png";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { useEffect, useState, type ComponentProps } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { CircleIcon as Circle, SettingsIcon as Cog, GitBranchIcon as GitBranch, RefreshIcon as Refresh, ScissorsIcon as Scissors } from "@/components/ui/solar-icons";
+import { SettingsIcon as Cog, GitBranchIcon as GitBranch, RefreshIcon as Refresh } from "@/components/ui/solar-icons";
 import { version as bundledVersion } from "../../package.json";
 import { clickUpdateVersion } from "@/lib/update-source-access";
 import {
@@ -16,7 +17,6 @@ import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
-  SidebarHeader,
   SidebarGroup,
   SidebarGroupLabel,
   SidebarGroupContent,
@@ -72,15 +72,7 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
     : route;
   return (
     <Sidebar collapsible="none" className="shrink-0 border-none" {...props}>
-      <SidebarHeader className="app-sidebar-brand h-14 justify-center px-6 py-0">
-        <NavLink
-          to={routePath(defaultRoute)}
-          className="w-fit rounded-md text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          DramaBridge
-        </NavLink>
-      </SidebarHeader>
-      <SidebarContent className="app-sidebar-content gap-0 px-3 pb-4">
+      <SidebarContent className="app-sidebar-content gap-0">
         <SidebarGroup className="p-0">
           <SidebarGroupContent>
             <SidebarMenu className="gap-0.5">
@@ -93,7 +85,7 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                     <SidebarMenuButton
                       isActive={active && !toolContext && !route.startsWith("app/")}
                       render={<NavLink to={routePath(item.serviceRoute)} />}
-                      className="platform-menu-row h-8 gap-2 rounded-lg px-3"
+                      className="platform-menu-row h-8 gap-2 rounded-md px-3"
                     >
                       <img
                         className="platform-menu-icon"
@@ -116,11 +108,6 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                           <span className="tabular-nums">
                             {formatRuntimeDuration(entry.result?.platform.startedAt, now)}
                           </span>
-                          <Circle
-                            strokeDasharray="3 3"
-                            className="size-3.5 text-foreground motion-safe:animate-spin"
-                            aria-hidden="true"
-                          />
                         </span>
                       )}
                     </SidebarMenuButton>
@@ -130,7 +117,7 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        <SidebarGroup className="mt-4 p-0">
+        <SidebarGroup className="mt-4 border-t p-0 pt-2">
           <SidebarGroupLabel className="h-7 px-3 text-[11px]">工具</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu className="gap-0.5">
@@ -139,9 +126,9 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                   <SidebarMenuButton
                     isActive={route === item.route}
                     render={<NavLink to={routePath(item.route)} />}
-                    className="h-8 gap-2 rounded-lg px-3"
+                    className="platform-menu-row h-8 gap-2 rounded-md px-3"
                   >
-                    {item.route === "tools/jianying" ? <img src={jianyingIcon} className="platform-menu-icon" alt="" aria-hidden="true" width={16} height={16} draggable={false} /> : <Scissors className="size-4" aria-hidden="true" />}
+                    <img src={item.route === "tools/jianying" ? jianyingIcon : videoIcon} className="platform-menu-icon" alt="" aria-hidden="true" width={16} height={16} draggable={false} />
                     <span className="text-[13px]">{item.title}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -150,12 +137,12 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter className="px-3 py-2">
+      <SidebarFooter className="p-3">
         <div className="flex h-7 items-center justify-between gap-1">
           <Button
             variant="ghost"
             size="sm"
-            className="app-chrome-control h-7 min-w-0 justify-start gap-1.5 rounded-lg px-1.5 text-xs font-normal"
+            className="app-chrome-control h-7 min-w-0 justify-start gap-1.5 rounded-md px-1.5 text-xs font-normal"
             aria-current={route === "app/updates" ? "page" : undefined}
             aria-label={`版本与更新：v${version ?? "—"}${hasUpdate ? "，有可用更新" : ""}`}
             onClick={() => {
@@ -187,7 +174,7 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="app-chrome-control size-7 rounded-lg"
+                    className="app-chrome-control size-7 rounded-md"
                     aria-current={route === globalConfigRoute ? "page" : undefined}
                     aria-label="全局配置"
                     onClick={() => {

@@ -1,10 +1,10 @@
 import { RpaTaskFiles } from "@/pages/shared/rpa-task-files";
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { useCallback, useEffect, useState } from "react";
-import { RefreshIcon as Refresh } from "@/components/ui/solar-icons";
+import { UndoIcon, RefreshIcon as Refresh } from "@/components/ui/solar-icons";
 import { toast } from "@/components/ui/notifications";
 
 import { Badge } from "@/components/ui/badge";
@@ -32,7 +32,7 @@ const statusOptions: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "全部" },
   { value: "PENDING", label: "待处理" },
   { value: "IN_PROGRESS", label: "进行中" },
-  { value: "UPLOADED", label: "已上传" },
+  { value: "UPLOADED", label: "完成" },
   { value: "FAILED", label: "失败" },
 ];
 
@@ -183,6 +183,7 @@ export function PinduoduoDramaUploadRecordsPage() {
   const [summary, setSummary] = useState<PinduoduoUploadRecordsSummary>(emptySummary);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryingRecordId, setRetryingRecordId] = useState<number | null>(null);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<Date | null>(null);
@@ -197,11 +198,13 @@ export function PinduoduoDramaUploadRecordsPage() {
           limit: 50,
           offset: (page - 1) * 50,
         });
+        setLoadFailed(false);
         setRecords(result.records);
         setTotal(result.total);
         setSummary(result.summary);
         setLastRefreshedAt(new Date());
       } catch (error) {
+        setLoadFailed(true);
         if (!silent) {
           toast.error("上传记录加载失败", {
             description: error instanceof Error ? error.message : String(error),
@@ -302,8 +305,8 @@ export function PinduoduoDramaUploadRecordsPage() {
 
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-transparent font-workspace text-sm [&_[data-slot=button]]:text-xs">
-      <div className="mx-auto flex h-full min-h-0 w-full max-w-7xl flex-col">
-        <header className="shrink-0 border-b bg-background p-3">
+      <div className="flex h-full min-h-0 w-full flex-col">
+        <header className="shrink-0 border-b bg-background px-4 py-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1">
               <div className="flex items-baseline gap-2">
@@ -385,45 +388,42 @@ export function PinduoduoDramaUploadRecordsPage() {
           </FilterToolbar>
         </header>
 
-        <section className="min-h-0 flex-1 p-3" data-skeleton-transition>
+        <section className="min-h-0 flex-1" data-skeleton-transition>
           {records.length > 0 || loading ? (
             <div className="h-full min-h-0 overflow-hidden bg-background">
               <Table stickyActions aria-busy={loading}
                 containerClassName="h-full overflow-auto overscroll-contain"
-                className="min-w-[1160px] table-fixed"
+                className="min-w-[1340px] table-fixed"
               >
-              <TableHeader className="sticky top-0 z-10">
+              <TableHeader>
                 <TableRow>
-                  <TableHead className="h-8">剧名</TableHead>
-                  <TableHead className="h-8 w-20">状态</TableHead>
-                  <TableHead className="h-8 w-32">资源来源</TableHead>
-                  <TableHead className="h-8 w-44">失败原因</TableHead>
-                  <TableHead className="h-8 w-20 text-right">尝试次数</TableHead>
-                  <TableHead className="h-8 w-28 text-right">审核通过时间</TableHead>
-                  <TableHead className="h-8 w-28 text-right">上传完成时间</TableHead>
-                  <TableHead className="h-8 w-28 text-right">最近更新</TableHead>
-                  <TableHead className="h-8 w-48 text-left">操作</TableHead>
+                  <TableHead>剧名</TableHead>
+                  <TableHead className="w-16">集数</TableHead>
+                  <TableHead className="w-32">上传账号</TableHead>
+                  <TableHead className="w-20">状态</TableHead>
+                  <TableHead className="w-32">资源来源</TableHead>
+                  <TableHead className="w-44">失败原因</TableHead>
+                  <TableHead className="w-20">尝试次数</TableHead>
+                  <TableHead className="w-28">审核通过时间</TableHead>
+                  <TableHead className="w-28">上传完成时间</TableHead>
+                  <TableHead className="w-28">最近更新</TableHead>
+                  <TableHead className="w-48">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {loading && !records.length && (
                   <ManagementTableSkeleton
-                    columns={["w-3/4 max-w-40", "h-4 w-12 rounded-full", "w-20", "w-3/4", "ml-auto w-6", "ml-auto w-16", "ml-auto w-16", "ml-auto w-16", "h-5 w-16"]}
-                    rowClassName="h-9"
+                    columns={["w-3/4 max-w-40", "w-8", "w-20", "h-4 w-12 rounded-full", "w-20", "w-3/4", "w-6", "w-16", "w-16", "w-16", "h-5 w-16"]}
                   />
                 )}
                 {records.map((record) => (
                   <TableRow key={record.accountTaskId ?? `${record.accountProfileName}:${record.platformApplyId}`} className="h-9">
                     <TableCell className="max-w-0 py-1.5">
-                      <div className="flex min-w-0 items-center gap-2" title={[record.title, record.episodeCount ? `${record.episodeCount} 集` : "集数未知", record.accountProfileName].filter(Boolean).join(" · ")}>
-                      <OverflowText as="div" className="min-w-0 truncate text-xs font-medium">
-                        {record.title}
-                      </OverflowText>
-                      <OverflowText as="div" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                        {record.episodeCount ? `共 ${record.episodeCount} 集` : "集数未知"}
-                        {record.accountProfileName ? `，${record.accountProfileName}` : ""}
-                      </OverflowText>
-                      </div>
+                      <OverflowText className="font-medium">{record.title}</OverflowText>
+                    </TableCell>
+                    <TableCell>{record.episodeCount || "—"}</TableCell>
+                    <TableCell className="max-w-0 text-muted-foreground">
+                      <OverflowText>{record.accountProfileName || "—"}</OverflowText>
                     </TableCell>
                     <TableCell className="py-1.5">
                       <FailureTooltip reason={["FAILED", "REJECTED"].includes(record.status ?? "") ? failureReason(record) : undefined}><StatusBadge status={record.status} /></FailureTooltip>
@@ -448,19 +448,19 @@ export function PinduoduoDramaUploadRecordsPage() {
                         {failureReason(record)}
                       </OverflowText>
                     </TableCell>
-                    <TableCell className="py-1.5 text-right text-xs tabular-nums text-muted-foreground">
+                    <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                       {record.attempts ?? 0}
                     </TableCell>
-                    <TableCell className="py-1.5 text-right text-xs tabular-nums text-muted-foreground">
+                    <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                       {formatDateTime(record.createdAt)}
                     </TableCell>
-                    <TableCell className="py-1.5 text-right text-xs tabular-nums text-muted-foreground">
+                    <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                       {formatDateTime(record.uploadedAt)}
                     </TableCell>
-                    <TableCell className="py-1.5 text-right text-xs tabular-nums text-muted-foreground">
+                    <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                       {formatDateTime(record.updatedAt)}
                     </TableCell>
-                    <TableCell className="py-1.5 text-right">
+                    <TableCell className="py-1.5">
                       {record.status === "CONFIRM_REQUIRED" ? (
                         <div className="flex items-center justify-start gap-1">
                           <Button size="sm" variant="outline" disabled={retryingRecordId !== null} onClick={() => void handleConfirmPublication(record, true)}>该批已发布</Button>
@@ -488,10 +488,16 @@ export function PinduoduoDramaUploadRecordsPage() {
               </Table>
             </div>
           ) : (
-            <EmptyStateCard
+            <StateView
               className="h-full min-h-48"
-              title="暂无上传记录"
-              description="启动拼多多服务后，将自动同步审核通过的短剧"
+              variant={loadFailed ? "error" : statusFilter === "all" ? "upload" : "search"}
+              title={loadFailed ? "上传记录加载失败" : statusFilter === "all" ? "暂无上传记录" : "没有符合条件的记录"}
+              description={loadFailed ? "请检查服务连接后重试" : statusFilter === "all" ? "启动拼多多服务后，将自动同步审核通过的短剧" : "试试其他上传状态"}
+              action={loadFailed ? (
+                <Button size="sm" variant="outline" onClick={() => void refresh()}><Refresh data-icon="inline-start" />重试</Button>
+              ) : statusFilter !== "all" && (
+                <Button size="sm" variant="outline" onClick={() => { setPage(1); setStatusFilter("all"); }}><UndoIcon data-icon="inline-start" />清除筛选</Button>
+              )}
             />
           )}
         </section>

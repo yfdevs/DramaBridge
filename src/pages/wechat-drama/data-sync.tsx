@@ -1,7 +1,7 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
-import { managementContentClass } from "@/pages/shared/management-layout";
-import { CircleAlertIcon as CircleAlert } from "@/components/ui/solar-icons";
+import { managementTableClass } from "@/pages/shared/management-layout";
+import { RefreshIcon, CircleAlertIcon as CircleAlert } from "@/components/ui/solar-icons";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { useCallback, useEffect, useState } from "react";
@@ -223,7 +223,7 @@ export function WechatDataSyncPage() {
   }
 
   return (
-    <main aria-label="数据同步" className="flex min-w-0 flex-1 flex-col bg-background">
+    <main aria-label="数据同步" className="flex h-full min-w-0 flex-1 flex-col bg-background">
       <WorkspaceActions label="数据同步操作">
         <span className="mr-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
           {state.dryRun ? "仅保存本地" : "导入后台"}
@@ -240,21 +240,21 @@ export function WechatDataSyncPage() {
           后台配置
         </Button>
       </WorkspaceActions>
-      <div className={managementContentClass}>
+      <div className={`${managementTableClass} flex-1 gap-3 pt-3`}>
         {error && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 rounded-md border border-destructive/30 p-3 text-sm text-destructive"
+            className="mx-4 flex items-center justify-between gap-3 rounded-md border border-destructive/30 p-3 text-sm text-destructive"
           >
             <span>{error}</span>
             {!busy && (
               <Button size="sm" variant="outline" disabled={pending} onClick={() => void load()}>
-                重试
+                <RefreshIcon data-icon="inline-start" />重试
               </Button>
             )}
           </div>
         )}
-        <section aria-label="处理任务" className="divide-y rounded-lg border">
+        <section aria-label="处理任务" className="mx-4 divide-y rounded-lg border">
           {tasks.map((task) => {
             const running = state.runningModes.includes(task.mode);
             const assistantBusy =
@@ -317,12 +317,12 @@ export function WechatDataSyncPage() {
         <p
           role="status"
           aria-live="polite"
-          className="-mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+          className="mx-4 -mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
         >
           {pending ? "处理中…" : dirty && !busy ? "设置已修改，开始时自动保存" : message}
         </p>
-        <section aria-labelledby="sync-records">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <section aria-labelledby="sync-records" className="flex min-h-64 flex-1 flex-col">
+          <div className="mb-2 flex flex-wrap px-4 items-center justify-between gap-3">
             <h2 id="sync-records" className="text-sm font-medium">
               处理记录{" "}
               <span className="font-normal text-muted-foreground">{state.records.length} 条</span>
@@ -356,24 +356,31 @@ export function WechatDataSyncPage() {
               </Button>
             </div>
           </div>
-          <div className="overflow-x-auto">
-            <Table aria-busy={loading}>
+          <div className="min-h-0 flex-1">
+            <Table containerClassName="h-full" aria-busy={loading}>
               <TableHeader>
                 <TableRow>
                   <TableHead>视频号</TableHead>
-                  <TableHead>任务 / 日期</TableHead>
+                  <TableHead>任务</TableHead>
+                  <TableHead>目标日期</TableHead>
                   <TableHead>结果</TableHead>
-                  <TableHead>完成 / 总数</TableHead>
+                  <TableHead>完成</TableHead>
+                  <TableHead>总数</TableHead>
+                  <TableHead>失败</TableHead>
                   <TableHead>时间</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody data-skeleton-transition>
                 {loading && !state.records.length ? (
-                  <ManagementTableSkeleton columns={["w-24", "w-32", "h-4 w-14 rounded-full", "w-10", "w-24"]} rows={4} rowClassName="h-9" />
+                  <ManagementTableSkeleton columns={["w-24", "w-32", "w-20", "h-4 w-14 rounded-full", "w-10", "w-10", "w-10", "w-24"]} />
                 ) : !state.records.length && (
                   <TableRow>
-                    <TableCell colSpan={5} className="p-3">
-                      <EmptyStateCard title="暂无同步记录" description="开始任务后，可在这里查看同步结果" />
+                    <TableCell colSpan={8} className="p-3">
+                      <StateView
+                        variant={error ? "error" : busy ? "pending" : "logs"}
+                        title={error ? "同步遇到问题" : busy ? "正在同步" : "暂无同步记录"}
+                        description={error ? "请查看上方的错误提示" : busy ? "处理结果会陆续显示在这里" : "启动上方任务后，可在这里查看同步结果"}
+                      />
                     </TableCell>
                   </TableRow>
                 )}
@@ -424,8 +431,8 @@ export function WechatDataSyncPage() {
                       <TableCell className="max-w-48"><OverflowText>{record.accountName ?? "—"}</OverflowText></TableCell>
                       <TableCell className="whitespace-nowrap">
                         {tasks.find((task) => task.mode === record.mode)?.title ?? record.taskName ?? "数据同步"}
-                        <span className="ml-2 text-muted-foreground">{record.targetDate ?? "—"}</span>
                       </TableCell>
+                      <TableCell className="text-muted-foreground">{record.targetDate ?? "—"}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         <span className={`inline-flex items-center gap-1.5 ${hasFailure ? "text-destructive" : ""}`}>
                           {label}
@@ -438,14 +445,15 @@ export function WechatDataSyncPage() {
                         </span>
                       </TableCell>
                       <TableCell className="tabular-nums">
-                        {record.mode === "assistant-json"
-                          ? `${record.fetchedCount ?? "—"} / ${record.totalCount ?? "—"}`
-                          : record.dryRun
-                            ? "—"
-                            : `${counts?.successCount ?? counts?.savedCount ?? "—"} / ${counts?.totalCount ?? counts?.receivedCount ?? "—"}`}
-                        {!record.dryRun && failed > 0 && (
-                          <span className="ml-2 text-xs text-destructive">失败 {failed} 条</span>
-                        )}
+                        {record.mode === "assistant-json" ? record.fetchedCount ?? "—"
+                          : record.dryRun ? "—" : counts?.successCount ?? counts?.savedCount ?? "—"}
+                      </TableCell>
+                      <TableCell className="tabular-nums">
+                        {record.mode === "assistant-json" ? record.totalCount ?? "—"
+                          : record.dryRun ? "—" : counts?.totalCount ?? counts?.receivedCount ?? "—"}
+                      </TableCell>
+                      <TableCell className={failed ? "tabular-nums text-destructive" : "tabular-nums"}>
+                        {record.dryRun || (counts?.failCount == null && (counts?.receivedCount == null || counts.savedCount == null)) ? "—" : failed}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs tabular-nums">
                         {record.timestamp

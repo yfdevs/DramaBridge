@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { DangerTriangleIcon as TriangleAlert } from "@/components/ui/solar-icons";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { Field, FieldContent, FieldLabel } from "@/components/ui/field";
 import { toast } from "@/components/ui/notifications";
@@ -71,9 +71,17 @@ export function JianyingPage() {
     onValueChange={(value) => {
       if (value === "queue" || value === "transcription" || value === "config") setTab(value);
     }}
-    className="min-h-0 min-w-0 flex-1 overflow-auto bg-background"
+    className="h-full min-h-0 min-w-0 flex-1 overflow-auto bg-background"
   >
     {tab==="queue" ? <WorkspaceActions label="剪映工具操作">
+      <Tooltip>
+        <TooltipTrigger render={
+          <Button type="button" variant="ghost" size="icon-sm" className="size-7 text-muted-foreground" aria-label="剪映处理注意事项" />
+        }>
+          <TriangleAlert className="size-4" aria-hidden="true" />
+        </TooltipTrigger>
+        <TooltipContent side="bottom" sideOffset={6}>处理中请勿操作剪映或移动鼠标</TooltipContent>
+      </Tooltip>
       <Button size="sm" variant="outline" disabled={!ready || busy} onClick={() => void action(() => jianying.launch())}>打开剪映</Button>
       <Button size="sm" variant="outline" disabled={!ready || pending} onClick={() => setTab("transcription")}>字幕识别</Button>
       {tab==="queue" ? <>
@@ -91,10 +99,9 @@ export function JianyingPage() {
       </TabsList>
     </WorkspaceNavigation>
     <TabsContent key={tab} value={tab} className="min-h-0">
-    {tab==="transcription" ? <JianyingTranscription parentError={error} /> : tab==="queue" ? <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-3">
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    {tab==="transcription" ? <JianyingTranscription parentError={error} /> : tab==="queue" ? <div className="flex h-full w-full flex-col">
+      {error && <p role="alert" className="px-4 py-2 text-xs text-destructive">{error}</p>}
       <JianyingQueue queue={queue} loading={queueLoading} pending={pending} action={action} />
-      <Alert variant="warning" className="border-0 p-0"><TriangleAlert aria-hidden="true" /><AlertDescription className="text-xs">处理中请勿操作剪映或移动鼠标</AlertDescription></Alert>
     </div> : <ConfigurationPageFrame title="剪映配置" hasChanges={changed} loading={!ready || pending} saveDisabled={invalidRange}
       onDiscard={()=>{setMin(saved.minSeconds);setMax(saved.maxSeconds);setRanges({videoBlocksMin:saved.videoBlocksMin,videoBlocksMax:saved.videoBlocksMax,audioBlocksMin:saved.audioBlocksMin,audioBlocksMax:saved.audioBlocksMax});}}
       onClose={()=>setTab("queue")}
@@ -114,7 +121,7 @@ export function JianyingPage() {
           </Field>)}
         </fieldset>
       </ConfigPanelSection>
-    {invalidRange && <p role="alert" className="text-xs text-destructive">请检查范围：最小值不能大于最大值；视频块 2–60 个，音频块 2–80 个，时长 6–60 秒</p>}
+    {invalidRange && <p role="alert" className="px-4 py-2 text-xs text-destructive">请检查范围：最小值不能大于最大值；视频块 2–60 个，音频块 2–80 个，时长 6–60 秒</p>}
     {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-xs text-destructive">{error}</p>}
     </ConfigurationPageFrame>}
     </TabsContent>

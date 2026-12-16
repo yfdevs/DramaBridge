@@ -2,7 +2,9 @@
 
 Multi-platform desktop automation app built with Electron, React, TypeScript, and Vite+.
 
-macOS 适配范围、实施顺序和验收标准见 [macOS 适配修复方案](MACOS_ADAPTATION_PLAN.md)。
+从[项目结构与开发入口](docs/project-structure.md)了解页面、IPC、平台运行时、构建资源和本地缓存的位置。
+
+macOS 相关说明见 [Apple Silicon 适配审查](docs/mac-apple-silicon-audit.md)和[视频处理优化](docs/mac-apple-silicon-optimization.md)。
 
 内置 AI 提示词按平台和功能整理在 [提示词索引](packages/platform-prompts/README.md)。
 

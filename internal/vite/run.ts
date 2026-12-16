@@ -23,6 +23,7 @@ function packageSourceInputs(directory: string, visited = new Set<string>()): st
 // declaration generation reads their source types even without a package build.
 const packageBuildInputs = (directory: string) => [
   ...packageSourceInputs(directory),
+  "scripts/copy-package-assets.mjs",
   // A desktop release bumps the root version. Package builds consume their
   // own manifests and the workspace's resolved dependency graph.
   "patches/**",
@@ -32,7 +33,6 @@ const packageBuildInputs = (directory: string) => [
 ];
 
 const appTypecheckInputs = [
-  "components/**",
   "electron/**",
   "src/**",
   "packages/*/src/**",
@@ -47,6 +47,7 @@ const appTypecheckInputs = [
 
 const appBuildInputs = [
   ...appTypecheckInputs,
+  "scripts/copy-package-assets.mjs",
   "packages/*/scripts/**",
   "packages/*/native/**",
   "packages/*/python/**",
@@ -55,7 +56,6 @@ const appBuildInputs = [
   "index.html",
   "vite.config.*",
   "internal/**",
-  "postcss.config.*",
   ".env",
   ".env.*",
 ];
@@ -176,7 +176,7 @@ export const runConfig = {
       output: ["packages/taobao-drama-automation/dist/**"],
     },
     "pkg:tencent-huolong:build": {
-      command: "vp pack",
+      command: "pnpm run build",
       cwd: "packages/tencent-huolong-drama-automation",
       dependsOn: ["pkg:platform-prompts:build", "pkg:browser-window:build", "pkg:ai:build", "pkg:ai-utils:build", "pkg:logging:build"],
       input: packageBuildInputs("tencent-huolong-drama-automation"),

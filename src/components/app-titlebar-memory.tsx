@@ -5,7 +5,6 @@ import { ActivityIcon as Activity, CloudDownloadIcon as CloudDownload, HardDrive
 
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { Progress } from "@/components/ui/progress";
 import { BaiduNetdiskPanel } from "@/pages/baidu-netdisk/window";
 import {
   getBaiduNetdiskStatus,
@@ -82,22 +81,38 @@ function CapacityDetails({ label, used, total, available, percent }: {
   percent: number;
 }) {
   const value = Math.min(100, Math.max(0, Number.isFinite(percent) ? percent : 0));
-  const indicatorClass = value >= 90
-    ? "[&_[data-slot=progress-indicator]]:bg-rose-500"
+  const tone = value >= 90
+    ? "from-orange-400 to-rose-500 text-rose-700 dark:text-rose-400"
     : value >= 80
-      ? "[&_[data-slot=progress-indicator]]:bg-amber-500"
-      : "[&_[data-slot=progress-indicator]]:bg-primary";
+      ? "from-yellow-400 to-orange-500 text-amber-700 dark:text-amber-400"
+      : "from-cyan-400 to-blue-500 text-blue-700 dark:text-sky-400";
+  const percentage = `${Number(value.toFixed(1))}%`;
 
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="text-muted-foreground">已使用</span>
-        <span className="font-medium tabular-nums">{formatBytes(used)} / {formatBytes(total)}</span>
+    <div className="space-y-2 tabular-nums">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-muted-foreground">
+          可用 <strong className="ml-0.5 text-base font-semibold tracking-tight text-popover-foreground">{formatBytes(available)}</strong>
+        </span>
+        <span className={`font-medium ${tone}`}>已用 {percentage}</span>
       </div>
-      <Progress value={value} aria-label={`${label}已使用 ${formatPercent(value)}`} className={indicatorClass} />
-      <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-        <span>可用 {formatBytes(available)}</span>
-        <span className="tabular-nums">{formatPercent(value)}</span>
+      <div
+        role="meter"
+        aria-label={`${label}已使用`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={value}
+        aria-valuetext={`${formatBytes(used)}，占 ${percentage}`}
+        className="progress-ticks [--tick-width:2.5%] h-4 bg-foreground/10 dark:bg-foreground/15"
+      >
+        <div
+          className={`h-full bg-linear-to-r motion-safe:transition-[width] motion-safe:duration-300 ${tone}`}
+          style={{ width: `${value}%` }}
+        />
+      </div>
+      <div className="flex justify-between gap-2 text-muted-foreground">
+        <span>已用 {formatBytes(used)}</span>
+        <span>总量 {formatBytes(total)}</span>
       </div>
     </div>
   );
@@ -209,6 +224,18 @@ function ensureTitlebarMemoryHost() {
 
   return host;
 }
+
+// The Electron titlebar has z-index 99999. Both portals must clear its drag region.
+const titlebarPopupProps = {
+  side: "bottom",
+  align: "start",
+  alignOffset: 0,
+  sideOffset: 10,
+  collisionAvoidance: { side: "none", align: "shift", fallbackAxisSide: "none" },
+  positionerClassName: "z-[100000] [-webkit-app-region:no-drag]",
+} as const;
+const titlebarPopupClass =
+  "max-h-[calc(100dvh-var(--app-titlebar-height)-16px)] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-2.5 text-xs data-[side=bottom]:slide-in-from-top-0 data-closed:pointer-events-none";
 
 type TitlebarMetricProps = {
   ariaLabel: string;
@@ -451,7 +478,7 @@ export function AppTitlebarMemory() {
             <span className="font-medium text-muted-foreground max-[840px]:hidden">素材盘</span>
             <span className="font-medium tabular-nums text-foreground">{storageDrivePercentText}</span>
           </HoverCardTrigger>
-          <HoverCardContent side="bottom" align="start" alignOffset={0} sideOffset={4} className="w-64 max-w-[calc(100vw-1rem)] space-y-2.5 p-2.5 text-xs data-closed:pointer-events-none">
+          <HoverCardContent {...titlebarPopupProps} className={`${titlebarPopupClass} w-64 space-y-2.5`}>
             <div className="flex items-center gap-1.5">
               <HardDrive className={`size-3.5 ${diskIconClass(storageDrivePercent)}`} aria-hidden="true" />
               <div className="font-medium">素材盘</div>
@@ -499,7 +526,7 @@ export function AppTitlebarMemory() {
               </span>
             )}
           </PopoverTrigger>
-          <PopoverContent side="bottom" align="start" sideOffset={4} className="max-h-(--available-height) w-72 max-w-[calc(100vw-1rem)] gap-2.5 overflow-y-auto p-2.5 text-xs data-closed:pointer-events-none">
+          <PopoverContent {...titlebarPopupProps} className={`${titlebarPopupClass} w-72 gap-2.5`}>
             <div className="flex items-center gap-1.5">
               <CloudDownload className={`size-3.5 ${baiduIcon}`} aria-hidden="true" />
               <PopoverTitle className="min-w-0 flex-1 text-xs">百度网盘</PopoverTitle>

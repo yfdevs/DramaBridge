@@ -61,6 +61,8 @@ htmlcov/
 
 # Temporary files
 /tmp/
+/packages/*/.runs/
+/packages/*/.tmp/
 /temp/
 *.tmp
 *.temp

@@ -28,9 +28,9 @@ export function FilterSearchField({ label, placeholder, value, onChange, onSearc
   onSearch?: () => void;
 }) {
   return (
-    <InputGroup className="h-7 w-full min-w-0 basis-full rounded-md @min-[480px]:max-w-80 @min-[480px]:flex-1 @min-[480px]:basis-auto">
-      <InputGroupAddon>
-        <SearchIcon className="size-3.5" />
+    <InputGroup className="h-8 w-full min-w-0 basis-full rounded-md @min-[480px]:max-w-60 @min-[480px]:flex-[1_1_9rem]">
+      <InputGroupAddon className="pl-2.5 group-focus-within/input-group:text-primary">
+        <SearchIcon className="size-4" />
       </InputGroupAddon>
       <InputGroupInput
         type="search"
@@ -48,7 +48,7 @@ export function FilterSearchField({ label, placeholder, value, onChange, onSearc
       />
       {value && (
         <InputGroupAddon align="inline-end">
-          <InputGroupButton aria-label="清空搜索" size="icon-xs" onClick={() => onChange("")}>
+          <InputGroupButton type="button" aria-label="清空搜索" size="icon-xs" onClick={() => onChange("")}>
             <CloseIcon className="size-3.5" />
           </InputGroupButton>
         </InputGroupAddon>

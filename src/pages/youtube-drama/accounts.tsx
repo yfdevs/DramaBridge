@@ -1,7 +1,8 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { useYoutubeRuntime } from "./use-youtube-runtime";
 import { useEffect, useState, type FormEvent } from "react";
+import { RefreshIcon, UndoIcon, SettingsIcon } from "@/components/ui/solar-icons";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/notifications";
@@ -42,7 +43,7 @@ import {
   AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import { youtubeService, isYoutubeWeb, type YoutubeOauth } from "@/platforms/youtube-drama/service";
-import { YoutubeServiceActions, YoutubeServiceRequired, YoutubePageContent, YoutubeSelect } from "./shared";
+import { YoutubeServiceActions, YoutubeServiceRequired, YoutubePageContent } from "./shared";
 
 export function YoutubeAccountsPage() {
   const model = useYoutubeRuntime();
@@ -147,6 +148,7 @@ export function YoutubeAccountsPage() {
       (authorization === "all" || account.authorized === (authorization === "authorized")),
   );
   const list = useYoutubePagination(filtered);
+  const hasFilters = Boolean(keyword.trim() || authorization !== "all");
   const disabled = locked || model.loading || !status.running || pendingLogin !== null;
   const saveName = (id: string) => {
     if (disabled || !editedName.trim()) return;
@@ -176,14 +178,53 @@ export function YoutubeAccountsPage() {
       }
     }).finally(() => setCreating(false));
   };
+  const accountActions = (
+    <>
+      <Tooltip>
+      <TooltipTrigger render={<Button
+        size="icon-sm"
+        variant="outline"
+        aria-label="登录 Google"
+        disabled={disabled}
+        onClick={() => openGoogleLogin()}
+      />}>
+        <img src={googleMark} alt="" aria-hidden="true" className="size-4" />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={8}>登录 Google，批量同步频道</TooltipContent>
+      </Tooltip>
+      <Button
+        size="sm"
+        disabled={disabled}
+        onClick={() => {
+          if (category === "browser") { openGoogleLogin(); return; }
+          setName("");
+          setAddError("");
+          toast.dismiss(undefined, { immediate: true });
+          setAdding(true);
+        }}
+      >
+        {category === "browser" ? model.browserLogins.length?"同步频道":"登录 Google" : "添加 API 账号"}
+      </Button>
+    </>
+  );
   return (
     <main
       aria-label="YouTube 账号管理"
-      className="youtube-theme flex min-h-0 min-w-0 flex-1 flex-col bg-background"
+      className="youtube-theme youtube-list-page flex min-h-0 min-w-0 flex-1 flex-col bg-background"
     >
-      <YoutubeServiceActions model={model} title="YouTube 账号管理" />
+      <YoutubeServiceActions model={model} title="YouTube 账号管理">
+        {!isYoutubeWeb && category === "api" && (
+          <Tooltip>
+            <TooltipTrigger render={<Button nativeButton={false} render={<Link to="/youtube-drama/config" />} size="icon-sm" variant="ghost" aria-label="Google 凭据" />}>
+              <SettingsIcon />
+            </TooltipTrigger>
+            <TooltipContent>配置 Google 凭据</TooltipContent>
+          </Tooltip>
+        )}
+        {!isYoutubeWeb && accountActions}
+      </YoutubeServiceActions>
       <YoutubePageContent variant="accounts">
-        <YoutubeServiceRequired model={model} />
+        {(accounts.length > 0 || hasFilters) && <YoutubeServiceRequired model={model} />}
         {pendingLogin && <Alert variant={loginPhase==="failed"?"destructive":"default"} role={loginPhase==="failed"?"alert":"status"} className="p-4">
           <AlertTitle>{loginPhase === "loading-channels" ? "正在读取频道" : loginPhase === "verifying" ? "正在验证登录" : loginPhase === "failed" ? "需要确认账号或频道" : "等待浏览器登录"}</AlertTitle>
           <AlertDescription className="mt-1 max-w-prose break-words">
@@ -265,12 +306,8 @@ export function YoutubeAccountsPage() {
             </Button>
           </section>
         )}
-        <section aria-label="YouTube 账号列表" aria-busy={model.loading} className="min-w-0">
-          <FilterToolbar label="账号筛选" className="pb-3">
-            <div className="w-40 shrink-0">
-              <YoutubeSelect label="账号类型" value={category} onChange={value => {setCategory(value);list.reset();}}
-                options={[{value:"api",label:"API 账号"},{value:"browser",label:"浏览器频道"}]} />
-            </div>
+        <section aria-label="YouTube 账号列表" aria-busy={model.loading} className="youtube-list flex min-h-0 min-w-0 flex-1 flex-col">
+          <FilterToolbar label="账号筛选" className="shrink-0 border-b px-4 py-1.5">
             <FilterSearchField
               label="搜索账号"
               placeholder="搜索账号名称"
@@ -284,8 +321,19 @@ export function YoutubeAccountsPage() {
               label="筛选账号"
               groups={[
                 {
+                  key: "category",
+                  label: "账号类型",
+                  value: category,
+                  defaultValue: "api",
+                  onChange: value => { setCategory(value); list.reset(); },
+                  options: [
+                    { value: "api", label: "API" },
+                    { value: "browser", label: "浏览器" },
+                  ],
+                },
+                {
                   key: "authorization",
-                  label: "视频上传授权",
+                  label: "上传授权",
                   value: authorization,
                   defaultValue: "all",
                   onChange: (value) => {
@@ -293,68 +341,53 @@ export function YoutubeAccountsPage() {
                     list.reset();
                   },
                   options: [
-                    { value: "all", label: "全部状态" },
-                    { value: "authorized", label: "已授权" },
+                    { value: "all", label: "全部" },
+                    { value: "authorized", label: "授权" },
                     { value: "unauthorized", label: "未授权" },
                   ],
                 },
               ]}
             />
-            <span className="ml-auto text-xs text-muted-foreground">
-              {category === "browser"
-                ? `共 ${accounts.filter(account => account.uploadMethod === "browser").length} 个浏览器频道`
-                : `共 ${accounts.filter(account => (account.uploadMethod ?? "api") === category).length} 个 API 账号`}
-            </span>
-            <Tooltip>
-            <TooltipTrigger render={<Button
-              size="icon-sm"
-              variant="outline"
-              aria-label="登录 Google"
-              disabled={disabled}
-              onClick={() => openGoogleLogin()}
-            />}>
-              <img src={googleMark} alt="" aria-hidden="true" className="size-4" />
-            </TooltipTrigger>
-            <TooltipContent side="bottom" sideOffset={8}>登录 Google，批量同步频道</TooltipContent>
-            </Tooltip>
-            <Button
-              size="sm"
-              disabled={disabled}
-              onClick={() => {
-                if (category === "browser") { openGoogleLogin(); return; }
-                setName("");
-                setAddError("");
-                toast.dismiss(undefined, { immediate: true });
-                setAdding(true);
-              }}
-            >
-              {category === "browser" ? model.browserLogins.length?"同步频道":"登录 Google" : "添加 API 账号"}
-            </Button>
+            {isYoutubeWeb && accountActions}
+            <YoutubeListPagination list={list} />
           </FilterToolbar>
-          {category==="browser"&&model.browserLogins.length>0&&<div className="mb-4 flex flex-wrap items-center gap-2">
+          {category==="browser"&&model.browserLogins.length>0&&<div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
             <Badge variant="secondary">当前 Google 登录</Badge>
             <span className="break-all text-sm">{model.browserLogins[0]?.googleAccount||`Google 登录 ${model.browserLogins[0]?.profileId.slice(0,8)}`}</span>
             <span className="text-xs text-muted-foreground">所有频道共用此登录</span>
           </div>}
-          <Table aria-label="YouTube 账号列表" aria-busy={model.loading} className="min-w-[720px] table-fixed">
+          <Table key={category + list.page} containerRef={list.containerRef} aria-label="YouTube 账号列表" aria-busy={model.loading} stickyActions className={category === "browser" ? "min-w-[900px] table-fixed" : "min-w-[720px] table-fixed"}>
             <TableHeader>
               <TableRow>
-                <TableHead className={category==="browser"?"w-[34%]":"w-[28%]"}>{category === "browser" ? "频道名称" : "账号名称"}</TableHead>
-                <TableHead className={category==="browser"?"w-[16%]":"w-[27%]"}>{category==="browser"?"同步状态":"上传授权"}</TableHead>
-                <TableHead className={category==="browser"?"w-[26%]":"w-[27%]"}>{category === "browser" ? "频道标识" : "频道"}</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                <TableHead>{category === "browser" ? "频道名称" : "账号名称"}</TableHead>
+                {category === "browser" && <TableHead className="w-[22%]">Google 账号</TableHead>}
+                <TableHead className="w-28">{category==="browser"?"同步状态":"上传授权"}</TableHead>
+                <TableHead className="w-[22%]">{category === "browser" ? "频道标识" : "频道"}</TableHead>
+                <TableHead className={category === "browser" ? "w-52" : "w-72"}>操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody data-skeleton-transition>
               {model.loading && !list.items.length ? (
                 <ManagementTableSkeleton
-                  columns={["w-3/5 max-w-32", "h-4 w-16 rounded-full", "h-4 w-16 rounded-full", "ml-auto h-5 w-20"]}
-                  rowClassName="h-12"
+                  columns={["w-3/5 max-w-32", ...(category === "browser" ? ["w-24"] : []), "h-4 w-16 rounded-full", "h-4 w-16 rounded-full", "h-5 w-20"]}
                 />
               ) : !filtered.length && (
                 <TableRow>
-                  <TableCell colSpan={4} className="p-3">
-                    <EmptyStateCard title={keyword || authorization !== "all" ? "无匹配账号" : "暂无账号"} />
+                  <TableCell colSpan={category === "browser" ? 5 : 4} className="p-3">
+                    {model.listErrors.accounts && !accounts.length ? (
+                      <StateView variant="error" title="账号列表加载失败" description="请检查服务连接后重试"
+                        action={<Button size="sm" variant="outline" disabled={locked} onClick={() => void run(model.refresh, { refresh: false })}><RefreshIcon data-icon="inline-start" />重试</Button>} />
+                    ) : hasFilters ? (
+                      <StateView variant="search" title="无匹配账号" description="试试其他名称或授权状态"
+                        action={<Button size="sm" variant="outline" onClick={() => { setKeyword(""); setAuthorization("all"); list.reset(); }}><UndoIcon data-icon="inline-start" />清除筛选</Button>} />
+                    ) : !status.running ? (
+                      <StateView variant="offline" title="YouTube 服务未启动"
+                        description={isYoutubeWeb ? "请在桌面端启动服务" : "启动服务后即可管理账号"}
+                        action={!isYoutubeWeb && <Button size="sm" variant="outline" nativeButton={false} render={<Link to="/youtube-drama/config" />}>配置环境</Button>} />
+                    ) : (
+                      <StateView variant="account" title={category === "browser" ? "暂无频道" : "暂无 API 账号"}
+                        description={category === "browser" ? "登录 Google 后同步可管理的频道" : "添加账号并完成授权后即可上传视频"} />
+                    )}
                   </TableCell>
                 </TableRow>
               )}
@@ -392,21 +425,32 @@ export function YoutubeAccountsPage() {
                     ) : (
                       <span
                         title={account.name}
-                        className="block max-w-64 truncate text-sm font-medium"
+                        className="block truncate font-medium"
                       >
                         {account.uploadMethod==="browser"?account.name.replace(/\s*[(（]\s*[)）]\s*$/u,""):account.name}
                       </span>
                     )}
-                    {account.uploadMethod==="browser"&&account.browser?.googleAccount&&account.browser.googleAccount!==model.browserLogins[0]?.googleAccount&&
-                      <span className="mt-1 block truncate text-xs text-muted-foreground">{account.browser.googleAccount}</span>}
+                  </TableCell>
+                  {category === "browser" && <TableCell className="truncate text-muted-foreground" title={account.browser?.googleAccount}>
+                    {account.browser?.googleAccount || "—"}
+                  </TableCell>}
+                  <TableCell>
+                    <Badge variant="secondary" className={account.authorized ? "bg-[var(--youtube-success-bg)] text-[var(--youtube-success-text)]" : "text-muted-foreground"}>
+                      {account.uploadMethod === "browser"
+                        ? account.authorized ? "已同步" : "待登录"
+                        : account.authorized ? "已授权" : "未授权"}
+                    </Badge>
                   </TableCell>
                   <TableCell>
-                    {account.uploadMethod === "browser" ? <Badge variant="secondary">{account.authorized ? "已同步" : "待登录"}</Badge> : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="secondary" className="shrink-0 text-xs">
-                        {account.authorized ? "已授权" : "未授权"}
-                      </Badge>
-                      <div className="flex flex-wrap items-center gap-1">
+                    {account.uploadMethod !== "browser" ? <span className="text-xs text-muted-foreground">Google API 授权频道</span> : (
+                    <span className="block truncate text-xs text-muted-foreground" title={account.browser?.channelKey||account.browser?.channelId}>
+                      {account.browser?.channelKey||account.browser?.channelId||"待识别"}
+                    </span>
+                    )}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {account.uploadMethod !== "browser" && <>
                         <Button
                           size="sm"
                           variant="outline"
@@ -445,19 +489,7 @@ export function YoutubeAccountsPage() {
                         >
                           检查
                         </Button>
-                      </div>
-                    </div>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {account.uploadMethod !== "browser" ? <span className="text-xs text-muted-foreground">Google API 授权频道</span> : (
-                    <span className="block truncate text-xs text-muted-foreground" title={account.browser?.channelKey||account.browser?.channelId}>
-                      {account.browser?.channelKey||account.browser?.channelId||"待识别"}
-                    </span>
-                    )}
-                  </TableCell>
-                  <TableCell className="[&>div]:justify-end">
-                    <div className="flex flex-wrap items-center gap-1">
+                      </>}
                       {account.uploadMethod==="browser"&&<Button size="sm" variant="ghost"
                         disabled={disabled||account.browser?.busy||!account.browser?.saved||Boolean(checkingBrowser)}
                         onClick={()=>checkBrowser(account.id)}>{checkingBrowser===account.id?"检查中…":"检查"}</Button>}
@@ -516,19 +548,7 @@ export function YoutubeAccountsPage() {
               ))}
             </TableBody>
           </Table>
-          <YoutubeListPagination list={list} />
         </section>
-        {!isYoutubeWeb && category === "api" && (
-          <p className="text-xs leading-5 text-muted-foreground">
-            Google 凭据：{" "}
-            <Link
-              to="/youtube-drama/config"
-              className="text-foreground underline underline-offset-4"
-            >
-              配置管理
-            </Link>{" "}
-          </p>
-        )}
       </YoutubePageContent>
       <Drawer
         swipeDirection="right"

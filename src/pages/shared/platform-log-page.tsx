@@ -1,9 +1,37 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FilterSearchField, FilterToolbar } from "@/components/filter-controls";
-import { managementContentClass } from "@/pages/shared/management-layout";
-import { OverflowText } from "@/components/ui/overflow-text";
-import { ChevronDownIcon as ChevronDown, ChevronRightIcon as ChevronRight, FolderIcon as Folder, PauseIcon as Pause, PlayIcon as Play, TrashIcon as Trash } from "@/components/ui/solar-icons";
+import { managementTableClass } from "@/pages/shared/management-layout";
+import {
+  ActivityIcon,
+  ArrowDownToLineIcon,
+  BugBoldIcon,
+  ChartDuotoneIcon,
+  CloseIcon,
+  DangerTriangleBoldIcon,
+  DangerCircleBoldIcon,
+  FileTerminalIcon,
+  FolderOpenDuotoneIcon,
+  InfoCircleBoldIcon,
+  ListArrowDownIcon,
+  PanelRightOpenIcon,
+  PauseCircleDuotoneIcon,
+  PlayCircleDuotoneIcon,
+  RefreshIcon,
+  TrashDuotoneIcon,
+  UndoIcon,
+  type SolarIcon,
+} from "@/components/ui/solar-icons";
+import { CodeBlockCopyButton } from "@/components/ui/code-block";
+import {
+  clock,
+  filterLogs,
+  levelLabels,
+  levels,
+  logTimeline,
+  type LevelFilter,
+  type ViewerEntry,
+} from "./log-explorer";
 import {
   memo,
   startTransition,
@@ -17,7 +45,7 @@ import {
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { toast } from "@/components/ui/notifications";
 
-import { useWorkspacePageActive } from "@/components/workspace-toolbar";
+import { useWorkspacePageActive, WorkspaceActions } from "@/components/workspace-toolbar";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,8 +58,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { CodeOutput } from "@/components/code-output";
-import { ArrowDownIcon, ArrowDownToLineIcon } from "@/components/ui/solar-icons";
-import { ListFilterMenu } from "@/components/list-filter-menu";
+import { ListFilterSelect } from "@/components/list-filter-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { PlatformId } from "@/config/navigation";
 import { cn } from "@/lib/utils";
@@ -40,200 +67,319 @@ import {
   clearPlatformLog,
   subscribeToPlatformLogs,
   type AutomationLogEntry,
-  type AutomationLogLevel,
 } from "@/platforms/app-runtime/log-service";
 
-type ViewerEntry = AutomationLogEntry & { viewerId: number };
-type LevelFilter = "all" | AutomationLogLevel;
 type ViewerStatus = "connecting" | "live" | "waiting" | "error";
 
 const MAX_VISIBLE_ENTRIES = 5_000;
 const APPEND_BATCH_INTERVAL_MS = 120;
-const searchableTextCache = new WeakMap<ViewerEntry, string>();
-const levelLabels: Record<AutomationLogLevel, string> = {
-  debug: "调试",
-  info: "信息",
-  warn: "警告",
-  error: "错误",
-};
-const levelTextStyles: Record<AutomationLogLevel, string> = {
-  debug: "text-muted-foreground",
-  info: "text-[var(--log-info)]",
-  warn: "text-[var(--log-warn)]",
-  error: "text-[var(--log-error)]",
-};
-const levelDotStyles: Record<AutomationLogLevel, string> = {
-  debug: "bg-muted-foreground",
-  info: "bg-[var(--log-info)]",
-  warn: "bg-[var(--log-warn)]",
-  error: "bg-[var(--log-error)]",
-};
-
 function appendEntries(current: ViewerEntry[], next: ViewerEntry[]) {
   return [...current, ...next].slice(-MAX_VISIBLE_ENTRIES);
 }
 
-function timeLabel(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const base = date.toLocaleTimeString("zh-CN", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-  return `${base}.${String(date.getMilliseconds()).padStart(3, "0")}`;
+const levelIcons = {
+  info: InfoCircleBoldIcon,
+  warn: DangerTriangleBoldIcon,
+  error: DangerCircleBoldIcon,
+  debug: BugBoldIcon,
+};
+
+function LogAction({
+  icon: Icon,
+  label,
+  hint = label,
+  pressed,
+  disabled,
+  onClick,
+  destructive,
+}: {
+  icon: SolarIcon;
+  label: string;
+  hint?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  destructive?: boolean;
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={label}
+            aria-pressed={pressed}
+            className={cn(
+              "text-muted-foreground aria-pressed:bg-muted aria-pressed:text-primary",
+              destructive && "hover:bg-destructive/10 hover:text-destructive",
+            )}
+            disabled={disabled}
+            onClick={onClick}
+          />
+        }
+      >
+        <Icon className="size-[18px]" />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="end" sideOffset={8}>
+        {hint}
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
-function searchableText(entry: ViewerEntry) {
-  const cached = searchableTextCache.get(entry);
-  if (cached !== undefined) return cached;
-  const text = [
-    entry.message,
-    entry.scope,
-    entry.platform,
-    entry.error?.code,
-    entry.error?.summary,
-    entry.error?.stage,
-    entry.context ? JSON.stringify(entry.context) : "",
-    entry.details ? JSON.stringify(entry.details) : "",
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLocaleLowerCase();
-  searchableTextCache.set(entry, text);
-  return text;
+function Level({ entry }: { entry: ViewerEntry }) {
+  const Icon = levelIcons[entry.level];
+  return (
+    <span className="log-level" data-level={entry.level}>
+      <Icon size={15} />
+      {levelLabels[entry.level]}
+    </span>
+  );
 }
 
-function scopeLabel(scope: string) {
-  const segments = scope.split(":");
-  return segments[segments.length - 1] || scope;
+function sourceLabel(scope: string, platform: string) {
+  return scope.startsWith(platform + ":") ? scope.slice(platform.length + 1) : scope;
+}
+
+function Highlight({ text, query }: { text: string; query: string }) {
+  const index = query ? text.toLowerCase().indexOf(query) : -1;
+  if (index === -1) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <mark className="rounded-xs bg-amber-400/35 text-inherit">
+        {text.slice(index, index + query.length)}
+      </mark>
+      {text.slice(index + query.length)}
+    </>
+  );
 }
 
 const LogRow = memo(function LogRow({
   entry,
-  expanded,
-  onToggle,
+  active,
+  query,
+  onSelect,
 }: {
   entry: ViewerEntry;
-  expanded: boolean;
-  onToggle: (viewerId: number) => void;
+  active: boolean;
+  query: string;
+  onSelect: (entry: ViewerEntry) => void;
 }) {
-  const expandable = Boolean(entry.error || entry.details || entry.context);
-  const metadataDetail = {
-    ...(entry.context ? { context: entry.context } : {}),
-    ...(entry.details ? { details: entry.details } : {}),
-  };
-  const hasMetadataDetail = Boolean(entry.context || entry.details);
-  const formattedTime = timeLabel(entry.time);
-  const [clock] = formattedTime.split(".");
-  const rowContent = (
-    <>
-      <span className="min-w-0">
-        <span className="line-clamp-2 break-words whitespace-pre-wrap text-xs leading-5 text-foreground">
-          {entry.message}
+  const ms = Date.parse(entry.time);
+  return (
+    <button
+      type="button"
+      className="log-event"
+      data-level={entry.level}
+      data-active={active || undefined}
+      aria-pressed={active}
+      onClick={() => onSelect(entry)}
+    >
+      <time
+        dateTime={entry.time}
+        title={entry.time}
+        className="truncate font-mono text-xs text-muted-foreground"
+      >
+        {Number.isFinite(ms) ? (
+          <>
+            {clock(ms)}
+            <span className="log-ms">.{String(ms % 1000).padStart(3, "0")}</span>
+          </>
+        ) : (
+          entry.time
+        )}
+      </time>
+      <Level entry={entry} />
+      <span className="log-source" title={entry.scope}>
+        <Highlight text={sourceLabel(entry.scope, entry.platform) || "—"} query={query} />
+      </span>
+      <span className="flex min-w-0 items-center gap-2">
+        <span className="truncate">
+          <Highlight text={entry.message || entry.error?.summary || "—"} query={query} />
         </span>
-        {entry.error?.code && !expanded && (
-          <OverflowText
-            as="span"
-            className="mt-0.5 block truncate font-mono text-xs leading-4 text-[var(--log-error)]"
-          >
-            {entry.error.code}
-            {entry.error.summary && entry.error.summary !== entry.message
-              ? `，${entry.error.summary}`
-              : ""}
-          </OverflowText>
+        {entry.error?.code && (
+          <code className="max-w-[35%] truncate text-[11px] text-(--log-error)">
+            <Highlight text={entry.error.code} query={query} />
+          </code>
         )}
       </span>
-      <OverflowText
-        as="span"
-        className="hidden truncate text-right font-mono text-xs font-medium text-muted-foreground/70 @min-[650px]:block"
-        title={entry.scope}
-      >
-        {scopeLabel(entry.scope)}
-      </OverflowText>
-      {expandable ? (
-        expanded ? (
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="size-3.5 text-muted-foreground/60 transition-colors group-hover/row:text-muted-foreground" />
-        )
-      ) : (
-        <span />
-      )}
-    </>
+      <PanelRightOpenIcon className="log-open size-4" />
+    </button>
   );
+});
 
+function LogDetails({ entry, onClose }: { entry: ViewerEntry; onClose: () => void }) {
+  const { viewerId: _, ...record } = entry;
+  const { context, details, error } = record;
+  const date = new Date(entry.time);
+  const timestamp = Number.isFinite(date.getTime())
+    ? `${date.toLocaleDateString("sv-SE")} ${clock(date.getTime())}.${String(date.getMilliseconds()).padStart(3, "0")}`
+    : entry.time;
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    close.current?.focus({ preventScroll: true });
+    return () => {
+      if (
+        previous instanceof HTMLElement &&
+        previous.isConnected &&
+        document.activeElement === document.body
+      )
+        previous.focus({ preventScroll: true });
+    };
+  }, []);
   return (
-    <div
-      className={cn(
-        "group/row px-3 hover:bg-muted/30",
-        entry.level === "error" && "bg-[var(--log-error-bg)]",
-      )}
-    >
-      <div className="grid min-w-0 grid-cols-[64px_48px_minmax(0,1fr)] items-center gap-2 py-2">
-        <time
-          dateTime={entry.time}
-          title={entry.time}
-          className="font-mono text-xs tabular-nums text-muted-foreground/80"
-        >
-          {clock}
-        </time>
-        <span
-          className={cn(
-            "flex items-center gap-1.5 text-xs font-medium",
-            levelTextStyles[entry.level],
-          )}
-        >
-          <span className={cn("size-1.5 shrink-0 rounded-full", levelDotStyles[entry.level])} />
-          {levelLabels[entry.level]}
-        </span>
-        {expandable ? (
-          <button
-            type="button"
-            className="grid min-w-0 grid-cols-[minmax(0,1fr)_16px] @min-[650px]:grid-cols-[minmax(0,1fr)_84px_16px] items-center gap-2 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            aria-expanded={expanded}
-            onClick={() => onToggle(entry.viewerId)}
-          >
-            {rowContent}
-          </button>
-        ) : (
-          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_16px] @min-[650px]:grid-cols-[minmax(0,1fr)_84px_16px] items-center gap-2">
-            {rowContent}
+    <aside className="log-inspector" aria-label="日志详情">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b pr-2 pl-4">
+        <FileTerminalIcon className="mr-1 size-4 text-muted-foreground" />
+        <strong className="mr-auto text-[13px] font-medium">日志详情</strong>
+        <CodeBlockCopyButton
+          value={JSON.stringify(record, null, 2)}
+          aria-label="复制完整日志"
+          title="复制完整日志"
+        />
+        <Button ref={close} size="icon-xs" variant="ghost" onClick={onClose} aria-label="关闭详情">
+          <CloseIcon />
+        </Button>
+      </div>
+      <div className="min-h-0 space-y-4 overflow-auto p-4 text-xs select-text [overflow-wrap:anywhere]">
+        <Level entry={entry} />
+        <p className="text-[13px] leading-6 whitespace-pre-wrap">{entry.message}</p>
+        {error && (
+          <div className="space-y-1.5 rounded-md bg-(--log-error-bg) p-3 text-(--log-error)">
+            {error.code && <code className="font-semibold">{error.code}</code>}
+            <p className="leading-5 whitespace-pre-wrap">{error.summary}</p>
+            {error.codes && error.codes.length > 1 && (
+              <code className="block">{error.codes.join(" → ")}</code>
+            )}
           </div>
         )}
+        <dl className="grid grid-cols-[4em_minmax(0,1fr)] gap-2.5 border-y py-3 [&_dd]:font-mono [&_dt]:text-muted-foreground">
+          <dt>时间</dt>
+          <dd title={entry.time}>{timestamp}</dd>
+          <dt>来源</dt>
+          <dd>{entry.scope}</dd>
+          <dt>进程</dt>
+          <dd>{entry.pid}</dd>
+          {error?.stage && (
+            <>
+              <dt>阶段</dt>
+              <dd>{error.stage}</dd>
+            </>
+          )}
+        </dl>
+        {context && <CodeOutput title="上下文" value={JSON.stringify(context, null, 2)} />}
+        {details && <CodeOutput title="详细数据" value={JSON.stringify(details, null, 2)} />}
       </div>
-      {expanded && (
-        <div className="mb-3 ml-0 sm:ml-[140px] overflow-hidden rounded-md bg-muted/45">
-          {entry.error && (
-            <div className={cn("px-3 py-2.5", hasMetadataDetail && "")}>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {entry.error.code && (
-                  <code className="rounded bg-[var(--log-error)]/10 px-1.5 py-0.5 font-mono text-xs text-[var(--log-error)]">
-                    {entry.error.code}
-                  </code>
-                )}
-                <span className="font-mono text-xs text-muted-foreground">{entry.error.stage}</span>
-              </div>
-              <p className="mt-1.5 text-xs leading-5 text-foreground/85">{entry.error.summary}</p>
-              {entry.error.codes && entry.error.codes.length > 1 && (
-                <p className="mt-1 font-mono text-xs leading-4 text-muted-foreground">
-                  {entry.error.codes.join(" → ")}
-                </p>
+    </aside>
+  );
+}
+
+function Timeline({
+  entries,
+  onJump,
+}: {
+  entries: ViewerEntry[];
+  onJump: (index: number) => void;
+}) {
+  const timeline = useMemo(() => logTimeline(entries), [entries]);
+  const [hover, setHover] = useState<number | null>(null);
+  if (!timeline) return null;
+  const { bars, from, until, peak, step } = timeline;
+  const firstBar = bars.findIndex((bar) => bar.first >= 0);
+  const current = hover === null ? undefined : bars[hover];
+  return (
+    <div className="log-timeline" role="group" aria-label="日志时间分布">
+      <div className="log-bars" onMouseLeave={() => setHover(null)}>
+        {bars.map(({ time, counts, first, error }, index) => (
+          <button
+            type="button"
+            key={index}
+            disabled={first < 0}
+            tabIndex={index === firstBar ? 0 : -1}
+            aria-label={`${clock(time)}，${counts.all} 条，${counts.error} 个错误`}
+            onMouseEnter={() => setHover(index)}
+            onFocus={() => setHover(index)}
+            onBlur={() => setHover(null)}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+              event.preventDefault();
+              const offset = event.key === "ArrowLeft" ? -1 : 1;
+              let target = index + offset;
+              while (bars[target]?.first === -1) target += offset;
+              const node = event.currentTarget.parentElement?.children[target];
+              if (node instanceof HTMLButtonElement) node.focus();
+            }}
+            onClick={() => {
+              setHover(null);
+              onJump(error >= 0 ? error : first);
+            }}
+          >
+            <span style={{ height: (counts.all / peak) * 100 + "%" }}>
+              {levels.map(
+                (level) =>
+                  counts[level] > 0 && (
+                    <i key={level} data-level={level} style={{ flexGrow: counts[level] }} />
+                  ),
               )}
-            </div>
-          )}
-          {hasMetadataDetail && (
-            <CodeOutput title="日志数据" value={JSON.stringify(metadataDetail, null, 2)} />
-          )}
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-muted-foreground">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <span key={i}>{clock(from + (i * (until - from)) / 4)}</span>
+        ))}
+      </div>
+      {current && hover !== null && current.first >= 0 && (
+        <div
+          className="pointer-events-none absolute top-full z-10 -mt-4 -translate-x-1/2 rounded-md bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10"
+          style={{
+            left: `clamp(105px, ${((hover + 0.5) * 100) / bars.length}%, calc(100% - 105px))`,
+          }}
+        >
+          <div className="flex gap-4">
+            <span className="font-mono">
+              {clock(current.time)} – {clock(current.time + step)}
+            </span>
+            {current.counts.all} 条
+          </div>
+          <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1">
+            {levels.map(
+              (l) =>
+                current.counts[l] > 0 && (
+                  <span key={l} className="log-level" data-level={l}>
+                    {levelLabels[l]} {current.counts[l]}
+                  </span>
+                ),
+            )}
+          </div>
         </div>
       )}
     </div>
   );
-});
+}
+
+function LogSkeleton() {
+  return (
+    <div role="status" aria-label="正在读取日志">
+      {Array.from({ length: 18 }, (_, i) => (
+        <div key={i} className="log-event" aria-hidden="true">
+          <Skeleton className="h-2.5 w-4/5" />
+          <Skeleton className="h-3 w-9" />
+          <Skeleton className="log-source h-3 w-14" />
+          <Skeleton className={cn("h-2.5 max-w-96", i % 2 ? "w-2/5" : "w-3/5")} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   const [entries, setEntries] = useState<ViewerEntry[]>([]);
+  const [reconnect, setReconnect] = useState(0);
   const [status, setStatus] = useState<ViewerStatus>("connecting");
   const [statusMessage, setStatusMessage] = useState("正在连接日志流…");
   const [filePath, setFilePath] = useState<string | null>(null);
@@ -242,10 +388,13 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   const [paused, setPaused] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [follow, setFollow] = useState(true);
-  const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
+  const [selected, setSelected] = useState<ViewerEntry | null>(null);
+  const [source, setSource] = useState("");
+  const [showChart, setShowChart] = useState(true);
+  const [jumpId, setJumpId] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const deferredQuery = useDeferredValue(query.trim().toLocaleLowerCase());
+  const deferredQuery = useDeferredValue(query.trim().toLowerCase());
   const currentFileName = filePath?.split(/[\\/]/).pop() ?? "尚未生成日志文件";
   const sequence = useRef(0);
   const pausedRef = useRef(false);
@@ -296,7 +445,9 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
           cancelAppendBatch();
           pendingRef.current = [];
           setPendingCount(0);
-          setEntries(identify(event.entries));
+          setSelected(null);
+          setJumpId(null);
+          setEntries(identify(event.entries.slice(-MAX_VISIBLE_ENTRIES)));
           setFilePath(event.filePath);
           setStatus("live");
           setStatusMessage(event.filePath ? "实时监听中" : "等待日志文件");
@@ -319,6 +470,8 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
           cancelAppendBatch();
           pendingRef.current = [];
           setPendingCount(0);
+          setSelected(null);
+          setJumpId(null);
           setEntries([]);
           setFilePath(event.filePath);
           setStatus("live");
@@ -342,40 +495,53 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
       unsubscribe();
       cancelAppendBatch();
     };
-  }, [cancelAppendBatch, identify, platform, queueAppendBatch]);
+  }, [cancelAppendBatch, identify, platform, queueAppendBatch, reconnect]);
 
-  const filteredEntries = useMemo(() => {
-    if (level === "all" && !deferredQuery) return entries;
-    return entries.filter(
-      (entry) =>
-        (level === "all" || entry.level === level) &&
-        (!deferredQuery || searchableText(entry).includes(deferredQuery)),
-    );
-  }, [deferredQuery, entries, level]);
+  const {
+    matches: filteredEntries,
+    counts,
+    sources,
+  } = useMemo(
+    () => filterLogs(entries, deferredQuery, level, source),
+    [entries, deferredQuery, level, source],
+  );
+  const resetFilters = () => {
+    setQuery("");
+    setLevel("all");
+    setSource("");
+  };
+  useEffect(() => {
+    setSelected(null);
+    setJumpId(null);
+  }, [level, source, deferredQuery]);
+  const closeDetails = useCallback(() => setSelected(null), []);
+  const selectEntry = useCallback((entry: ViewerEntry) => {
+    setFollow(false);
+    setJumpId(null);
+    setSelected((current) => (current === entry ? null : entry));
+  }, []);
+  const jumpTo = (index: number) => {
+    setFollow(false);
+    setSelected(null);
+    setJumpId(filteredEntries[index].viewerId);
+    virtuosoRef.current?.scrollToIndex({ index, align: "center" });
+  };
   useEffect(() => {
     if (!follow || paused || !filteredEntries.length) return;
     const frame = requestAnimationFrame(() =>
       virtuosoRef.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: "auto" }),
     );
     return () => cancelAnimationFrame(frame);
-  }, [follow, paused, filteredEntries]);
+  }, [follow, paused, filteredEntries, showChart]);
   const followLatest = () => {
+    setSelected(null);
     if (pausedRef.current) togglePaused();
+    setJumpId(null);
     setFollow(true);
     requestAnimationFrame(() =>
       virtuosoRef.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: "auto" }),
     );
   };
-
-  const toggleExpanded = useCallback((viewerId: number) => {
-    setFollow(false);
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(viewerId)) next.delete(viewerId);
-      else next.add(viewerId);
-      return next;
-    });
-  }, []);
 
   const togglePaused = () => {
     if (pausedRef.current) {
@@ -408,6 +574,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
       pendingRef.current = [];
       cancelAppendBatch();
       setPendingCount(0);
+      setSelected(null);
       setEntries([]);
       toast.success("日志已清空，继续接收新日志");
     } catch (error) {
@@ -432,233 +599,254 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   return (
     <main
       className={cn(
-        managementContentClass,
-        "platform-log-viewer h-full min-h-[400px]",
-        platform === "youtube-drama" && "youtube-theme youtube-log",
+        managementTableClass,
+        "platform-log-viewer h-full overflow-hidden",
+        platform === "youtube-drama" && "youtube-theme",
       )}
     >
-      <FilterToolbar label="日志筛选">
+      <WorkspaceActions label="日志操作">
+        <div className="flex items-center gap-0.5">
+          <LogAction
+            icon={paused ? PlayCircleDuotoneIcon : PauseCircleDuotoneIcon}
+            label={paused ? "继续刷新日志" : "暂停刷新日志"}
+            hint={paused && pendingCount ? `继续刷新，${pendingCount} 条待更新` : undefined}
+            pressed={paused}
+            onClick={togglePaused}
+          />
+          <LogAction
+            icon={ListArrowDownIcon}
+            label="跟随最新日志"
+            pressed={follow && !paused}
+            hint={follow && !paused ? "停止跟随" : "跟随最新日志"}
+            onClick={() => (follow && !paused ? setFollow(false) : followLatest())}
+          />
+          <LogAction
+            icon={ChartDuotoneIcon}
+            label="显示时间分布"
+            pressed={showChart}
+            hint={showChart ? "收起时间分布" : "显示时间分布"}
+            onClick={() => setShowChart((value) => !value)}
+          />
+        </div>
+        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+        <div className="flex items-center gap-0.5">
+          <LogAction
+            icon={FolderOpenDuotoneIcon}
+            label="打开日志目录"
+            onClick={() => void openFolder()}
+          />
+          <LogAction
+            icon={TrashDuotoneIcon}
+            label="清理当前日志"
+            disabled={clearing || !filePath}
+            destructive
+            onClick={() => setConfirmClear(true)}
+          />
+        </div>
+      </WorkspaceActions>
+      <FilterToolbar label="日志筛选" className="shrink-0 px-4 py-2">
         <FilterSearchField
           label="搜索日志"
-          placeholder="搜索账号、任务、范围或错误码"
+          placeholder="搜索日志、账号或错误码"
           value={query}
           onChange={setQuery}
         />
-        <ListFilterMenu
-          label="筛选日志"
-          groups={[
-            {
-              key: "level",
-              label: "日志级别",
-              value: level,
-              defaultValue: "all",
-              onChange: (value) => setLevel(value as LevelFilter),
+        {sources.length > 1 && (
+          <ListFilterSelect
+            group={{
+              key: "source",
+              label: "来源",
+              value: source,
+              defaultValue: "",
               options: [
-                { value: "all", label: "全部级别" },
-                ...(["error", "warn", "info", "debug"] as const).map((value) => ({
-                  value,
-                  label: levelLabels[value],
-                })),
+                { value: "", label: "全部" },
+                ...sources.map((value) => ({ value, label: sourceLabel(value, platform) })),
               ],
-            },
-          ]}
-        />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="state"
-                data-active={paused ? "" : undefined}
-                size="icon-sm"
-                aria-label={paused ? "继续刷新日志" : "暂停刷新日志"}
-                aria-pressed={paused}
-                onClick={togglePaused}
-              />
-            }
-          >
-            {paused ? <Play /> : <Pause />}
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end" sideOffset={8}>
-            {paused
-              ? `继续刷新${pendingCount ? `（有 ${pendingCount} 条新日志）` : ""}`
-              : "暂停刷新"}
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="state"
-                data-active={follow && !paused ? "" : undefined}
-                size="icon-sm"
-                aria-label="跟随最新日志"
-                aria-pressed={follow && !paused}
-                onClick={() => (follow && !paused ? setFollow(false) : followLatest())}
-              />
-            }
-          >
-            <ArrowDownToLineIcon />
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end" sideOffset={8}>
-            {follow && !paused ? "正在跟随最新日志，点击停止跟随" : "跟随最新日志"}
-          </TooltipContent>
-        </Tooltip>
-        <div
-          className="flex min-w-28 max-w-52 shrink items-center gap-2"
-          title={`${statusMessage}${filePath ? `，${filePath}` : ""}`}
-        >
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              status === "live" && "bg-[var(--log-ready)]",
-              status === "connecting" && "bg-[var(--log-info)] motion-safe:animate-pulse",
-              status === "waiting" && "bg-[var(--log-warn)]",
-              status === "error" && "bg-[var(--log-error)]",
-            )}
-            role="status"
-            aria-label={statusMessage}
-          />
-          <OverflowText as="span" className="min-w-0 truncate text-xs text-muted-foreground">
-            {status === "live"
-              ? paused
-                ? `已暂停${pendingCount ? `，${pendingCount} 条待更新` : ""}`
-                : "实时接收中"
-              : statusMessage}
-          </OverflowText>
-        </div>
-        <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-          {filteredEntries.length === entries.length
-            ? `${entries.length} 条`
-            : `${filteredEntries.length} / ${entries.length} 条`}
-        </span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="打开日志目录"
-                onClick={() => void openFolder()}
-              />
-            }
-          >
-            <Folder />
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end" sideOffset={8}>
-            打开日志目录
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="清理当前日志"
-                disabled={clearing || !filePath}
-                onClick={() => setConfirmClear(true)}
-              />
-            }
-          >
-            <Trash />
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end" sideOffset={8}>
-            清理当前日志
-          </TooltipContent>
-        </Tooltip>
-      </FilterToolbar>
-
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <OverflowText
-          as="span"
-          className="min-w-0 truncate font-mono"
-          title={filePath ?? undefined}
-        >
-          {currentFileName}
-        </OverflowText>
-        {(query || level !== "all") && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              setQuery("");
-              setLevel("all");
+              onChange: setSource,
             }}
+          />
+        )}
+        <div className="log-levels" role="group" aria-label="日志级别">
+          {(["all", ...levels] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              data-level={item}
+              aria-pressed={level === item}
+              onClick={() => setLevel(item === level ? "all" : item)}
+            >
+              {item !== "all" && <i />}
+              {levelLabels[item]}
+              <span>{counts[item]}</span>
+            </button>
+          ))}
+        </div>
+        {(query || level !== "all" || source) && filteredEntries.length > 0 && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label="清除筛选"
+            title="清除筛选"
+            onClick={resetFilters}
           >
-            清除筛选
+            <UndoIcon />
           </Button>
         )}
-      </div>
-      <section
-        className="relative min-h-0 flex-1 overflow-hidden"
-        aria-label="日志内容"
-        data-skeleton-transition
-        onWheelCapture={(event) => {
-          if (event.deltaY < 0) setFollow(false);
-        }}
-        onTouchMoveCapture={() => setFollow(false)}
-        onPointerDownCapture={() => {
-          pointerScrollingRef.current = true;
-        }}
-        onPointerUpCapture={() => {
-          pointerScrollingRef.current = false;
-        }}
-        onKeyDownCapture={(event) => {
-          if (["ArrowUp", "PageUp", "Home"].includes(event.key)) setFollow(false);
+      </FilterToolbar>
+      {showChart && filteredEntries.length > 0 && (
+        <Timeline entries={filteredEntries} onJump={jumpTo} />
+      )}
+      <div
+        className="relative flex min-h-0 flex-1 border-t"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") closeDetails();
         }}
       >
-        {filteredEntries.length > 0 ? (
-          <Virtuoso
-            ref={virtuosoRef}
-            className="scroll-fade-y"
-            data={filteredEntries}
-            computeItemKey={(_index, entry) => entry.viewerId}
-            followOutput={() => (follow && !paused ? "auto" : false)}
-            totalListHeightChanged={() => {
-              if (follow && !paused)
-                requestAnimationFrame(() =>
-                  virtuosoRef.current?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: "auto" }),
-                );
-            }}
-            atBottomThreshold={24}
-            atBottomStateChange={(atBottom) => {
-              if (!atBottom && pointerScrollingRef.current) setFollow(false);
-            }}
-            itemContent={(_index, entry) => (
-              <LogRow
-                entry={entry}
-                expanded={expanded.has(entry.viewerId)}
-                onToggle={toggleExpanded}
-              />
-            )}
-          />
-        ) : status === "connecting" && !entries.length ? (
-          <LogSkeleton />
-        ) : (
-          <EmptyStateCard
-            className="h-full border-0"
-            title={entries.length > 0 ? "没有匹配的日志" : "暂无日志"}
-            description={entries.length > 0
-              ? "请调整搜索词或清除筛选"
-              : status === "waiting"
-                ? "平台开始运行后，新日志会自动出现在这里"
-                : "正在读取最近日志并连接实时日志流"}
-          />
-        )}
-        {!follow && filteredEntries.length > 0 && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-            <Button
-              size="sm"
-              variant="secondary"
-              className="pointer-events-auto gap-2 shadow-sm"
-              onClick={followLatest}
-            >
-              <ArrowDownIcon aria-hidden="true" />
-            </Button>
-          </div>
-        )}
-      </section>
+        <section
+          className="@container/stream relative min-h-0 min-w-0 flex-1 overflow-hidden"
+          aria-label="日志内容"
+          data-skeleton-transition
+          onWheelCapture={(event) => {
+            if (event.deltaY < 0) setFollow(false);
+          }}
+          onTouchMoveCapture={() => setFollow(false)}
+          onPointerDownCapture={() => {
+            pointerScrollingRef.current = true;
+          }}
+          onPointerCancelCapture={() => {
+            pointerScrollingRef.current = false;
+          }}
+          onPointerUpCapture={() => {
+            pointerScrollingRef.current = false;
+          }}
+          onKeyDownCapture={(event) => {
+            if (["ArrowUp", "PageUp", "Home"].includes(event.key)) setFollow(false);
+          }}
+        >
+          {filteredEntries.length > 0 ? (
+            <Virtuoso
+              ref={virtuosoRef}
+              fixedItemHeight={34}
+              initialTopMostItemIndex={follow ? { index: "LAST", align: "end" } : 0}
+              data={filteredEntries}
+              computeItemKey={(_index, entry) => entry.viewerId}
+              atBottomThreshold={24}
+              atBottomStateChange={(atBottom) => {
+                if (!atBottom && pointerScrollingRef.current) setFollow(false);
+              }}
+              itemContent={(_index, entry) => (
+                <LogRow
+                  entry={entry}
+                  active={(selected?.viewerId ?? jumpId) === entry.viewerId}
+                  query={deferredQuery}
+                  onSelect={selectEntry}
+                />
+              )}
+            />
+          ) : status === "connecting" && !entries.length ? (
+            <LogSkeleton />
+          ) : (
+            <StateView
+              className="h-full border-0"
+              variant={
+                entries.length
+                  ? "search"
+                  : status === "error"
+                    ? "error"
+                    : status === "waiting"
+                      ? "pending"
+                      : "logs"
+              }
+              title={
+                entries.length
+                  ? "没有匹配的日志"
+                  : status === "error"
+                    ? "日志连接失败"
+                    : status === "waiting"
+                      ? "等待日志"
+                      : "暂无日志"
+              }
+              description={
+                entries.length
+                  ? "试试其他关键词或日志级别"
+                  : status === "error"
+                    ? "请检查平台服务后重新连接"
+                    : "有新日志时会自动显示在这里"
+              }
+              action={
+                entries.length ? (
+                  <Button size="sm" variant="outline" onClick={resetFilters}>
+                    <UndoIcon data-icon="inline-start" />
+                    清除筛选
+                  </Button>
+                ) : status === "error" ? (
+                  <Button size="sm" variant="outline" onClick={() => setReconnect((n) => n + 1)}>
+                    <RefreshIcon />
+                    重新连接
+                  </Button>
+                ) : null
+              }
+            />
+          )}
+        </section>
+        {selected && <LogDetails key={selected.viewerId} entry={selected} onClose={closeDetails} />}
+      </div>
 
+      <footer className="flex h-8 min-w-0 shrink-0 items-center gap-3 border-t pr-16 pl-4 text-xs text-muted-foreground">
+        <span role="status" className="flex min-w-0 items-center gap-2" title={statusMessage}>
+          <ActivityIcon
+            className="size-4 shrink-0"
+            style={{
+              color:
+                status === "error"
+                  ? "var(--log-error)"
+                  : paused || status === "waiting"
+                    ? "var(--log-warn)"
+                    : status === "live"
+                      ? "var(--log-ready)"
+                      : "var(--log-info)",
+            }}
+          />
+          <span className="truncate">
+            {status === "live"
+              ? paused
+                ? pendingCount
+                  ? `暂停 · ${pendingCount} 条待更新`
+                  : "已暂停"
+                : filePath
+                  ? "实时接收中"
+                  : "等待日志文件"
+              : statusMessage}
+          </span>
+        </span>
+        {status === "error" && entries.length > 0 && (
+          <Button size="xs" variant="ghost" onClick={() => setReconnect((n) => n + 1)}>
+            <RefreshIcon />
+            重新连接
+          </Button>
+        )}
+        {filePath && (
+          <span
+            className="hidden min-w-0 items-center gap-1.5 font-mono text-[11px] @min-[560px]:flex"
+            title={filePath}
+          >
+            <FileTerminalIcon size={15} className="shrink-0" />
+            <span className="truncate">{currentFileName}</span>
+          </span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          {!follow && !paused && filteredEntries.length > 0 && (
+            <Button size="xs" variant="secondary" onClick={followLatest}>
+              <ArrowDownToLineIcon />
+              回到最新
+            </Button>
+          )}
+          <span className="tabular-nums">
+            {filteredEntries.length !== entries.length && `${filteredEntries.length} / `}
+            {entries.length} 条
+          </span>
+        </div>
+      </footer>
       <AlertDialog open={confirmClear} onOpenChange={setConfirmClear}>
         <AlertDialogContent className={platform === "youtube-drama" ? "youtube-theme" : undefined}>
           <AlertDialogHeader>
@@ -686,22 +874,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   );
 }
 
-function LogSkeleton() {
-  return (
-    <div role="status" aria-label="正在读取日志" className="divide-y divide-border/40">
-      {Array.from({ length: 7 }, (_, index) => (
-        <div key={index} aria-hidden="true" className="grid h-9 grid-cols-[64px_48px_minmax(0,1fr)] items-center gap-2 px-3 @min-[650px]:grid-cols-[64px_48px_minmax(0,1fr)_84px_16px]">
-          <Skeleton className="h-2.5 w-12" />
-          <Skeleton className="h-3 w-8 rounded-full opacity-75" />
-          <Skeleton className={cn("h-2.5 max-w-96", index % 2 === 0 ? "w-4/5" : "w-3/5")} />
-          <Skeleton className="hidden h-2 w-14 justify-self-end opacity-75 @min-[650px]:block" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function PlatformLogPage({ platform }: { platform: PlatformId }) {
   const active = useWorkspacePageActive();
-  return active ? <PlatformLogViewer platform={platform} /> : null;
+  return active ? <PlatformLogViewer key={platform} platform={platform} /> : null;
 }

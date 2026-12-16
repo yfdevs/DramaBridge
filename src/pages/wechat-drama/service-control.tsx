@@ -74,6 +74,7 @@ export function WechatServiceControlPage() {
       running={status.running}
       startDisabled={accountsLoading || accountsError !== null || selectedIds.length === 0}
       onToggle={() => void toggleService()}
+      toolbarAction={<ManualTaskCleanupButton disabled={loading} onCleanup={wechatVideoService.cleanupTasks} onComplete={() => refreshStatus(true)} />}
       beforeBrowserInstances={
         <AccountSelection controls={wechatVideoService.accountControl} runtimes={status.videoAccounts.map(a => ({ ...a, accountId: a.videoAccountId }))}
           locked={loading || status.running}
@@ -85,7 +86,6 @@ export function WechatServiceControlPage() {
             error: accountsError ?? "",
             refresh: loadAccounts,
           }}
-          actions={<ManualTaskCleanupButton disabled={loading} onCleanup={wechatVideoService.cleanupTasks} onComplete={() => refreshStatus(true)} />}
         />
       }
     />

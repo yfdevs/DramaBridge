@@ -1,9 +1,9 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { ManagementStatusSkeleton, ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { FilterSearchField, FilterToolbar } from "@/components/filter-controls";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
 import { OverflowText } from "@/components/ui/overflow-text";
-import { ChevronLeftIcon as ChevronLeft, ChevronRightIcon as ChevronRight, ChevronsLeftIcon as ChevronsLeft, ChevronsRightIcon as ChevronsRight } from "@/components/ui/solar-icons";
+import { RefreshIcon, UndoIcon, ChevronLeftIcon as ChevronLeft, ChevronRightIcon as ChevronRight, ChevronsLeftIcon as ChevronsLeft, ChevronsRightIcon as ChevronsRight } from "@/components/ui/solar-icons";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircleIcon as CheckCircle, DangerTriangleIcon as DangerTriangle } from "@/components/ui/solar-icons";
@@ -110,31 +110,27 @@ function parseAutoSyncSeconds(value: string) {
 }
 
 const stateFilterOptions: SelectOption<StateFilter>[] = [
-  { value: "all", label: "全部任务状态" },
-  ...Object.entries(stateLabels).map(([value, label]) => ({
-    value: value as WechatMiniProgramCatalogUploadState,
-    label,
-  })),
+  { value: "all", label: "全部" },
+  { value: "discovered", label: "待处理" },
+  { value: "missing-source", label: "缺链接" },
+  { value: "downloading", label: "下载中" },
+  { value: "uploading", label: "上传中" },
+  { value: "completed", label: "完成" },
+  { value: "failed", label: "失败" },
+  { value: "interrupted", label: "中断" },
 ];
 
-const episodeFilterOptions: SelectOption<MaterialFilter>[] = [
-  { value: "all", label: "全部前四集" },
-  { value: "complete", label: "前四集已入库" },
-  { value: "pending", label: "前四集待入库" },
-  { value: "failed", label: "前四集失败" },
-];
-
-const coverFilterOptions: SelectOption<MaterialFilter>[] = [
-  { value: "all", label: "全部封面" },
-  { value: "complete", label: "封面已入库" },
-  { value: "pending", label: "封面待入库" },
-  { value: "failed", label: "封面失败" },
+const materialFilterOptions: SelectOption<MaterialFilter>[] = [
+  { value: "all", label: "全部" },
+  { value: "complete", label: "入库" },
+  { value: "pending", label: "待入库" },
+  { value: "failed", label: "失败" },
 ];
 
 const sourceFilterOptions: SelectOption<SourceFilter>[] = [
-  { value: "all", label: "全部网盘资源" },
-  { value: "available", label: "已有网盘链接" },
-  { value: "missing", label: "缺少网盘链接" },
+  { value: "all", label: "全部" },
+  { value: "available", label: "有链接" },
+  { value: "missing", label: "无链接" },
 ];
 
 function episodesComplete(task: WechatMiniProgramCatalogUploadTask) {
@@ -438,7 +434,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
               </Button>
             ) : null}
       </WorkspaceActions>
-      <header className="shrink-0 border-b p-3" data-skeleton-transition>
+      <header className="shrink-0 border-b px-4 py-2" data-skeleton-transition>
         {initialLoading ? (
           <ManagementStatusSkeleton label="正在读取入库记录" />
         ) : (
@@ -480,8 +476,8 @@ export function WechatMiniProgramCatalogUploadWindow() {
         )}
       </header>
 
-      <section className="flex min-h-0 flex-1 flex-col gap-3 p-3">
-        <FilterToolbar label="剧目筛选" className="shrink-0">
+      <section className="flex min-h-0 flex-1 flex-col">
+        <FilterToolbar label="剧目筛选" className="shrink-0 px-4 py-1.5">
           <FilterSearchField
             label="搜索剧目"
             placeholder="搜索剧名、剧 ID 或网盘链接"
@@ -504,7 +500,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                 label: "前四集",
                 value: episodeFilter,
                 defaultValue: "all",
-                options: episodeFilterOptions,
+                options: materialFilterOptions,
                 onChange: (value) => setEpisodeFilter(value as MaterialFilter),
               },
               {
@@ -512,7 +508,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                 label: "封面",
                 value: coverFilter,
                 defaultValue: "all",
-                options: coverFilterOptions,
+                options: materialFilterOptions,
                 onChange: (value) => setCoverFilter(value as MaterialFilter),
               },
               {
@@ -536,28 +532,27 @@ export function WechatMiniProgramCatalogUploadWindow() {
                 containerClassName="h-full overflow-auto overscroll-contain"
                 className="min-w-[1280px] table-fixed"
               >
-                <TableHeader className="sticky top-0 z-10">
+                <TableHeader>
                   <TableRow>
-                    <TableHead className="h-8 w-16">剧 ID</TableHead>
-                    <TableHead className="h-8 w-24">微信 ID</TableHead>
-                    <TableHead className="h-8">剧目</TableHead>
-                    <TableHead className="h-8 w-16 text-right">总集数</TableHead>
-                    <TableHead className="h-8 w-20">网盘资源</TableHead>
-                    <TableHead className="h-8 w-32">前四集</TableHead>
-                    <TableHead className="h-8 w-32">封面</TableHead>
-                    <TableHead className="h-8 w-22">生命周期</TableHead>
-                    <TableHead className="h-8 w-20">发布状态</TableHead>
-                    <TableHead className="h-8 w-24">处理状态</TableHead>
-                    <TableHead className="h-8">异常信息</TableHead>
-                    <TableHead className="h-8 w-28">最近更新</TableHead>
-                    <TableHead className="h-8 w-20 text-left">操作</TableHead>
+                    <TableHead className="w-20">剧 ID</TableHead>
+                    <TableHead className="w-24">微信 ID</TableHead>
+                    <TableHead>剧目</TableHead>
+                    <TableHead className="w-16">总集数</TableHead>
+                    <TableHead className="w-20">网盘资源</TableHead>
+                    <TableHead className="w-32">前四集</TableHead>
+                    <TableHead className="w-32">封面</TableHead>
+                    <TableHead className="w-22">生命周期</TableHead>
+                    <TableHead className="w-20">发布状态</TableHead>
+                    <TableHead className="w-24">处理状态</TableHead>
+                    <TableHead>异常信息</TableHead>
+                    <TableHead className="w-28">最近更新</TableHead>
+                    <TableHead className="w-20">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody data-skeleton-transition>
                   {initialLoading && (
                     <ManagementTableSkeleton
-                      columns={["w-9", "w-14", "w-3/4 max-w-36", "ml-auto w-6", "w-12", "w-20", "w-20", "w-12", "w-12", "h-4 w-14 rounded-full", "w-3/4", "w-16", "h-5 w-12"]}
-                      rowClassName="h-9"
+                      columns={["w-9", "w-14", "w-3/4 max-w-36", "w-6", "w-12", "w-20", "w-20", "w-12", "w-12", "h-4 w-14 rounded-full", "w-3/4", "w-16", "h-5 w-12"]}
                     />
                   )}
                   {pagedTasks.map((task) => {
@@ -582,7 +577,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                             {task.dramaName}
                           </OverflowText>
                         </TableCell>
-                        <TableCell className="py-1.5 text-right text-xs tabular-nums">
+                        <TableCell className="py-1.5 text-xs tabular-nums">
                           {task.episodeCount}
                         </TableCell>
                         <TableCell className="py-1.5">
@@ -681,7 +676,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                         <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                           {formatDateTime(task.updatedAt)}
                         </TableCell>
-                        <TableCell className="py-1.5 text-right">
+                        <TableCell className="py-1.5">
                           {["failed", "interrupted"].includes(task.state) &&
                           task.baiduNetdiskUrl ? (
                             <Button
@@ -707,17 +702,25 @@ export function WechatMiniProgramCatalogUploadWindow() {
               </Table>
             </div>
           ) : (
-            <EmptyStateCard
+            <StateView
+              variant="search"
               title="没有符合条件的剧目"
               description="尝试调整关键词或筛选条件"
-              action={<Button size="sm" variant="outline" type="button" onClick={resetFilters}>清除筛选</Button>}
+              action={<Button size="sm" variant="outline" type="button" onClick={resetFilters}><UndoIcon data-icon="inline-start" />清除筛选</Button>}
             />
           )
         ) : (
-          <EmptyStateCard title="还没有剧目入库记录" description="点击右上角获取剧目" />
+          workspace ? (
+            <StateView variant={workspace.sync.running ? "loading" : "folder"}
+              title={workspace.sync.running ? "正在获取剧目" : "还没有剧目入库记录"}
+              description={workspace.sync.running ? "获取完成后会显示入库记录" : "点击右上角获取剧目"} />
+          ) : (
+            <StateView variant="error" title="无法读取入库记录"
+              action={<Button size="sm" variant="outline" onClick={() => { setLoading(true); void refresh(); }}><RefreshIcon data-icon="inline-start" />重试</Button>} />
+          )
         )}
         {filteredTasks.length ? (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs text-muted-foreground">
             <div className="flex items-center gap-2">
               <span>每页</span>
               <CompactSelect

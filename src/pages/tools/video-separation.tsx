@@ -1,8 +1,8 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { useNotification } from "@/hooks/use-notification";
 import { OverflowText } from "@/components/ui/overflow-text";
-import { InfoIcon } from "@/components/ui/solar-icons";
+import { DocumentAddIcon, FolderOpenIcon, InfoIcon } from "@/components/ui/solar-icons";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { FolderIcon as Folder } from "@/components/ui/solar-icons";
 import {
@@ -23,10 +23,10 @@ type Task = { id: string; directory: string; count: number; seconds: number; mer
 export function VideoSeparationPage() {
   const [tab, setTab] = useState("processing");
   const active = useWorkspacePageActive();
-  return <Tabs value={tab} onValueChange={value => setTab(String(value))} className="flex min-h-0 min-w-0 flex-1 flex-col">
+  return <Tabs value={tab} onValueChange={value => setTab(String(value))} className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <WorkspaceNavigation label="视频处理页面"><TabsList aria-label="视频处理页面"><TabsTrigger value="processing">视频处理</TabsTrigger><TabsTrigger value="compression">视频压缩</TabsTrigger></TabsList></WorkspaceNavigation>
-    <TabsContent value="processing" keepMounted className="min-h-0 data-[hidden]:hidden"><WorkspacePageActivity active={active && tab === "processing"}><VideoProcessingTasks /></WorkspacePageActivity></TabsContent>
-    <TabsContent value="compression" keepMounted className="min-h-0 data-[hidden]:hidden"><WorkspacePageActivity active={active && tab === "compression"}><VideoCompressionPage /></WorkspacePageActivity></TabsContent>
+    <TabsContent value="processing" keepMounted className="flex min-h-0 flex-col overflow-auto data-[hidden]:hidden"><WorkspacePageActivity active={active && tab === "processing"}><VideoProcessingTasks /></WorkspacePageActivity></TabsContent>
+    <TabsContent value="compression" keepMounted className="flex min-h-0 flex-col overflow-auto data-[hidden]:hidden"><WorkspacePageActivity active={active && tab === "compression"}><VideoCompressionPage /></WorkspacePageActivity></TabsContent>
   </Tabs>;
 }
 
@@ -43,6 +43,17 @@ function VideoProcessingTasks() {
   const update = (dir: string, patch: Partial<Task>) =>
     setTasks((current) => current.map((t) => (t.id === dir ? { ...t, ...patch } : t)));
   useEffect(() => service.subscribe(value => update(value.id, {status: value.message})), []);
+  async function chooseDirectory() {
+    try {
+      const selected = await service.choose();
+      if (selected) {
+        setDirectory(selected);
+        setError("");
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   async function add() {
     setAdding(true);
     setError("");
@@ -77,7 +88,7 @@ function VideoProcessingTasks() {
     }
   }
   return (
-    <main className="flex min-h-0 flex-1 flex-col gap-3 p-3">
+    <main className="flex min-h-0 flex-1 flex-col">
       <WorkspaceActions label="视频处理操作">
         <form
           className="flex w-full min-w-0 flex-wrap items-center gap-2"
@@ -105,14 +116,7 @@ function VideoProcessingTasks() {
                   aria-label="选择视频目录"
                   className="text-xs"
                   disabled={adding}
-                  onClick={async () => {
-                    try {
-                      const selected = await service.choose();
-                      if (selected) setDirectory(selected);
-                    } catch (e) {
-                      setError(String(e));
-                    }
-                  }}
+                  onClick={chooseDirectory}
                 >
                   <Folder />
                   选择
@@ -213,7 +217,17 @@ function VideoProcessingTasks() {
           {!tasks.length && (
             <TableRow>
               <TableCell colSpan={6} className="p-3">
-                <EmptyStateCard title="暂无视频处理任务" description="选择视频目录和处理方式后添加任务" />
+                <StateView
+                  variant={adding ? "loading" : directory ? "folder" : "video"}
+                  title={adding ? "正在扫描视频" : directory ? "已选择视频目录" : "暂无视频处理任务"}
+                  description={adding ? "正在读取目录中的视频文件" : directory ? "确认顶部处理方式后添加任务" : "选择一个包含剧集视频的目录"}
+                  action={!adding && (
+                    <Button size="sm" variant="outline" onClick={directory ? add : chooseDirectory}>
+                      {directory ? <DocumentAddIcon data-icon="inline-start" /> : <FolderOpenIcon data-icon="inline-start" />}
+                      {directory ? "添加任务" : "选择目录"}
+                    </Button>
+                  )}
+                />
               </TableCell>
             </TableRow>
           )}

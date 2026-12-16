@@ -224,7 +224,7 @@ export function BaiduNetdiskPanel() {
             <label htmlFor="baidu-netdisk-install-path" className="text-xs font-medium">
               百度网盘安装目录
             </label>
-            <InputGroup className="h-8 rounded-lg">
+            <InputGroup className="h-8">
               <InputGroupInput
                 id="baidu-netdisk-install-path"
                 value={installPath}

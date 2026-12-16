@@ -1,8 +1,8 @@
+import { Progress } from "@/components/ui/progress";
 import { isEpisodeMode } from "./task-modes";
 import { OverflowText } from "@/components/ui/overflow-text";
-import {YoutubeOverallProgress} from "./overall-progress";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
-import { YoutubeTaskStatus, youtubeActiveStatuses } from "./task-status";
+import { YoutubeTaskStatus, youtubeActiveStatuses, youtubeProgressTone } from "./task-status";
 import { youtubeTaskFailure } from "./task-failure";
 import {
   youtubeBytes,
@@ -10,7 +10,6 @@ import {
   youtubeTaskElapsed,
   youtubeProcessingPercent,
   youtubeMediaLabel,
-  youtubeOverallProgress,
   youtubeRetryLabel,
   youtubeTaskStage,
 } from "./task-progress-data";
@@ -78,7 +77,6 @@ export function YoutubeTaskProgress({
   const retry = running ? youtubeRetryLabel(task) : "";
   const showDetails = active || !!retry || task.status === "paused" || task.status === "failed";
   const percent = youtubeProcessingPercent(task);
-  const overall = youtubeOverallProgress(task);
   const elapsed = youtubeTaskElapsed(task, running);
   const showProgress = showDetails;
   const transfer =
@@ -113,20 +111,12 @@ export function YoutubeTaskProgress({
       : task.status === "failed" ? failure?.title ?? "处理失败"
       : retry ? [retry, progress?.message].filter(Boolean).join(" · ") : downloadMessage || stage;
     return (
-      <div
-        className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 text-xs"
-      >
           <OverflowText as="span"
             title={[retry,stage,episodes,failure?`${failure.reason}\n${failure.action}`:progress?.message,transfer,speed].filter(Boolean).join("\n")}
             className={`min-w-0 flex-1 truncate ${task.error ? "text-destructive" : "text-muted-foreground"} ${shimmerStage ? "motion-safe:shimmer" : ""}`}
           >
             {label || "—"}
           </OverflowText>
-          <div className="flex shrink-0 items-center gap-1">
-          <YoutubeOverallProgress task={task} running={running} />
-          <span aria-label="任务总进度百分比" className="w-11 shrink-0 text-right tabular-nums">{Number(overall.percent.toFixed(1))}%</span>
-        </div>
-      </div>
     );
   }
   return (
@@ -152,17 +142,13 @@ export function YoutubeTaskProgress({
         <p className="mt-2 text-muted-foreground">已自动重试 {task.auto_retry_count} 次</p>
       )}
       {showProgress && (
-        <div
-          role="progressbar"
+        <Progress
+          className="mt-2"
+          tone={youtubeProgressTone(task.status, running)}
+          value={percent}
           aria-label={`${task.payload.resourceName}当前阶段进度`}
-          aria-valuenow={percent ?? undefined}
           aria-valuetext={percent === null ? task.status === "failed" ? "本次未记录进度" : "正在准备，等待进度数据" : undefined}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          className="mt-2 h-1 overflow-hidden rounded-full bg-muted"
-        >
-          {percent !== null && <div className="h-full rounded-full bg-blue-600 dark:bg-blue-400" style={{ width: `${percent}%` }} />}
-        </div>
+        />
       )}
       {stage && showDetails && (
         <p className="mt-1.5 font-medium">

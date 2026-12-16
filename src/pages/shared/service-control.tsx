@@ -1,4 +1,4 @@
-import { managementContentClass } from "@/pages/shared/management-layout";
+import { managementTableClass } from "@/pages/shared/management-layout";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "@/components/ui/notifications";
@@ -39,6 +39,7 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
   service: RuntimeService<TStatus>;
   successMessage: (status: TStatus) => string;
 }) {
+  const [initialLoading, setInitialLoading] = useState(Boolean(window.ipcRenderer));
   const [status, setStatus] = useState<TStatus>(initialStatus);
   const [localAction, setPendingAction] = useState<ServiceAction | null>(null);
   const pendingAction = localAction ?? status.serviceAction ?? null;
@@ -68,6 +69,7 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
         }
       } finally {
         statusRefreshInFlightRef.current = false;
+        setInitialLoading(false);
       }
     },
     [service],
@@ -129,6 +131,7 @@ export function useServiceControl<TStatus extends RuntimeStatus>({
   }, [refreshStatus]);
 
   return {
+    initialLoading,
     loading: pendingAction !== null,
     pendingAction,
     refreshStatus,
@@ -174,6 +177,7 @@ export function ServiceControlButtonPage({
   return (
     <main className="service-workspace flex min-h-full min-w-0 flex-col">
       <WorkspaceActions label="服务操作">
+        {toolbarAction}
         <Button
           aria-busy={loading}
           aria-pressed={running}
@@ -187,14 +191,13 @@ export function ServiceControlButtonPage({
         >
           <span>{label}</span>
         </Button>
-        {toolbarAction}
         {pendingAction === "stop" && (
           <Button size="sm" variant="outline" disabled={!connected || startDisabled} onClick={onToggle}>
             停止后重新启动
           </Button>
         )}
       </WorkspaceActions>
-      <div className={`${managementContentClass} flex-1`}>
+      <div className={`${managementTableClass} flex-1`}>
         {additionalAction}
         {!connected && (
           <p

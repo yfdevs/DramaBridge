@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
+import {YoutubeOverallProgress} from "../src/pages/youtube-drama/overall-progress";
 import {YoutubeTaskStatus} from "../src/pages/youtube-drama/task-status";
 import {YoutubeTaskProgress} from "../src/pages/youtube-drama/task-progress";
 import {YoutubeWebTaskProgress} from "../src/pages/youtube-drama/web-task-progress";
@@ -95,16 +96,17 @@ test("download keeps its track visible while waiting and only confirmed steps ar
   assert.match(detailed,/等待进度数据/);
   assert.match(detailed,/重新下载素材/);
   assert.doesNotMatch(detailed,/aria-valuenow="100"/);
-  const compact=renderToStaticMarkup(<YoutubeTaskProgress task={{...task,progress:{stage:"downloading",percent:100}}} compact />);
+  const compact=renderToStaticMarkup(<YoutubeOverallProgress task={{...task,progress:{stage:"downloading",percent:100}}} />);
   assert.deepEqual([...compact.matchAll(/data-state="(.*?)"/g)].map(match=>match[1]),["complete","active","pending"]);
-  assert.match(compact,/bg-blue-600/);
+  assert.match(compact,/to-blue-500/);
+  assert.equal(compact.match(/to-emerald-500/g)?.length,1);
 });
 test("stopped service displays cached active tasks as waiting to start without a running animation",()=>{
   const task={status:"processing",payload:{resourceName:"test",mode:"merge"},progress:{stage:"separating",percent:30}} as YoutubeTask;
   const status=renderToStaticMarkup(<YoutubeTaskStatus status={task.status} running={false} />);
   assert.match(status,/待启动/);assert.doesNotMatch(status,/处理中/);
   const progress=renderToStaticMarkup(<YoutubeTaskProgress task={task} compact running={false} />);
-  assert.match(progress,/启动服务后继续/);assert.match(progress,/上次记录的总进度/);assert.doesNotMatch(progress,/motion-safe:shimmer/);
+  assert.match(progress,/启动服务后继续/);assert.match(renderToStaticMarkup(<YoutubeOverallProgress task={task} running={false} />),/上次记录的总进度/);assert.doesNotMatch(progress,/motion-safe:shimmer/);
   assert.match(renderToStaticMarkup(<YoutubeTaskStatus status="completed" running={false} />),/已完成/);
   assert.match(renderToStaticMarkup(<YoutubeTaskStatus status="failed" running={false} />),/失败/);
 });

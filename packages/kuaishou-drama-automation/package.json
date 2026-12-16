@@ -12,7 +12,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "vp pack && node scripts/copy-assets.mjs",
+    "build": "vp pack && node ../../scripts/copy-package-assets.mjs",
     "check": "tsc --noEmit",
     "test": "tsx --conditions=development --test tests/**/*.test.ts"
   },

@@ -18,7 +18,7 @@ function successMessage(status: TiktokDramaCenterServiceStatus) {
 }
 
 export function TiktokDramaCenterServiceControlPage() {
-  const { loading, pendingAction, status, toggleService } = useServiceControl({
+  const { initialLoading, loading, pendingAction, status, toggleService } = useServiceControl({
     initialStatus,
     service: tiktokDramaCenterService,
     successMessage,
@@ -33,6 +33,7 @@ export function TiktokDramaCenterServiceControlPage() {
       onToggle={() => void toggleService()}
       beforeBrowserInstances={
         <SingleInstance
+          loading={initialLoading}
           running={status.running}
           loginState={status.loginState}
           name="TikTok 浏览器"

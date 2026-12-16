@@ -1,7 +1,8 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
+import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from "@/components/ui/table";
 import { useEffect, useState } from "react";
-import { LoaderIcon as LoaderCircle } from "@/components/ui/solar-icons";
+import { FolderOpenIcon, LoaderIcon as LoaderCircle } from "@/components/ui/solar-icons";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -26,6 +27,7 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
       .catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; unsubscribe(); };
   }, []);
+  const loading = !ready && !error;
   const running = state.status === "running";
   useEffect(() => { onRunningChange(running); }, [running, onRunningChange]);
   const selected = items.filter(item => item.selected);
@@ -49,7 +51,7 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
         : <Button size="sm" disabled={blocked || !selected.length || invalid || duplicates.size > 0} onClick={() => void action(() => jianying.transcribeBatch(items.map(({ id, episode, selected }) => ({ id, episode, selected }))))}>开始识别{selected.length ? `（${selected.length} 集）` : ""}</Button>}
       {state.output && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void action(() => jianying.openBatchTranscriptOutput())}>打开字幕目录</Button>}
     </WorkspaceActions>
-    <div className="space-y-5">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 [&>p]:px-4">
       <p className="max-w-prose text-sm text-muted-foreground">选择直接包含剧集视频的目录，确认集数后点击“开始识别”。每集生成独立的 SRT 字幕和 TXT 文本</p>
       {state.directory && <p className="break-all text-sm">剧集目录：{state.directory}</p>}
       {state.status === "failed" ? <p role="alert" className="text-sm text-destructive">{state.message}</p>
@@ -57,8 +59,8 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
           {running && <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin motion-reduce:animate-none" />}{state.message}
         </p>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {items.length ? <>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+      {loading || items.length ? <>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3 px-4">
           <div className="flex items-center gap-2">
             <label htmlFor="jianying-episode-count" className="text-sm">识别集数</label>
             <Input id="jianying-episode-count" type="number" min={0} max={items.length} step={1} value={selected.length} disabled={blocked} className="w-20" onChange={event => {
@@ -72,16 +74,18 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
         </div>
         {invalid && <p role="alert" className="text-sm text-destructive">集数编号须为 1–9999 的整数</p>}
         {duplicates.size > 0 && <p role="alert" className="text-sm text-destructive">第 {[...duplicates].join("、")} 集编号重复，请修改编号或取消勾选</p>}
-        <Table className="min-w-[620px] table-fixed" containerClassName="max-h-[480px] overflow-auto">
+        <Table aria-busy={loading} className="min-w-[620px] table-fixed">
           <TableCaption className="sr-only">剧集视频、集数编号及字幕识别进度</TableCaption>
-          <TableHeader className="sticky top-0 z-10"><TableRow>
-            <TableHead scope="col" className="w-12"><span className="sr-only">选择</span></TableHead>
+          <TableHeader><TableRow>
+            <TableHead scope="col" className="w-16">选择</TableHead>
             <TableHead scope="col" className="w-28">集数编号</TableHead>
             <TableHead scope="col">视频文件</TableHead>
             <TableHead scope="col" className="w-48">识别状态</TableHead>
-            <TableHead scope="col" className="w-24"><span className="sr-only">字幕文件</span></TableHead>
+            <TableHead scope="col" className="w-24">操作</TableHead>
           </TableRow></TableHeader>
-          <TableBody>{items.map(item => <TableRow key={item.id}>
+          <TableBody data-skeleton-transition>
+            {loading && <ManagementTableSkeleton columns={["size-4", "w-14", "w-32", "w-16", "w-12"]} />}
+            {items.map(item => <TableRow key={item.id}>
             <TableCell><Checkbox aria-label={`选择 ${item.name}`} checked={item.selected} disabled={blocked} onCheckedChange={checked => edit(item.id, { selected: checked === true })} /></TableCell>
             <TableCell><Input aria-label={`${item.name} 的集数编号`} type="number" min={1} max={9999} step={1} value={item.episode || ""} disabled={blocked} aria-invalid={item.selected && (duplicates.has(item.episode) || item.episode < 1 || item.episode > 9999)} className="w-20" onChange={event => edit(item.id, { episode: Number(event.target.value), detected: true, status: "waiting", message: undefined, subtitlePath: undefined, textPath: undefined })} /></TableCell>
             <TableCell className="max-w-80 truncate" title={item.source}>{item.name}</TableCell>
@@ -89,11 +93,14 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
             <TableCell>{item.subtitlePath && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void action(() => jianying.revealEpisodeSubtitle(item.id))}>定位字幕</Button>}</TableCell>
           </TableRow>)}</TableBody>
         </Table>
-      </> : <EmptyStateCard
+      </> : !ready && error ? (
+        <StateView variant="error" title="无法读取识别任务" description="请检查剪映连接后重试" />
+      ) : <StateView
         className="min-h-56"
+        variant="folder"
         title="选择剧集目录"
         description="自动读取全部视频，支持第01集、EP01、01 等命名，集数可手动修改"
-        action={<Button size="sm" variant="outline" disabled={blocked} onClick={() => void action(() => jianying.chooseTranscriptionDirectory())}>选择目录</Button>}
+        action={<Button size="sm" variant="outline" disabled={blocked} onClick={() => void action(() => jianying.chooseTranscriptionDirectory())}><FolderOpenIcon data-icon="inline-start" />选择目录</Button>}
       />}
       {state.output && <p className="break-all text-xs text-muted-foreground">字幕目录：{state.output}</p>}
     </div>

@@ -1,12 +1,8 @@
+import { StateView } from "@/components/ui/state-view";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { ListFilterSelect } from "@/components/list-filter-menu";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
+  UndoIcon,
   ChevronDownIcon,
   ListChecksIcon,
   SearchIcon,
@@ -143,34 +139,33 @@ export function PinduoduoRepairPage() {
             )}
           </h2>
           <form
+            role="search"
+            aria-label="处理记录筛选"
             className="flex w-full flex-wrap items-center gap-2 @2xl:w-auto"
             onSubmit={(event) => {
               event.preventDefault();
               list(query.trim(), 0);
             }}
           >
-            <Select
-              value={request.status || "all"}
-              onValueChange={(value) =>
-                value && list(query.trim(), 0, value === "all" ? "" : value)
-              }
-            >
-              <SelectTrigger aria-label="处理状态" className="w-32">
-                <SelectValue>{request.status || "全部状态"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">全部状态</SelectItem>
-                {statuses.map((status) => (
-                  <SelectItem key={status} value={status}>
-                    {status}（{page?.data.summary[status] ?? 0}）
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <ListFilterSelect group={{
+              key: "status",
+              label: "处理状态",
+              value: request.status || "all",
+              defaultValue: "all",
+              onChange: (value) => list(query.trim(), 0, value === "all" ? "" : value),
+              options: [
+                { value: "all", label: "全部" },
+                ...statuses.map((status) => ({
+                  value: status,
+                  label: status.replace(/^已/, ""),
+                  count: page?.data.summary[status] ?? 0,
+                })),
+              ],
+            }} />
             <div className="relative min-w-44 flex-1 @2xl:w-64">
               <Input
                 type="search"
-                className="pr-9 text-sm"
+                className="pr-9 text-xs md:text-xs"
                 aria-label="搜索处理记录"
                 value={query}
                 maxLength={300}
@@ -214,9 +209,8 @@ export function PinduoduoRepairPage() {
           </form>
         </div>
         {!page && (
-          <p role="status" className="border-t py-10 text-center text-sm text-muted-foreground">
-            {loading ? "正在读取记录…" : "读取失败，请刷新重试"}
-          </p>
+          <StateView variant={loading ? "loading" : "error"} title={loading ? "正在读取记录" : "读取记录失败"}
+            action={!loading && <Button size="sm" variant="outline" disabled={busy} onClick={refreshRows}><RefreshIcon data-icon="inline-start" />重试</Button>} />
         )}
         {page && (
           <>
@@ -333,9 +327,11 @@ export function PinduoduoRepairPage() {
                 );
               })}
               {!page.data.rows.length && (
-                <p role="status" className="py-12 text-center text-muted-foreground">
-                  {loading ? "正在读取记录…" : filtered ? "没有符合条件的记录" : "暂无处理记录"}
-                </p>
+                <StateView
+                  variant={loading ? "loading" : filtered ? "search" : "empty"}
+                  title={loading ? "正在读取记录" : filtered ? "没有符合条件的记录" : "暂无处理记录"}
+                  action={!loading && filtered && <Button size="sm" variant="outline" disabled={busy} onClick={() => { setQuery(""); list("", 0, ""); }}><UndoIcon data-icon="inline-start" />清除筛选</Button>}
+                />
               )}
             </div>
             {(page.offset > 0 || page.data.total > 25) && (

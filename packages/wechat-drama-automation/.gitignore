@@ -1,7 +1,0 @@
-node_modules/
-dist/
-# .env
-.auth/
-.runs/
-.playwright-mcp/
-*.log

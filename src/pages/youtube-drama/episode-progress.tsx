@@ -1,28 +1,30 @@
+import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { isEpisodeMode } from "./task-modes";
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from "@/components/ui/table";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 import { youtubeStageLabels } from "./task-progress";
 
-export function YoutubeEpisodeProgress({ task }: { task: YoutubeTask }) {
+export function YoutubeEpisodeProgress({ task, loading }: { task: YoutubeTask; loading: boolean }) {
   if (!isEpisodeMode(task.payload.mode)) return null;
   const episodes = task.result?.episodes ?? [];
   return (
-    <section aria-label="逐集进度" className="shrink-0 space-y-3">
+    <section aria-label="逐集进度" className="flex min-h-48 flex-1 flex-col gap-3">
       <h3 className="text-sm font-medium">逐集进度</h3>
-      {!episodes.length ? (
-        <EmptyStateCard title="暂无逐集进度" description="素材下载完成后显示每集处理和上传进度" />
+      {!loading && !episodes.length ? (
+        <StateView variant={task.status === "failed" ? "error" : "pending"} size="compact" title="暂无逐集进度" description={task.status === "failed" ? "任务失败，尚未记录逐集进度" : "素材下载完成后显示每集处理和上传进度"} />
       ) : (
-        <Table containerClassName="max-h-80 overflow-auto">
+        <Table aria-busy={loading}>
           <TableCaption className="sr-only">每集标题、当前阶段、阶段进度和上传结果</TableCaption>
-          <TableHeader className="sticky top-0 z-10">
+          <TableHeader>
             <TableRow>
               <TableHead scope="col">视频标题</TableHead>
               <TableHead scope="col">状态</TableHead>
-              <TableHead scope="col" className="text-right">阶段进度</TableHead>
+              <TableHead scope="col">阶段进度</TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody data-skeleton-transition>
+            {loading && !episodes.length && <ManagementTableSkeleton columns={["w-24", "w-14", "w-10"]} />}
             {episodes.map((episode) => {
               const done = ["completed", "skipped"].includes(episode.status);
               const current = episode.index === task.progress?.episodeIndex;
@@ -46,7 +48,7 @@ export function YoutubeEpisodeProgress({ task }: { task: YoutubeTask }) {
                     </span>
                   </TableCell>
                   <TableCell className={episode.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{status}</TableCell>
-                  <TableCell className="text-right tabular-nums">
+                  <TableCell className="tabular-nums">
                     {done ? "100%" : typeof episode.percent === "number" ? `${Number(episode.percent.toFixed(1))}%` : "—"}
                   </TableCell>
                 </TableRow>

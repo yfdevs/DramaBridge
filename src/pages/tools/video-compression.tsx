@@ -1,7 +1,9 @@
-import { EmptyStateCard } from "@/components/ui/empty-state-card";
+import { Progress } from "@/components/ui/progress";
+import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
+import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from "@/components/ui/table";
 import { useEffect, useState } from "react";
-import { FolderOpenIcon as FolderOpen } from "@/components/ui/solar-icons";
+import { RefreshIcon, FolderOpenIcon as FolderOpen } from "@/components/ui/solar-icons";
 import { Button } from "@/components/ui/button";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { Input } from "@/components/ui/input";
@@ -18,6 +20,7 @@ export function VideoCompressionPage() {
   const [targetMB, setTargetMB] = useState("10");
   const [strictLossless, setStrictLossless] = useState(false);
   const [ready, setReady] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -33,20 +36,22 @@ export function VideoCompressionPage() {
     const unsubscribe = service.subscribe(value => { receivedEvent = true; receive(value); });
     void service.state().then(value => { if (!receivedEvent) receive(value); }).catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; unsubscribe(); };
-  }, []);
+  }, [attempt]);
   async function action(work: () => Promise<unknown>) {
     setPending(true); setError("");
     try { await work(); } catch (reason) { setError(String(reason)); } finally { setPending(false); }
   }
+  const chooseVideos = () => void action(() => service.choose());
   const running = state.status === "running";
   const targetBytes = Math.floor(Number(targetMB) * mb);
   const invalid = !Number.isSafeInteger(targetBytes) || targetBytes < 1024 || targetBytes > 1024 ** 4;
+  const loading = !ready && !error;
   const disabled = !ready || pending || running;
   const items = state.items ?? [];
   const completed = items.filter(item => item.status === "success").length;
   const originalBytes = items.reduce((total, item) => total + (item.source?.bytes ?? 0), 0);
   const savedBytes = items.reduce((total, item) => total + (item.result ? item.result.inputBytes - item.result.outputBytes : 0), 0);
-  return <main className="video-compression-theme flex min-h-0 flex-1 flex-col gap-3 p-3 text-foreground">
+  return <main className="video-compression-theme flex min-h-0 flex-1 flex-col text-foreground [&>p]:px-4 [&>p]:pt-2">
     <WorkspaceActions label="批量压缩操作">
       <div className="video-compression-theme flex items-center gap-2 text-foreground">
       <div className="video-compression-theme flex items-center gap-2">
@@ -55,7 +60,7 @@ export function VideoCompressionPage() {
       </div>
       {running ? <Button size="sm" variant="outline" disabled={pending} onClick={() => void action(() => service.cancel())}>停止全部</Button>
         : <Button size="sm" disabled={disabled || !items.some(item => item.source) || invalid} onClick={() => void action(() => service.start(targetBytes, strictLossless ? "fast" : "balanced"))}>开始压缩{items.length ? `（${items.filter(item => item.source).length}）` : ""}</Button>}
-      <Button size="sm" variant="outline" disabled={disabled} onClick={() => void action(() => service.choose())}>添加视频</Button>
+      <Button size="sm" variant="outline" disabled={disabled} onClick={chooseVideos}>添加视频</Button>
       <div className="video-compression-theme flex items-center gap-2 px-2"><Switch id="compression-lossless" checked={strictLossless} onCheckedChange={setStrictLossless} disabled={disabled} /><label htmlFor="compression-lossless" className="whitespace-nowrap text-sm">严格无损</label></div>
       {state.outputDirectory && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void action(() => service.openOutput())}><FolderOpen aria-hidden="true" />打开结果目录</Button>}
       </div>
@@ -63,16 +68,19 @@ export function VideoCompressionPage() {
     {strictLossless && <p className="text-sm text-muted-foreground">严格无损可能无法达到体积上限</p>}
     {invalid && <p role="alert" className="text-sm text-destructive">体积上限须在 1 KB 到 1 TB 之间</p>}
     {error && <p role="alert" className="break-all text-sm text-destructive">{error.replace(/[。.]$/, "")}</p>}
-    <section aria-label="视频列表" className="flex min-h-0 flex-col gap-2" aria-busy={running}>
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section aria-label="视频列表" className="flex min-h-0 flex-1 flex-col" aria-busy={loading || running}>
+      <div className="flex shrink-0 flex-wrap items-center gap-3 px-4 py-1.5">
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums"><span>{items.length} 个视频</span><span className="text-muted-foreground">共 {size(originalBytes)}</span>{savedBytes > 0 && <span className="text-muted-foreground">已节省 {size(savedBytes)}</span>}</p>
+        <p role="status" aria-live="polite" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{running ? `已完成 ${completed} / ${items.length} 个` : state.message.replace(/[。.]$/, "")}</p>
         <Button size="sm" variant="ghost" disabled={disabled} onClick={() => void action(() => service.remove())}>清空列表</Button>
       </div>
-      <Table stickyActions className="min-w-[680px] table-fixed" containerClassName="min-h-0 overflow-auto">
+      <Table stickyActions className="min-w-[760px] table-fixed" containerClassName="min-h-0 overflow-auto">
         <TableCaption className="sr-only">批量视频压缩进度与结果</TableCaption>
-        <colgroup><col /><col className="w-24" /><col className="w-24" /><col className="w-64" /><col className="w-16" /></colgroup>
-        <TableHeader><TableRow><TableHead scope="col">视频</TableHead><TableHead scope="col" className="text-right">原大小</TableHead><TableHead scope="col" className="text-right">输出大小</TableHead><TableHead scope="col">状态</TableHead><TableHead scope="col">操作</TableHead></TableRow></TableHeader>
-        <TableBody>{items.map(item => {
+        <colgroup><col /><col className="w-24" /><col className="w-24" /><col className="w-44" /><col className="w-36" /><col className="w-16" /></colgroup>
+        <TableHeader><TableRow><TableHead scope="col">视频</TableHead><TableHead scope="col">原大小</TableHead><TableHead scope="col">输出大小</TableHead><TableHead scope="col">状态</TableHead><TableHead scope="col">步骤进度</TableHead><TableHead scope="col">操作</TableHead></TableRow></TableHeader>
+        <TableBody data-skeleton-transition>
+          {loading && <ManagementTableSkeleton columns={["w-32", "w-12", "w-12", "w-14", "w-4/5", "w-10"]} />}
+          {items.map(item => {
           const active = item.status === "running";
           const percent = Math.min(100, Math.max(0, item.progress?.percent ?? 0));
           const note = active ? item.message.replace(/^第一遍：/, "分析：").replace(/^第二遍：/, "编码：")
@@ -80,21 +88,36 @@ export function VideoCompressionPage() {
             : item.result?.method === "原样复制" ? "已原样保存" : "";
           return <TableRow key={item.id}>
             <TableCell><div title={`${item.file}${item.source ? `\n${item.source.width} × ${item.source.height}，${Math.round(item.source.duration)} 秒` : ""}`}><OverflowText>{item.name}</OverflowText></div></TableCell>
-            <TableCell className="text-right tabular-nums">{item.source ? size(item.source.bytes) : "—"}</TableCell>
-            <TableCell className="text-right tabular-nums">{item.result ? size(item.result.outputBytes) : "—"}</TableCell>
+            <TableCell className="tabular-nums">{item.source ? size(item.source.bytes) : "—"}</TableCell>
+            <TableCell className="tabular-nums">{item.result ? size(item.result.outputBytes) : "—"}</TableCell>
+            <TableCell className={item.status === "failed" || item.status === "target-unmet" ? "text-destructive" : undefined}>
+              <div className="truncate" title={note || undefined}>{active ? note : labels[item.status]}</div>
+            </TableCell>
             <TableCell>
-              <div className="flex h-6 min-w-0 flex-col justify-center" title={note || undefined}>
-                <div className="flex h-5 shrink-0 items-center justify-between gap-2"><span className={`min-w-0 truncate ${item.status === "failed" || item.status === "target-unmet" ? "text-destructive" : ""}`}>{active ? note : labels[item.status]}</span><span className="w-9 shrink-0 text-right tabular-nums text-muted-foreground">{active && item.progress?.percent !== undefined ? `${Math.floor(percent)}%` : ""}</span></div>
-                <div role="progressbar" aria-label={`${item.name} 当前步骤进度`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={item.progress?.percent === undefined ? undefined : percent} aria-hidden={!active} className={`h-1 shrink-0 overflow-hidden rounded-full bg-muted ${active ? "visible" : "invisible"}`}>
-                  <div className="h-full rounded-full bg-primary transition-[width] duration-250 ease-out motion-reduce:transition-none" style={{ width: `${percent}%` }} />
-                </div>
-              </div>
+              {active ? <div className="flex items-center gap-2">
+                <Progress
+                  className="min-w-0 flex-1"
+                  aria-label={`${item.name} 当前步骤进度`}
+                  value={item.progress?.percent === undefined ? null : percent}
+                />
+                <span className="w-10 text-right text-muted-foreground">{item.progress?.percent !== undefined ? `${Math.floor(percent)}%` : "—"}</span>
+              </div> : "—"}
             </TableCell>
             <TableCell><Button size="xs" variant="ghost" disabled={disabled} aria-label={`移除 ${item.name}`} onClick={() => void action(() => service.remove(item.id))}>移除</Button></TableCell>
           </TableRow>;
-        })}{!items.length && <TableRow><TableCell colSpan={5} className="p-3"><EmptyStateCard title="暂无视频" description="添加需要压缩的视频" /></TableCell></TableRow>}</TableBody>
+        })}{!loading && !items.length && <TableRow><TableCell colSpan={6} className="p-3">
+          <StateView
+            variant={ready ? "video" : "error"}
+            title={ready ? "暂无视频" : "无法读取视频列表"}
+            description={ready ? "添加视频后可设置目标大小并批量压缩" : "请检查视频处理服务"}
+            action={ready ? (
+              <Button size="sm" variant="outline" disabled={disabled} onClick={chooseVideos}>添加视频</Button>
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => { setError(""); setAttempt(n => n + 1); }}><RefreshIcon data-icon="inline-start" />重试</Button>
+            )}
+          />
+        </TableCell></TableRow>}</TableBody>
       </Table>
-      <p role="status" aria-live="polite" className="text-sm text-muted-foreground">{running ? `已完成 ${completed} / ${items.length} 个` : state.message.replace(/[。.]$/, "")}</p>
     </section>
   </main>;
 }
