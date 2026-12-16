@@ -1,6 +1,7 @@
 import type { Json } from "@dramabridge/youtube-automation";
 
 export type YoutubeConfig = {
+  concurrency: import("./concurrency").YoutubeConcurrency;
   pythonExecutable: string;
   browserExecutablePath:string;
   proxy: string;
@@ -88,6 +89,9 @@ export type YoutubeTask = {
   progress?: {
     failure?: YoutubeTaskFailure;
     retryStage?: string;
+    resumeStage?: string;
+    mergeAttempt?: number;
+    repairStep?: "encode" | "verify";
     retryLimit?: number;
     percent?: number | null;
     downloadAttempt?: number;

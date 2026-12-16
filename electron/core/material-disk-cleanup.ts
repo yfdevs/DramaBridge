@@ -33,15 +33,18 @@ export type MaterialCleanupResult = {
 export type MaterialCleanupDependencies = {
   roots: () => Iterable<string>;
   protectedPaths: () => Iterable<string>;
+  openProtection?: () => { paths(): Iterable<string>; close(): void };
   disk?: typeof readStorageDiskStatus;
   report: (result: MaterialCleanupResult) => void;
   beforeDelete?: (directory: string) => Promise<void>;
 };
 
+class ProtectionError extends Error {}
+
 type Candidate = { directory: string; root: string; modified: number; dev: number; ino: number };
 
 // The configured material root is the cleanup boundary. Its direct child folders
-// are managed as resources without relying on historical task state. A caller
+// are managed as resources with live and persisted task protection. A caller
 // can save lightweight integrity metadata before an idle folder is removed.
 export class MaterialDiskCleanup {
   private operation: Promise<MaterialCleanupResult> | undefined;
@@ -82,39 +85,57 @@ export class MaterialDiskCleanup {
       const initial = await disk(probe);
       if (!initial) { result.failures.push(`无法读取素材盘容量：${probe}`); continue; }
       if (initial.usedPercent < 80) { result.retainedDirectoryCount += entries.length; continue; }
-      for (const candidate of entries.slice().reverse()) {
-        try {
-          // Verify the absolute deletion target is still a direct child of the
-          // same configured root; never follow a replaced junction or symlink.
-          if (key(await realpath(candidate.root)) !== key(candidate.root)
-            || key(path.dirname(candidate.directory)) !== key(candidate.root)
-            || key(await realpath(candidate.directory)) !== key(candidate.directory)) continue;
-          const current = await lstat(candidate.directory);
-          if (!current.isDirectory() || current.isSymbolicLink() || current.mtimeMs !== candidate.modified || current.dev !== candidate.dev || current.ino !== candidate.ino) {
-            result.skipped.push({ path: candidate.directory, reason: "扫描期间目录发生变化" }); continue;
+      let protection: ReturnType<NonNullable<MaterialCleanupDependencies["openProtection"]>> | undefined;
+      try {
+        protection = this.deps.openProtection?.();
+        const inUse = (directory: string) => {
+          try {
+            for (const p of this.deps.protectedPaths()) if (overlaps(directory, p)) return true;
+            if (protection) for (const p of protection.paths()) if (overlaps(directory, p)) return true;
+            return false;
+          } catch (error) {
+            throw new ProtectionError(String(error));
           }
-          if ([...this.deps.protectedPaths()].some(protectedPath => overlaps(candidate.directory, protectedPath))) {
-            result.retainedDirectoryCount++;
-            result.skipped.push({ path: candidate.directory, reason: "正在使用，暂不删除" }); continue;
-          }
-          result.planned.push(candidate.directory);
-          if (!dryRun) {
-            await this.deps.beforeDelete?.(candidate.directory);
-            // Snapshotting can take time: a new task may have acquired the folder.
-            if ([...this.deps.protectedPaths()].some(value => overlaps(candidate.directory, value))) {
+        };
+        for (const candidate of entries.slice().reverse()) {
+          try {
+            // Verify the absolute deletion target is still a direct child of the
+            // same configured root; never follow a replaced junction or symlink.
+            if (key(await realpath(candidate.root)) !== key(candidate.root)
+              || key(path.dirname(candidate.directory)) !== key(candidate.root)
+              || key(await realpath(candidate.directory)) !== key(candidate.directory)) continue;
+            const current = await lstat(candidate.directory);
+            if (!current.isDirectory() || current.isSymbolicLink() || current.mtimeMs !== candidate.modified || current.dev !== candidate.dev || current.ino !== candidate.ino) {
+              result.skipped.push({ path: candidate.directory, reason: "扫描期间目录发生变化" }); continue;
+            }
+            if (inUse(candidate.directory)) {
               result.retainedDirectoryCount++;
-              result.skipped.push({ path: candidate.directory, reason: "校验期间任务开始使用，暂不删除" });
-              continue;
+              result.skipped.push({ path: candidate.directory, reason: "正在使用，暂不删除" }); continue;
             }
-            const finalInfo = await lstat(candidate.directory);
-            if (key(await realpath(candidate.directory)) !== key(candidate.directory) || !finalInfo.isDirectory() || finalInfo.isSymbolicLink() || finalInfo.dev !== candidate.dev || finalInfo.ino !== candidate.ino || finalInfo.mtimeMs !== candidate.modified) {
-              result.skipped.push({ path: candidate.directory, reason: "校验期间目录发生变化" }); continue;
+            result.planned.push(candidate.directory);
+            if (!dryRun) {
+              await this.deps.beforeDelete?.(candidate.directory);
+              const finalInfo = await lstat(candidate.directory);
+              if (key(await realpath(candidate.directory)) !== key(candidate.directory) || !finalInfo.isDirectory() || finalInfo.isSymbolicLink() || finalInfo.dev !== candidate.dev || finalInfo.ino !== candidate.ino || finalInfo.mtimeMs !== candidate.modified) {
+                result.skipped.push({ path: candidate.directory, reason: "校验期间目录发生变化" }); continue;
+              }
+              // Recheck after every asynchronous inspection, immediately before removal.
+              if (inUse(candidate.directory)) {
+                result.retainedDirectoryCount++;
+                result.skipped.push({ path: candidate.directory, reason: "校验期间任务开始使用，暂不删除" });
+                continue;
+              }
+              await rm(candidate.directory, { recursive: true, force: true });
+              result.deleted.push(candidate.directory);
             }
-            await rm(candidate.directory, { recursive: true, force: true });
-            result.deleted.push(candidate.directory);
+          } catch (error) {
+            if (error instanceof ProtectionError) throw error;
+            result.failures.push(`${candidate.directory}: ${String(error)}`);
           }
-        } catch (error) { result.failures.push(`${candidate.directory}: ${String(error)}`); }
-      }
+        }
+      } catch (error) {
+        result.failures.push(`无法确认素材占用情况，已停止清理：${String(error)}`);
+      } finally { protection?.close(); }
       const remaining = await disk(probe);
       if (remaining) {
         if (!dryRun) result.reclaimedBytes += Math.max(0, remaining.availableBytes - initial.availableBytes);

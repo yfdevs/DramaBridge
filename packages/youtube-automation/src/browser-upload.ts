@@ -16,7 +16,7 @@ type YoutubeUploadHost = {
 
 const visibilityLabels = {
   private: /^(私享|私密|私人|Private)$/i,
-  unlisted: /^(不公开|不公開|非公开|Unlisted)$/i,
+  unlisted: /^(不公开(?:列出)?|不公開|非公开|Unlisted)$/i,
   public: /^(公开|公開|Public)$/i,
 };
 
@@ -113,11 +113,15 @@ export async function reconcileYoutubeUpload(page: Page, channelId: string, vide
   await page.goto(`https://studio.youtube.com/channel/${channelId}/videos/upload`, { waitUntil: "domcontentloaded" });
   await verifyYoutubeStudioChannel(page, channelId);
   await progress(`正在通过 Studio 数据接口核对视频 ${videoId}`);
-  const api = await verifyYoutubeStudioUpload(page, channelId, videoId, request, assertActive);
+  const transferOnly = !request.rightsManagement;
+  const api = await verifyYoutubeStudioUpload(page, channelId, videoId, request, assertActive, {transferOnly});
   if (api.kind === "confirmed") {
     await assertActive();
     return {videoId};
   }
+  // An upload-only task must never re-enter the wizard or save its draft.
+  if (transferOnly)
+    throw new Error(`网页上传结果待核对，视频编号 ${videoId}。${api.reason}；已停止重复上传。`);
   if (api.kind === "blocked") {
     if (api.canResume && recovery) {
       return resumeYoutubeDraft(page, channelId, videoId, request, {
@@ -224,8 +228,49 @@ async function verifyYoutubeUploadDetails(page: Page, channelId: string, videoId
 }
 
 export function youtubeUploadPercent(text: string): number | undefined {
-  const match = /(?:上传|upload)[^\n%]{0,100}?(\d{1,3})(?:\.\d+)?\s*%/i.exec(text);
+  const match = /(?:正在上传|上传中?|upload(?:ing)?)\s*[,，:：….\s]*(?:已完成\s*)?(\d{1,3})(?:\.\d+)?\s*%/i.exec(text);
   return match ? Math.min(100, Number(match[1])) : undefined;
+}
+
+async function waitForYoutubeTransfer(page: Page, host: YoutubeUploadHost) {
+  const dialog = page.locator("ytcp-uploads-dialog");
+  const deadline = Date.now() + 24 * 60 * 60 * 1000;
+  let lastPercent: number | undefined;
+  await host.progress(undefined, "正在等待视频文件上传完成");
+  while (Date.now() < deadline) {
+    await host.assertActive();
+    const state = await dialog.evaluate(node => {
+      const widget = node.querySelector<HTMLElement & {
+        uploadingStatus?: string;
+        uploadDetails?: {status?: string};
+      }>("ytcp-video-upload-progress");
+      return {
+        transfer: widget?.uploadDetails?.status,
+        phase: widget?.uploadingStatus,
+        badge: widget?.querySelector("#uploading-badge")?.getAttribute("aria-label"),
+        label: widget?.innerText ?? "",
+        failed: /上传失败|上传已取消|Upload failed|Upload cancel+ed|Daily upload limit reached|已达到每日上传/i.test(
+          (node as HTMLElement).innerText),
+      };
+    });
+    if (state.failed || state.phase === "FAILED" || /^(FAILED|CANCELED)$/.test(state.transfer ?? ""))
+      throw new Error("YouTube 上传失败，请查看保留的任务页面");
+    // The footer switches to checks/processing while the upload badge continues
+    // to describe file transfer. A rounded 100% with a pending transfer isn't final.
+    const status = state.badge || state.label;
+    const percent = youtubeUploadPercent(status);
+    const pending = state.phase === "UPLOADING" || state.transfer === "PENDING";
+    const finished = state.transfer === "TRANSFER_COMPLETED" ||
+      /^(上传完毕|上传完成|Upload complete)/i.test(status.trim()) ||
+      (!state.badge && /^(正在处理|即将开始处理|Processing will begin|Processing.*(?:HD|SD))/i.test(status.trim()));
+    if (!pending && finished) return;
+    if (percent !== lastPercent) {
+      lastPercent = percent;
+      await host.progress(percent, status);
+    }
+    await page.waitForTimeout(1500);
+  }
+  throw new Error("浏览器上传超时，请核对 Studio 中的视频状态后再处理");
 }
 
 async function currentDraftId(dialog: ReturnType<Page["locator"]>) {
@@ -284,24 +329,33 @@ export async function uploadYoutubeInBrowser(page: Page, request: YoutubeBrowser
   else await verifyYoutubeStudioChannel(page, host.channelId!);
   const dialog = page.locator("ytcp-uploads-dialog");
   const title = dialog.locator('#title-textarea [contenteditable="true"]');
-  await selectYoutubeVideo(page, request.file, host);
+  await selectYoutubeVideo(page, request.file, host, !request.rightsManagement);
   // Record the draft before editing: a later form error must not permit an
   // automatic retry to create a second upload of the same video.
   let videoId = await currentDraftId(dialog);
   if (videoId) host.checkpoint({videoId,confirmed:false});
   await host.assertActive();
-  await host.progress(undefined, "正在填写视频详细信息");
-  await title.fill(request.title);
+  if (request.rightsManagement) {
+    await host.progress(undefined, "正在填写视频详细信息");
+    await title.fill(request.title);
+  }
   if (!videoId) {
-    await host.progress(undefined, "标题已填写，正在等待 YouTube 分配草稿编号");
+    await host.progress(undefined, "正在等待 YouTube 分配草稿编号");
     const deadline = Date.now() + 90_000;
     while (!videoId && Date.now() < deadline) {
       await host.assertActive();
       videoId = await currentDraftId(dialog);
       if (!videoId) await page.waitForTimeout(500);
     }
-    if (!videoId) throw new Error("已填写视频标题，但未能识别当前草稿编号，请在保留的 Studio 页面核对该草稿后再重试");
+    if (!videoId) throw new Error("未能识别当前草稿编号，请在保留的 Studio 页面核对该草稿后再重试");
     host.checkpoint({videoId,confirmed:false});
+  }
+  if (!request.rightsManagement) {
+    await waitForYoutubeTransfer(page, host);
+    await host.assertActive();
+    host.checkpoint({videoId,confirmed:true});
+    await host.progress(100, "视频文件上传完成，未提交发布，正在关闭任务标签页");
+    return {videoId};
   }
   return finishYoutubeUpload(page,request,host,videoId);
 }
@@ -320,12 +374,18 @@ async function finishYoutubeUpload(page:Page,request:YoutubeBrowserUpload,host:Y
   }
   // Advance through Studio's actual workflow, including channel-specific steps.
   // Each click must change the step; fixed sleeps can race slow form validation.
+  let rightsConfigured = false;
   for (let step = 0; step < 8; step++) {
     await host.assertActive();
-    if (request.rightsManagement) await setUploadAsset(page, dialog, request.episode ? request.title : undefined, request.contentIdMatching === true);
-    if (await dialog.locator('tp-yt-paper-radio-button[name="PRIVATE"]').isVisible()) break;
     const previous = await dialog.evaluate(node => node.querySelector('#ytcp-uploads-dialog-stepper [role="tab"][aria-selected="true"]')?.getAttribute("test-id")
       ?? String((node as HTMLElement & {workflowStep?:string}).workflowStep ?? ""));
+    const rights = dialog.locator("ytcms-video-rights-management-settings");
+    if (previous === "RIGHTS_MANAGEMENT" || await rights.isVisible()) {
+      await host.progress(undefined, "正在填写并检查权利管理设置");
+      await setUploadAsset(page, dialog, request.episode ? request.title : undefined, request.contentIdMatching === true);
+      rightsConfigured = true;
+    }
+    if (await dialog.locator('tp-yt-paper-radio-button[name="PRIVATE"]').isVisible()) break;
     if(!previous) throw new Error("YouTube 未能识别当前上传步骤，请检查保留的任务页面");
     await host.progress(undefined, "正在完成视频资料与上传检查步骤");
     const next=dialog.locator("#next-button"),nativeNext=next.getByRole("button");
@@ -338,27 +398,11 @@ async function finishYoutubeUpload(page:Page,request:YoutubeBrowserUpload,host:Y
       return !!current && current !== previousStep;
     }, previous, {timeout:30_000});
   }
+  if (!rightsConfigured)
+    throw new Error("已开启版权维护，但上传向导未显示权利管理步骤，已停止发布，请检查频道权限");
   const privacy = {private:"PRIVATE",unlisted:"UNLISTED",public:"PUBLIC"}[request.privacy];
   await dialog.locator(`tp-yt-paper-radio-button[name="${privacy}"]`).click();
-  await host.progress(undefined, "视频资料已填写，正在等待文件上传完成");
-  const deadline = Date.now() + 24 * 60 * 60 * 1000;
-  let lastPercent: number | undefined;
-  // File transfer and server processing are distinct. Only transfer completion
-  // permits moving to the final form; a percentage alone never proves saving.
-  while (!transferComplete && Date.now() < deadline) {
-    await host.assertActive();
-    const text = await dialog.innerText();
-    const progressWidget=dialog.locator("ytcp-video-upload-progress");
-    const transferBadge=progressWidget.locator("#uploading-badge");
-    const uploadStatus=await transferBadge.count()
-      ? (await transferBadge.getAttribute("aria-label") ?? "") : await progressWidget.innerText();
-    const percent = youtubeUploadPercent(uploadStatus);
-    if (percent !== lastPercent) { lastPercent = percent; await host.progress(percent, uploadStatus || "正在通过浏览器上传视频"); }
-    if (/(上传失败|上传已取消|Upload failed|Upload canceled|Daily upload limit reached|已达到每日上传)/i.test(text)) throw new Error("YouTube 上传失败，请查看保留的任务页面");
-    if (/(上传完毕|上传完成|Upload complete|正在处理|即将开始处理|Processing will begin|Processing.*(?:HD|SD))/i.test(uploadStatus)) break;
-    await page.waitForTimeout(1500);
-  }
-  if (Date.now() >= deadline) throw new Error("浏览器上传超时，请核对 Studio 中的视频状态后再处理");
+  if (!transferComplete) await waitForYoutubeTransfer(page, host);
   await host.assertActive();
   await host.progress(100, "文件上传完成，正在提交并核对保存结果");
   const done=dialog.locator("#done-button");
@@ -434,7 +478,7 @@ async function finishYoutubeUpload(page:Page,request:YoutubeBrowserUpload,host:Y
   return {videoId};
 }
 
-export async function selectYoutubeVideo(page: Page, file: string, host: Omit<YoutubeUploadHost, "checkpoint">) {
+export async function selectYoutubeVideo(page: Page, file: string, host: Omit<YoutubeUploadHost, "checkpoint">, transferOnly = false) {
   let navigated = false;
   let featureNoticeDismissed = false;
   const featureNotice = page.getByText(/^你已经可以使用此功能[。！!]?$/).first();
@@ -477,12 +521,14 @@ export async function selectYoutubeVideo(page: Page, file: string, host: Omit<Yo
     await sendFile();
     const deadline = Date.now() + 10 * 60_000;
     let recoveries = 0;
-    const title = page.locator('ytcp-uploads-dialog #title-textarea [contenteditable="true"]');
+    const ready = transferOnly
+      ? page.locator('ytcp-uploads-dialog ytcp-video-upload-progress, ytcp-uploads-dialog #title-textarea [contenteditable="true"]').filter({visible:true}).first()
+      : page.locator('ytcp-uploads-dialog #title-textarea [contenteditable="true"]');
     while (Date.now() < deadline) {
       await host.assertActive();
       if (await featureNotice.isVisible()) await dismissFeatureNotice();
       try {
-        await title.waitFor({state:"visible",timeout:1000});
+        await ready.waitFor({state:"visible",timeout:1000});
         return;
       } catch (error) {
         if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;

@@ -12,6 +12,19 @@ import upload_to_youtube as pipeline
 
 
 class SchedulingTests(unittest.TestCase):
+    def test_configured_stage_limits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = service.Store(Path(folder) / 'data')
+            store.save_settings(dict(concurrency=dict(download=2, media=5, separation=3, upload=5)))
+            worker = service.Worker(store)
+            self.assertEqual((worker.download_gate.capacity, worker.pipeline_gate.capacity,
+                              worker.separation_gate.capacity, worker.upload_gate.capacity), (2, 5, 3, 5))
+            for key, value in [('download', 6), ('media', 0), ('upload', 1.5), ('media', 6),
+                               ('upload', 6), ('separation', 4)]:
+                store.save_settings(dict(concurrency={key: value}))
+                with self.assertRaises(ValueError):
+                    service.Worker(store)
+
     def until(self, check, timeout=8):
         deadline = time.monotonic() + timeout
         while not check() and time.monotonic() < deadline:
@@ -40,13 +53,15 @@ else: raise RuntimeError('release timeout')
             store = service.Store(root / 'data')
             worker = service.Worker(store)
             tasks = []
+            # The worker can claim a task before a separate local_path update.
+            # Always use the fixture instead of contacting the download service.
+            worker.download = lambda task: root / (task['payload']['resourceName'] + '.mp4')
             def create(stage, count):
                 for index in range(count):
                     name = f'{stage}-{index}'
                     source = root / (name + '.mp4')
                     source.write_bytes(b'material')
                     task = store.create(dict(resourceName=name, shareText='https://pan.baidu.com/s/test', noUpload=True))
-                    store.update(task['id'], local_path=str(source))
                     tasks.append(task['id'])
             def entered(stage):
                 return len(list(root.glob(stage + '-*-entered')))
@@ -62,12 +77,14 @@ else: raise RuntimeError('release timeout')
                     self.until(lambda: entered('media') == 5 and len(worker.pipeline_gate.waiters) == 1, timeout=15)
                     # All three stages remain active together, bounded separately.
                     self.assertEqual((entered('upload'), entered('separation'), entered('media')), (3, 2, 5))
-                    worker.control(tasks[0], 'pause')
+                    # Child launch order can differ from submission order.
+                    active = next(tasks[i] for i in range(4) if (root / f'upload-{i}-entered').exists())
+                    worker.control(active, 'pause')
                     self.until(lambda: entered('upload') == 4)
-                    self.assertEqual(store.get(tasks[0])['status'], 'paused')
+                    self.assertEqual(store.get(active)['status'], 'paused')
                     for stage in ('upload', 'separation', 'media'):
                         (root / (stage + '-release')).touch()
-                    self.until(lambda: all(store.get(task)['status'] == 'completed' for task in tasks[1:]))
+                    self.until(lambda: all(store.get(task)['status'] == 'completed' for task in tasks if task != active))
                 finally:
                     for stage in ('upload', 'separation', 'media'):
                         (root / (stage + '-release')).touch()

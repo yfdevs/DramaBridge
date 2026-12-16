@@ -10,7 +10,7 @@ type StudioVideo = {videoId?:string;channelId?:string;title?:string;privacy?:str
 type StudioQuery = {status:number;videos?:StudioVideo[];issue?:"context"|"auth"|"network"|"schema"};
 
 /** Only explicit persisted metadata can confirm an upload. Playback is not evidence of saving. */
-export function classifyStudioUpload(query:StudioQuery, channelId:string, videoId:string, expected:ExpectedUpload):StudioUploadVerification {
+export function classifyStudioUpload(query:StudioQuery, channelId:string, videoId:string, expected:ExpectedUpload, transferOnly=false):StudioUploadVerification {
   if(query.issue || query.status!==200) return {kind:"unavailable",
     reason:query.status===401||query.status===403 ? "Studio 数据接口未通过当前频道身份验证"
       : query.issue==="context" ? "Studio 数据接口的页面上下文尚未就绪"
@@ -23,11 +23,16 @@ export function classifyStudioUpload(query:StudioQuery, channelId:string, videoI
   const matches=query.videos.filter(video=>video.videoId===videoId);
   if(matches.length!==1 || query.videos.length!==1) return {kind:"unavailable",reason:"Studio 数据接口未返回唯一匹配的视频编号"};
   const video=matches[0];
-  if(!video.channelId||typeof video.title!=="string"||!video.privacy||!video.status||!video.draftStatus)
-    return {kind:"unavailable",reason:"Studio 数据接口缺少频道、标题、公开范围或保存状态，尚不能确认结果"};
+  if(!video.channelId||!video.status)
+    return {kind:"unavailable",reason:"Studio 数据接口缺少频道或视频状态，尚不能确认结果"};
   if(video.channelId!==channelId) return {kind:"blocked",reason:"数据接口确认原视频所属频道与任务绑定频道不同"};
   if(["VIDEO_STATUS_DELETED","VIDEO_STATUS_FAILED","VIDEO_STATUS_REJECTED"].includes(video.status))
     return {kind:"blocked",reason:`数据接口报告原视频状态为 ${video.status}，请核对原视频`};
+  // The filename and channel defaults belong to Studio on the upload-only path.
+  if(transferOnly) return ["VIDEO_STATUS_PROCESSING","VIDEO_STATUS_PROCESSED"].includes(video.status)
+    ? {kind:"confirmed"} : {kind:"blocked",reason:"尚未确认原视频已完成文件传输，请在 Studio 核对"};
+  if(typeof video.title!=="string" || !video.privacy || !video.draftStatus)
+    return {kind:"unavailable",reason:"原视频资料不完整"};
   if(video.title.replace(/\s+/g," ").trim()!==expected.title.replace(/\s+/g," ").trim())
     return {kind:"blocked",reason:"数据接口确认原视频完整标题与任务不一致，请核对原视频",titleMismatch:true};
   if(video.draftStatus!=="DRAFT_STATUS_NONE") {
@@ -117,11 +122,11 @@ async function queryStudioUpload(page:Page,videoId:string):Promise<StudioQuery> 
 }
 
 export async function verifyYoutubeStudioUpload(page:Page,channelId:string,videoId:string,expected:ExpectedUpload,
-  assertActive:()=>Promise<void>,options:{waitForSave?:boolean}={}):Promise<StudioUploadVerification> {
+  assertActive:()=>Promise<void>,options:{waitForSave?:boolean;transferOnly?:boolean}={}):Promise<StudioUploadVerification> {
   if(!/^UC[A-Za-z0-9_-]{22}$/.test(channelId)||!/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw new Error("无效的频道或视频编号");
   for(let attempt=0;attempt<3;attempt++) {
     await assertActive();
-    const result=classifyStudioUpload(await queryStudioUpload(page,videoId),channelId,videoId,expected);
+    const result=classifyStudioUpload(await queryStudioUpload(page,videoId),channelId,videoId,expected,options.transferOnly);
     await assertActive();
     // A critical read immediately after clicking Save can still precede the
     // in-flight mutation. Briefly re-read pending metadata on that path only.

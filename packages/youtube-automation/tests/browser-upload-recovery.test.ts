@@ -10,7 +10,7 @@ test("upload recovery reads persisted details instead of trusting the first list
   const browser = await chromium.launch({executablePath:executable.path,headless:true});
   const channel = "UC" + "a".repeat(22), otherChannel = "UC" + "b".repeat(22);
   const videoId = "X87P-eEKD0Q";
-  const request = {file:"unused.mp4",title:"完整标题包含列表未显示的尾部",description:"",tags:[],privacy:"private" as const,uploadKey:"original"};
+  const request = {file:"unused.mp4",title:"完整标题包含列表未显示的尾部",description:"",tags:[],privacy:"private" as const,uploadKey:"original",rightsManagement:true};
   const listUrl = `https://studio.youtube.com/channel/${channel}/videos/upload`;
   const editUrl = `https://studio.youtube.com/video/${videoId}/edit`;
   const page = await browser.newPage();

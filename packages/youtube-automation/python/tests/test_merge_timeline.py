@@ -1,4 +1,4 @@
-import shutil,subprocess,sys,tempfile,unittest
+import json,shutil,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
@@ -15,6 +15,63 @@ def streams(video_start=0,audio_start=0,video_duration=1,audio_duration=1):
 
 
 class TimelineRepairTests(unittest.TestCase):
+    def test_reordering_delays_determine_when_copies_are_safe(self):
+        def actions(delays):
+            signatures = [streams() for _ in delays]
+            for signature, delay in zip(signatures, delays):
+                signature[0]['has_b_frames'] = delay
+            plan = build_merge_plan([Path(str(i)) for i in range(len(delays))], signatures)
+            return [e['action'] for e in plan['episodes']]
+
+        self.assertEqual(actions([2, 2]), ['copy', 'copy'])
+        self.assertEqual(actions([0, 1]), ['transcode', 'transcode'])
+        self.assertEqual(actions([2, 1, 2]), ['transcode'] * 3)
+
+    def test_delayed_copy_is_reencoded_alongside_zero_delay_encoder(self):
+        for delay in (None, 1, 2):
+            copy, extended = streams(), streams(audio_duration=1.02)
+            copy[0]['has_b_frames'] = delay
+            extended[0]['timeline_repair'] = analyze_timeline(extended, [i/30 for i in range(30)])
+            plan = build_merge_plan([Path('a'), Path('b')], [copy, extended])
+            self.assertEqual(plan['counts'], {'transcode': 2})
+
+    def test_hardware_failure_keeps_cpu_fallback_at_zero_delay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'episode.mp4'
+            path.write_bytes(b'input')
+            source = streams(audio_duration=1.02)
+            source[0]['timeline_repair'] = analyze_timeline(source, [i/30 for i in range(30)])
+            plan = build_merge_plan([path], [source])
+            hardware = ('h264_qsv', 'Quick Sync', ['-c:v', 'h264_qsv'])
+            with patch.object(pipeline, '_normalize_for_merge', side_effect=[SystemExit('encoder failed'), None]) as encode:
+                pipeline._prepare_merge_episodes([path], plan, root, False, encoder_override=hardware)
+            self.assertEqual(encode.call_count, 2)
+            for call in encode.call_args_list:
+                self.assertEqual(call.args[5][-2:], ['-bf', '0'])
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'requires media tools')
+    def test_zero_delay_copy_between_two_extended_episodes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            sources = []
+            for index, duration in enumerate(('1.02', '1', '1.02'), 20):
+                path = root / f'{index}.mp4'
+                subprocess.run([
+                    'ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=160x90:r=30:d=1',
+                    '-f', 'lavfi', '-i', f'sine=duration={duration}', '-c:v', 'libx264', '-bf', '0',
+                    '-threads', '1', '-c:a', 'aac', str(path),
+                ], check=True, capture_output=True)
+                sources.append(path)
+            output = root / 'merged.mp4'
+            with patch.object(pipeline, '_select_merge_encoder', return_value=pipeline.CPU_ENCODER):
+                pipeline._merge_videos_once(sources, output, root)
+            plan = json.loads(next(root.glob('merge/*/merge_plan.json')).read_text('utf-8'))
+            self.assertEqual([e['action'] for e in plan['episodes']], ['transcode', 'copy', 'transcode'])
+            stream = pipeline._video_signature(pipeline._probe_stream_signature(output))
+            self.assertEqual(stream['has_b_frames'], 0)
+            self.assertEqual(int(stream['nb_frames']), 92)
+
     def test_audio_tail_extends_picture_instead_of_cutting_audio(self):
         timeline=analyze_timeline(streams(audio_duration=1.95),[i/30 for i in range(30)])
         self.assertTrue(timeline['reencode_video'])

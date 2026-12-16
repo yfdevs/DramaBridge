@@ -21,7 +21,7 @@ const globalStore=new Store({name:'global-app-config'});
 globalStore.set('config.runDataRoot',${JSON.stringify(path.join(directory,"runs"))});
 globalStore.set('config.localMaterialRoot',${JSON.stringify(path.join(directory,"materials"))});
 new Store({name:'baidu-netdisk-config'}).set('config.executablePath',${JSON.stringify(path.join(directory,"missing.exe"))});
-new Store({name:'youtube-drama-config'}).set('config',{webPort:${port},pythonExecutable:${JSON.stringify(process.platform==="win32"?"python":"python3")},proxy:'',paused:true,browserExecutablePath:''});
+new Store({name:'youtube-drama-config'}).set('config',{webPort:${port},pythonExecutable:${JSON.stringify(process.platform==="win32"?"python":"python3")},proxy:'',paused:true,browserExecutablePath:'',concurrency:{download:5,media:6,separation:4,upload:16}});
 await import(${JSON.stringify(pathToFileURL(path.join(root,"dist-electron/main.js")).href)});
 `);
   const electron=await _electron.launch({executablePath:createRequire(import.meta.url)("electron"),args:[bootstrap],
@@ -30,11 +30,30 @@ await import(${JSON.stringify(pathToFileURL(path.join(root,"dist-electron/main.j
     const page=await electron.firstWindow();page.setDefaultTimeout(15000);
     await page.waitForSelector(".app-workspace");
     await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setContentSize(1280,850));
+    await page.evaluate(() => { location.hash = "/youtube-drama/config"; });
+    await page.getByLabel("网盘下载并行数").waitFor({ state: "visible" });
+    await page.waitForFunction(() => !document.querySelector<HTMLInputElement>('[aria-label="网盘下载并行数"]')?.disabled);
+    assert.equal(await page.getByLabel("网盘下载并行数").inputValue(), "5");
+    assert.equal(await page.getByLabel("视频处理并行数").inputValue(), "5");
+    assert.equal(await page.getByLabel("人声分离并行数").inputValue(), "3");
+    assert.equal(await page.getByLabel("视频上传并行数").inputValue(), "5");
+    await page.getByLabel("网盘下载并行数").fill("2");
+    await page.getByLabel("视频处理并行数").fill("3");
+    await page.getByLabel("人声分离并行数").fill("1");
+    await page.getByLabel("视频上传并行数").fill("4");
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await page.waitForFunction(async () =>
+      (await window.ipcRenderer.invoke("youtube-drama:config:get")).config.concurrency.upload === 4,
+    );
     await page.evaluate(()=>{location.hash="/youtube-drama/accounts";});
     await page.getByRole("button",{name:"启动服务",exact:true}).click();
     await page.getByRole("button",{name:"停止服务",exact:true}).waitFor();
     const status=await page.evaluate(()=>window.ipcRenderer.invoke("youtube-drama:service:status"));
     assert.equal(status.running,true);assert.equal(status.transport,"stdio");
+    const queue = await page.evaluate(() =>
+      window.ipcRenderer.invoke("youtube-drama:api:request", "/api/tasks"),
+    );
+    assert.deepEqual(queue.settings.concurrency, { download: 2, media: 3, separation: 1, upload: 4 });
     await page.getByRole("button",{name:"添加 API 账号",exact:true}).click();
     await page.getByLabel("账号名称",{exact:true}).fill("温暖漫剧场");
     await page.getByRole("button",{name:"添加账号",exact:true}).click();

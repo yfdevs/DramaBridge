@@ -3125,10 +3125,10 @@ export async function getBaiduNetdiskDownloadTaskStatus(options: {
   const matched = nativeTask.matched;
   const size = parseTaskNumber(matched?.size);
   const finishSize = parseTaskNumber(matched?.finishSize);
-  const status = matched?.status;
+  const status = nativeTask.historyOnly ? "客户端历史记录（本地待核验）" : matched?.status;
 
   return {
-    found: Boolean(matched),
+    found: Boolean(matched) && !nativeTask.historyOnly,
     name: matched?.name || targetName,
     localPath: matched?.localPath,
     status,

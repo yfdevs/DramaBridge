@@ -42,6 +42,13 @@ def run_probe(command, path, *, duration=0, frames=0, episode_count=1, **kwargs)
         try:
             result = subprocess.run(command, timeout=timeout, stdin=subprocess.DEVNULL,
                                     **hidden_process_options(), **kwargs)
+        except subprocess.CalledProcessError as error:
+            current = _identity(path)
+            if current is None:
+                raise RuntimeError(f'[MEDIA_INPUT_CHANGED] 找不到视频文件，请检查素材是否已被移走或删除：{path}') from error
+            if current != before:
+                raise RuntimeError(f'[MEDIA_INPUT_CHANGED] 检查期间视频仍在写入或已变化：{path}') from error
+            raise
         except subprocess.TimeoutExpired as error:
             if _identity(path) != before:
                 raise RuntimeError(f'[MEDIA_INPUT_CHANGED] 检查期间视频仍在写入或已变化：{path}') from error

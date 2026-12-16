@@ -25,6 +25,12 @@ class Store:
                        'remote_id TEXT,remote_base TEXT,remote_paused INTEGER,progress TEXT,download_generation TEXT)')
 
     @contextmanager
+    def write(self):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            yield db
+
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
@@ -130,7 +136,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertTrue((target / 'cache' / 'audio.wav').exists())
         self.assert_protected()
 
-    def test_failed_tasks_expire_after_one_day_and_retry_gets_fresh_download(self):
+    def test_failed_workspace_expires_but_source_is_retained(self):
         young, young_path = self.add('failed', RETAIN_SECONDS - 60)
         old, old_path = self.add('failed', RETAIN_SECONDS + 60)
         self.assertEqual(self.workspaces.clean_task(young)['removedBytes'], 0)
@@ -139,11 +145,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(old_path.exists())
         with self.store.connect() as db:
             task = db.execute('SELECT * FROM tasks WHERE id=?', (old,)).fetchone()
-            self.assertIsNone(task['local_path'])
-            self.assertIsNone(task['remote_id'])
-            self.assertIsNone(task['remote_base'])
-            self.assertIsNone(task['progress'])
-            self.assertEqual(len(task['download_generation']), 32)
+            self.assertEqual(task['local_path'], str(self.source))
+            self.assertEqual(task['remote_id'], 'remote')
+            self.assertEqual(task['remote_base'], 'base')
+            self.assertEqual(task['progress'], '{}')
+            self.assertIsNone(task['download_generation'])
             self.assertEqual(task['status'], 'failed')
         self.status(old, 'processing')
         self.assertTrue(self.workspaces.prepare(old).is_dir())
@@ -256,7 +262,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assert_protected()
 
-    def test_expired_failed_retry_creates_a_new_download_request(self):
+    def test_expired_failed_retry_reuses_complete_source(self):
         import web_service
         queue = web_service.Store(self.root / 'data')
         task = queue.create({'resourceName': 'retry-task', 'shareText': 'https://pan.baidu.com/s/test', 'noUpload': True})
@@ -270,19 +276,13 @@ class WorkspaceTests(unittest.TestCase):
         self.age(workspace, RETAIN_SECONDS + 60)
         retried = queue.action(task['id'], 'retry')
         self.assertFalse(workspace.exists())
-        requests = []
-        source = self.source
-
-        class Client:
-            def call(self, route, payload=None):
-                requests.append((route, payload))
-                return {'taskId': 'new-download', 'status': 'completed', 'result': {'localPath': str(source)}}
-
-        worker = web_service.Worker(queue, client_factory=lambda base: Client())
-        self.assertEqual(worker.download(retried), self.source)
-        self.assertEqual(requests[0][0], '/baidu-netdisk/downloads')
-        self.assertTrue(requests[0][1]['requestId'].startswith(task['id'] + ':'))
-        self.assertEqual(queue.get(task['id'])['remote_id'], 'new-download')
+        self.assertEqual(retried['remote_id'], 'old-download')
+        with patch.object(web_service, 'ROOT', self.root):
+            worker = web_service.Worker(queue)
+            with patch.object(worker, 'download') as download, patch.object(worker, 'run_pipeline') as pipeline:
+                worker.execute(retried)
+                download.assert_not_called()
+                pipeline.assert_called_once_with(retried, self.source)
         self.assert_protected()
 
     def test_completed_remote_result_missing_locally_automatically_submits_fresh_download(self):

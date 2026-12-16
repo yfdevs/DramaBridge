@@ -23,7 +23,7 @@ test("retry recovers the saved first episode by ID, title and visibility without
         <ytcp-video-row><a href="/video/${videoId}/edit">${title}</a><div class="tablecell-visibility"><span>私享</span><span>草稿</span></div></ytcp-video-row>`,
     }));
     const recovery = reconcileYoutubeUpload(page, channel, videoId,
-      {file:"",title,description:"",tags:[],privacy:"private",uploadKey:"ep1"}, async()=>{});
+      {file:"",title,description:"",tags:[],privacy:"private",uploadKey:"ep1",rightsManagement:true}, async()=>{});
     const draft = page.getByText("草稿", {exact:true});
     await draft.waitFor();
     const early = await Promise.race([recovery.then(()=>true),page.waitForTimeout(600).then(()=>false)]);
@@ -76,6 +76,58 @@ test("real browser selects a file through the custom component's button", async 
     assert.ok(await page.locator('#title-textarea').isVisible());
     assert.ok(messages.some(message=>message.includes('已关闭功能开通成功提示')));
 
+    await t.test("upload-only skips all form controls and waits past a rounded 100%", async () => {
+      const channelId="UC"+"b".repeat(22);
+      await page.route(`https://studio.youtube.com/channel/${channelId}/videos/upload?*`,route=>route.fulfill({
+        contentType:"text/html; charset=utf-8",body:`
+          <ytcp-uploads-dialog>
+            <ytcp-uploads-file-picker>
+              <ytcp-button id="select-files-button"><button>选择文件</button></ytcp-button>
+              <input type="file" name="Filedata" hidden>
+            </ytcp-uploads-file-picker>
+            <section hidden>
+              <ytcp-video-upload-progress>
+                <span id="uploading-badge" aria-label="正在上传，已完成 100% ... "></span>
+                <span>正在检查：4%</span>
+              </ytcp-video-upload-progress>
+              <button id="next-button">继续</button><button id="done-button">发布</button>
+            </section>
+          </ytcp-uploads-dialog>
+          <script>
+            const input=document.querySelector('input'), widget=document.querySelector('ytcp-video-upload-progress');
+            document.querySelector('button').onclick=()=>input.click();
+            input.onchange=()=>{
+              document.querySelector('section').hidden=false;
+              document.querySelector('ytcp-uploads-dialog').videoId="abcdefghijk";
+              widget.uploadDetails={status:"PENDING"};widget.uploadingStatus="UPLOADING";
+              document.querySelector('section').onclick=()=>document.title="unexpected form action";
+            };
+          </script>`}));
+      const checkpoints:YoutubeUploadCheckpoint[]=[];
+      let observedPending=false;
+      const result=await uploadYoutubeInBrowser(page,{
+        file,title:"must not be filled",description:"ignored",tags:["ignored"],privacy:"public",
+        uploadKey:"transfer",rightsManagement:false,
+      },{
+        channelId,revalidateChannel:async()=>{},assertActive:async()=>{},
+        checkpoint:value=>checkpoints.push(value),
+        progress:async(percent,message)=>{
+          if (percent===100 && message.includes("正在上传")) {
+            observedPending=true;
+            assert.deepEqual(checkpoints.map(item=>item.confirmed),[false]);
+            await page.evaluate(()=>{
+              const widget=document.querySelector("ytcp-video-upload-progress")!;
+              Object.assign(widget,{uploadDetails:{status:"TRANSFER_COMPLETED"},uploadingStatus:"PROCESSING"});
+              widget.querySelector("#uploading-badge")!.setAttribute("aria-label","上传完毕");
+            });
+          }
+        },
+      });
+      assert.equal(observedPending,true);
+      assert.equal(result.videoId,"abcdefghijk");
+      assert.deepEqual(checkpoints.map(item=>item.confirmed),[false,true]);
+      assert.equal(await page.title(),"");
+    });
     // Replay the observed Studio workflow, including the new audience wording,
     // asynchronous step transitions and a per-video saved row instead of a share dialog.
     await page.setContent(`<button id="create">创建</button>
@@ -92,6 +144,8 @@ test("real browser selects a file through the custom component's button", async 
         <ytcp-stepper id="ytcp-uploads-dialog-stepper"><button role="tab" test-id="DETAILS" aria-selected="true">详细信息</button></ytcp-stepper>
         <ytcp-video-upload-progress><span id="uploading-badge" role="img" aria-label="正在上传 42%"></span><span>检查完毕。未发现任何问题。</span></ytcp-video-upload-progress>
         <fieldset id="rights" hidden>
+            <select aria-label="上传政策"><option>全球获利</option></select>
+            <input type="radio" aria-label="全球" checked>
           <select aria-label="资产类型"><option>电视剧集</option><option>网络</option></select>
           <ytcms-asset-metadata-editor><ytcp-form-textarea id="metadata-title-input"><span>剧集标题（必填）</span><textarea aria-label="添加剧集标题">文件名 静音版</textarea></ytcp-form-textarea></ytcms-asset-metadata-editor>
         </fieldset>
@@ -114,7 +168,7 @@ test("real browser selects a file through the custom component's button", async 
       let step=0;document.querySelector('#next-button button').onclick=()=>{
         if(!audience)throw new Error('audience missing');
         const rights=document.querySelector('#rights');
-        if(!rights.hidden && (rights.querySelector('select').value!=='网络' ||
+        if(!rights.hidden && (rights.querySelector('[aria-label="资产类型"]').value!=='网络' ||
             rights.querySelector('textarea').value!=='测试标题')) throw new Error('版权资产资料错误');
         setTimeout(()=>{document.querySelector('[role="tab"]').setAttribute('test-id',['RIGHTS_MANAGEMENT','CHECKS','REVIEW'][step++]);
           rights.hidden=step!==1;

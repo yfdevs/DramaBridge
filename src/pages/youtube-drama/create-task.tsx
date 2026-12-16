@@ -56,6 +56,7 @@ export function YoutubeCreateTaskPage({
   const muted = mode === "mute" || mode === "episodes_mute";
   const [compress, setCompress] = useState(false);
   const [rightsManagement, setRightsManagement] = useState(false);
+  const transferOnly = uploadMethod === "browser" && !rightsManagement;
   const [contentIdMatching, setContentIdMatching] = useState(false);
   const active = useWorkspacePageActive();
   useEffect(() => {
@@ -92,13 +93,13 @@ export function YoutubeCreateTaskPage({
       await youtubeService.request("/api/tasks", {
         resourceName: name.trim(),
         shareText: share.trim(),
-        title: isEpisodeMode(mode) ? name.trim() : title.trim() || name.trim(),
-        description,
-        tags: tags
+        title: transferOnly || isEpisodeMode(mode) ? name.trim() : title.trim() || name.trim(),
+        description: transferOnly ? "" : description,
+        tags: transferOnly ? [] : tags
           .split(/[,，\n]/)
           .map((t) => t.trim())
           .filter(Boolean),
-        privacy,
+        privacy: transferOnly ? "private" : privacy,
         mode,
         compress: muted && compress,
         noUpload: false,
@@ -198,7 +199,8 @@ export function YoutubeCreateTaskPage({
             </label>
             {isEpisodeMode(mode) && (
               <p className="text-xs leading-5 text-muted-foreground sm:col-span-2">
-                按文件名中的数字顺序逐集{muted ? "移除音轨" : "分离人声"}，每集处理完成后上传。标题为“{name.trim().replace(/\s*-\s*MXS$/i, "").trimEnd() || "剧名"} - 第1集 - MXS”，描述、标签和可见性应用到每集
+                按文件名中的数字顺序逐集{muted ? "移除音轨" : "分离人声"}，每集处理完成后上传。
+                {!transferOnly && <>标题为“{name.trim().replace(/\s*-\s*MXS$/i, "").trimEnd() || "剧名"} - 第1集 - MXS”，描述、标签和可见性应用到每集</>}
               </p>
             )}
             {muted && (
@@ -251,7 +253,7 @@ export function YoutubeCreateTaskPage({
               />
             </label>
 
-            <label className="grid gap-2 text-sm font-medium">
+            {!transferOnly && <label className="grid gap-2 text-sm font-medium">
               可见性
               <YoutubeSelect
                 label="可见性"
@@ -263,7 +265,7 @@ export function YoutubeCreateTaskPage({
                   { value: "public", label: "公开" },
                 ]}
               />
-            </label>
+            </label>}
             {uploadMethod === "browser" && <div className="flex items-center justify-between gap-4 rounded-md bg-muted px-3 py-3 sm:col-span-2">
               <div className="space-y-1">
                 <label htmlFor="youtube-rights-management" className="text-sm font-medium">
@@ -273,7 +275,9 @@ export function YoutubeCreateTaskPage({
                   id="youtube-rights-description"
                   className="text-xs leading-5 text-muted-foreground"
                 >
-                  上传后设置全球获利、全球所有权和网络资产。Content ID 匹配由下方选项决定。
+                  {transferOnly
+                    ? "仅上传文件，达到 100% 后关闭标签页。不填写资料，不提交发布。"
+                    : "填写视频资料，设置全球获利、全球所有权和网络资产。上传完成后按所选可见性保存或发布。"}
                 </p>
               </div>
               <Switch
@@ -290,7 +294,7 @@ export function YoutubeCreateTaskPage({
               </div>
               <Switch id="youtube-content-id" aria-describedby="youtube-content-id-description" checked={contentIdMatching} onCheckedChange={setContentIdMatching} />
             </div>}
-            <Accordion className="sm:col-span-2">
+            {!transferOnly && <Accordion className="sm:col-span-2">
               <AccordionItem value="upload-info" className="border-0">
                 <AccordionTrigger className="text-sm">
                   自定义视频信息
@@ -331,7 +335,7 @@ export function YoutubeCreateTaskPage({
                   </div>
                 </AccordionContent>
               </AccordionItem>
-            </Accordion>
+            </Accordion>}
           </fieldset>
           <div
             className={`flex flex-wrap items-center justify-between gap-3 ${isYoutubeWeb ? "sticky bottom-0 z-10 bg-background py-4" : "pt-2"}`}

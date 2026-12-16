@@ -10,6 +10,10 @@ from pathlib import Path
 from pipeline_events import current_progress, emit, ensure_running, PHASE_NAMES
 from windows_job import hidden_process_options
 
+STALL_SECONDS = 600
+WATCHED_STAGES = {'normalizing', 'repairing', 'aligning_audio', 'merging', 'validating',
+                  'checking_timestamps', 'remuxing', 'validating_output'}
+
 
 def number(value):
     try:
@@ -58,30 +62,45 @@ def progress_fields(values, duration, elapsed, finished=False):
 def run_media_process(command, duration=None, log_path=None, *, stop_check=ensure_running, notify=emit, on_line=None):
     context = current_progress()
     stage = context.pop('stage', None)
-    duration = duration or context.pop('durationSeconds', None)
+    duration = number(duration or context.pop('durationSeconds', None))
     completed = context.pop('completedItems', 0)
     total = context.pop('totalItems', None)
     started = time.monotonic()
     last_output = started
     last_log = started - 15
     last_advance = started
-    previous_time = -1
+    high_water = {'processedSeconds': 0, 'frame': 0, 'outputBytes': 0}
     values = {}
     lines = queue.SimpleQueue()
     diagnostic = Path(log_path).open('w+b') if log_path else tempfile.TemporaryFile()
 
     def publish(finished=False):
-        nonlocal last_log, last_advance, previous_time, last_output
+        nonlocal last_log, last_advance, last_output
         now = time.monotonic()
         fields = progress_fields(values, duration, now - started, finished)
-        processed = fields.get('processedSeconds', 0)
-        if processed > previous_time:
-            previous_time = processed
-            last_advance = now
+        for key, previous in high_water.items():
+            if fields.get(key, 0) > previous:
+                high_water[key] = fields[key]
+                last_advance = now
+        processed = high_water['processedSeconds']
+        # Reordered packets can arrive with an earlier presentation timestamp.
+        if processed and fields.get('processedSeconds', 0) < processed:
+            fields['processedSeconds'] = processed
+            if duration and duration > 0 and not finished:
+                fields['percent'] = round(min(99.9, 100 * processed / duration), 1)
+        if not finished and stage in WATCHED_STAGES and now - last_advance >= STALL_SECONDS:
+            raise TimeoutError(f"[MEDIA_PROCESS_TIMEOUT] {PHASE_NAMES[stage]}连续 {STALL_SECONDS} 秒未推进，"
+                               f"视频时间 {clock(processed)}，已处理 {int(high_water['frame'])} 帧，已停止本次处理")
         fields['lastAdvanceSeconds'] = round(now - last_advance, 1)
+        if stage == 'repairing' and context.get('repairStep'):
+            verifying = context['repairStep'] == 'verify'
+            fields['percent'] = (50 if verifying else 0) + (fields['percent'] or 0) / 2
+            finished = finished and verifying
         if total:
             fraction = fields['percent'] / 100 if fields['percent'] is not None else 0
             fields['percent'] = round(100 * (completed + fraction) / total, 1)
+            if not finished or completed + 1 < total:
+                fields['percent'] = min(99.9, fields['percent'])
             fields.update(completedItems=completed + (1 if finished else 0), totalItems=total)
             if fields.get('etaText'):
                 fields['etaScope'] = 'item'
@@ -89,6 +108,8 @@ def run_media_process(command, duration=None, log_path=None, *, stop_check=ensur
             notify(stage, **{**context, **fields})
             if finished or now - last_log >= 15:
                 parts = [f"{fields['percent']:.1f}%" if fields['percent'] is not None else '正在处理']
+                if total:
+                    parts.append(f"第 {completed + 1}/{total} 集")
                 if fields.get('durationSeconds'):
                     parts.append(f"视频时间 {clock(processed)} / {clock(fields['durationSeconds'])}")
                 if fields.get('speedText'):

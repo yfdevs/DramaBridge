@@ -41,6 +41,7 @@ import { readStorageDiskStatus } from "../../core/storage-disk";
 import { captureMaterialFileIdentities, matchMaterialFileIdentities, preserveOriginalMaterialTimes, type MaterialFileIdentity } from "../../core/material-file-identities";
 import { BAIDU_NETDISK_EXTERNAL_DIRECTORY } from "./material-location";
 import { resetLocalResourceForRedownload } from "./redownload";
+import { youtubeMaterialProtection } from "../youtube-drama/material-protection";
 
 export type BaiduNetdiskConfig = {
   debugPort: string;
@@ -284,6 +285,20 @@ function releaseSessionMaterial(localPath: string) {
 }
 const materialDiskCleanup = new MaterialDiskCleanup({
   roots: () => [getGlobalMaterialDirectory()],
+  openProtection: () => {
+    const recent = getDownloadRecordsRepository().protectedMaterialPaths(
+      new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    );
+    const { runDataDir } = resolveGlobalPlatformDirectories("youtube-drama", {
+      runDataDir: path.join(app.getPath("userData"), ".drama-runs", "youtube-drama"),
+      localMaterialRoot: "",
+    });
+    const queue = youtubeMaterialProtection(runDataDir, getGlobalMaterialDirectory());
+    return {
+      *paths() { yield* recent; yield* queue.paths(); },
+      close: () => queue.close(),
+    };
+  },
   beforeDelete: async directory => {
     const files = await captureMaterialFileIdentities(directory);
     const journal = getMaterialIdentityStore();
@@ -1309,6 +1324,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
       requiredMetadataTextFiles: request.requiredMetadataTextFiles,
       mergeOwnershipMaterials: request.mergeOwnershipMaterials,
       timeoutMs,
+      noProgressTimeoutMs: request.requesterPlatform === "youtube-drama" ? 300_000 : undefined,
       pollIntervalMs: request.pollIntervalMs,
       downloadDir: uniqueDownloadDir,
       sourceLocalPath: request.forceRedownload ? undefined : existingRecord?.localPath,
@@ -1394,7 +1410,9 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
           ...record,
           downloadDir: progress.downloadRoot ?? record.downloadDir,
           localPath: progress.localPath ?? record.localPath,
-          nativeStatus: progress.nativeStatus ?? record.nativeStatus,
+          nativeStatus: progress.phase === "scan" ? "正在核对分享并等待提交网盘下载"
+            : progress.phase === "download-submitted" ? "已提交下载请求，等待网盘客户端确认"
+            : progress.nativeStatus ?? record.nativeStatus,
           progressPercent: progress.progressPercent ?? record.progressPercent,
           transferredBytes: progress.transferredBytes ?? record.transferredBytes,
           totalBytes: progress.totalBytes ?? record.totalBytes,
@@ -1531,7 +1549,9 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
     // Persist this cause on the download record and propagate it to the
     // platform task's failure feedback; no modal interrupts other tasks.
     const message = baiduDownloadFailureReason(readableError(error));
-    downloadStateUnconfirmed = message.includes("[download-task-status-unavailable]");
+    downloadStateUnconfirmed = message.includes("[download-task-status-unavailable]")
+      || message.includes("[NETDISK_NO_PROGRESS]")
+      || (request.requesterPlatform === "youtube-drama" && message.includes("[download-task-missing]"));
     upsertDownloadRecord({
       ...record,
       state: "failed",

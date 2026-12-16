@@ -31,12 +31,16 @@ import { youtubeMediaDirectories } from "./media-tools";
 import { readYoutubeSavedData } from "./saved-data";
 import { openYoutubeBrowserStorage, type YoutubeBrowserStorage } from "./browser-storage";
 
+import { concurrencyFields, defaultConcurrency, validateConcurrency, type YoutubeConcurrency } from "../../../src/platforms/youtube-drama/concurrency";
+
 type Config = YoutubeSettings & {
+  concurrency: YoutubeConcurrency;
   pythonExecutable: string;
   browserExecutablePath:string;
   webPort: number;
 };
 const defaults: Config = {
+  concurrency: defaultConcurrency,
   pythonExecutable: "",
   browserExecutablePath:"",
   proxy: "http://127.0.0.1:7897",
@@ -86,8 +90,16 @@ const settingsStore = () => {
     store = new Store({ name: "youtube-drama-config", defaults: { config: defaults } });
     const existing = store.get("config");
     const { webAccessCode: _removed, ...clean } = existing as Config & { webAccessCode?: string };
-    if (_removed !== undefined || !existing.webPort)
-      store.set("config", { ...defaults, ...clean, webPort: existing.webPort || defaults.webPort });
+    const concurrency = { ...defaultConcurrency, ...existing.concurrency };
+    let needsUpdate = _removed !== undefined || !existing.webPort;
+    for (const { key, max } of concurrencyFields) {
+      if (concurrency[key] > max) {
+        concurrency[key] = max;
+        needsUpdate = true;
+      }
+    }
+    if (needsUpdate)
+      store.set("config", { ...defaults, ...clean, concurrency, webPort: existing.webPort || defaults.webPort });
   }
   return store;
 };
@@ -130,6 +142,7 @@ function validateConfig(value: Config): Config {
   if (!Number.isInteger(value.webPort) || value.webPort < 1 || value.webPort > 65535)
     throw new Error("Web 端口应为 1–65535");
   return {
+    concurrency: validateConcurrency(value.concurrency),
     webPort: value.webPort,
     pythonExecutable: value.pythonExecutable.trim(),
     browserExecutablePath:value.browserExecutablePath,
@@ -159,7 +172,7 @@ function options() {
       ffmpeg.replace("app.asar", "app.asar.unpacked"),
       ffprobe.replace("app.asar", "app.asar.unpacked"),
     ),
-    settings: { proxy: current.proxy, paused: current.paused },
+    settings: { proxy: current.proxy, paused: current.paused, concurrency: current.concurrency },
     download: async (url: string, signal: AbortSignal) => {
       const direct = session.fromPartition("youtube-drama-python-download-direct");
       if (current.proxy) {
@@ -215,6 +228,8 @@ function options() {
         }>(`/api/tasks/${request.taskId}`);
         if(!["uploading","processing"].includes(task.status))throw new Error(`任务当前状态为 ${task.status}，已停止网页操作`);
         if (task.payload.uploadMethod !== "browser") throw new Error("此任务未启用浏览器上传");
+        if (request.action === "upload" && !!task.payload.rightsManagement !== !!request.upload?.rightsManagement)
+          throw new Error("上传方式与任务版权维护设置不一致，已停止网页操作");
         if (request.action === "rights" && !task.payload.rightsManagement) throw new Error("此任务未开启版权维护");
         if((task.payload.accountId??"default")!==request.accountId)throw new Error("请求频道与任务绑定频道不匹配，已停止网页操作");
         const bound=browserSessions.status(request.accountId);
@@ -456,6 +471,7 @@ export function registerYoutubeHandlers() {
           : config().pythonExecutable,
       browserExecutablePath:typeof value.browserExecutablePath==="string"?value.browserExecutablePath:config().browserExecutablePath,
       proxy: typeof value.proxy === "string" ? value.proxy : config().proxy,
+      concurrency: value.concurrency ?? config().concurrency,
       webPort: typeof value.webPort === "number" ? value.webPort : config().webPort,
     });
     const portChanged = next.webPort !== config().webPort;

@@ -21,6 +21,9 @@ test("Content ID uses the Lit checkbox keyboard handler when its container inter
           <div id="checkbox-container"><div id="checkbox" tabindex="0" role="checkbox" aria-checked="false"
             aria-disabled="${scenario==='disabled'}" aria-label="开启 Content ID 匹配"></div></div>
         </ytcp-checkbox-lit>
+        <select aria-label="上传政策"><option>全球获利</option></select>
+        <select aria-label="匹配政策"><option>全球屏蔽</option></select>
+        <input type="radio" aria-label="全球" checked>
         <select aria-label="资产类型"><option>电视剧集</option><option>网络</option></select>
         <input aria-label="剧集标题（必填）" value="旧标题">
         </ytcp-uploads-dialog><button id="focus-trap">提示窗口</button><script>
@@ -58,8 +61,8 @@ test("Content ID uses the Lit checkbox keyboard handler when its container inter
         } else {
           await operation;
           assert.equal(await checkbox.isChecked(),true);
-          assert.equal(await page.getByRole('combobox').inputValue(),'网络');
-          assert.equal(await page.getByRole('textbox').inputValue(),'原剧名 - 第1集',true);
+          assert.equal(await page.getByRole('combobox',{name:'资产类型'}).inputValue(),'网络');
+          assert.equal(await page.getByRole('textbox').inputValue(),'原剧名 - 第1集');
           await setUploadAsset(page,page.locator('ytcp-uploads-dialog'),'原剧名 - 第1集',true);
           const state=await page.evaluate(()=>{const w=window as unknown as {keyPresses:number;changes:number;pointerClicks:number};
             return {keys:w.keyPresses,changes:w.changes,clicks:w.pointerClicks};});

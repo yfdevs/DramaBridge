@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { openAutomationDatabase } from "../../storage/database";
 import { BaiduNetdiskExternalTasksRepository } from "../../storage/baidu-netdisk/external-tasks-repository";
 import { resolveGlobalPlatformDirectories } from "../../global-app-config";
@@ -46,6 +47,8 @@ export function createBaiduNetdiskHttpApi() {
           timeoutMs: request.timeoutSeconds * 1_000,
           signal,
         });
+        // The queue protects the files after handoff. The callback cannot cross IPC.
+        releaseLocalMaterial(record);
         if (record.state !== "completed") throw new Error(record.error || "下载未通过完成校验");
         return {
           downloadRecordId: record.id,
@@ -78,7 +81,9 @@ export function createBaiduNetdiskHttpApi() {
             totalBytes: record.totalBytes,
             speedText: record.speedText,
             nativeStatus: record.nativeStatus,
-            message: record.nativeStatus?.startsWith("网盘进度暂不可用") ? record.nativeStatus : undefined,
+            // Re-reading a cached status must not reset the worker's stall timer.
+            localActivityAt: record.nativeStatus?.startsWith("本地文件仍在变化") ? record.updatedAt : undefined,
+            message: /^(网盘|本地文件|正在核对|已提交下载)/.test(record.nativeStatus ?? "") ? record.nativeStatus : undefined,
           }
         : undefined;
     },

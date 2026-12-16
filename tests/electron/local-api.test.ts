@@ -82,6 +82,26 @@ test("cleaned completed downloads automatically requeue once and keep their orig
   assert.equal(manager.retry(first.taskId).attempt, 3);
   await until(() => manager.get(first.taskId).status === "completed");
 });
+test("an invalid YouTube download cannot requeue on every read after cleanup", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "redownload-incomplete-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "1.mkv");
+  await writeFile(file, "episode");
+  const manager = new ExternalDownloads(new MemoryTasks(), async () => ({ localPath: root, episodeCount: 2 }),
+    undefined, 1000, downloadResultAvailable);
+  t.after(() => manager.close());
+  const { taskId } = manager.submit(request, "youtube-drama").task;
+  await until(() => manager.get(taskId).status === "failed");
+  for (let i = 0; i < 4; i++) {
+    const task = manager.getAvailable(taskId);
+    assert.match(task.error!.message, /download-result-missing/);
+    assert.equal(task.attempt, 1);
+  }
+  await writeFile(path.join(root, "2.mp4"), "episode");
+  assert.equal(manager.retry(taskId).attempt, 2);
+  await until(() => manager.getAvailable(taskId).status === "completed");
+});
+
 async function listen(server: Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   return (server.address() as { port: number }).port;

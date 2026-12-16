@@ -140,8 +140,7 @@ class TaskWorkspaces:
     def prepare(self, task_id):
         target = self.path(task_id)
         existing = False
-        with self.store.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
+        with self.store.write() as db:
             task = db.execute('SELECT status FROM tasks WHERE id=?', (task_id,)).fetchone()
             if not task or task['status'] not in ('processing', 'uploading'):
                 raise ValueError('任务不在处理状态，不能创建临时目录')
@@ -189,8 +188,7 @@ class TaskWorkspaces:
                 _, newest = inspect_tree(target)
                 if not task and time.time() - newest <= RETAIN_SECONDS:
                     return {'removedBytes': 0, 'errors': []}
-                with self.store.connect() as db:
-                    db.execute('BEGIN IMMEDIATE')
+                with self.store.write() as db:
                     task = db.execute('SELECT id,status,updated FROM tasks WHERE id=?', (key,)).fetchone()
                     if not self.eligible(task, target, pressure):
                         return {'removedBytes': 0, 'errors': []}
@@ -203,9 +201,8 @@ class TaskWorkspaces:
                             stream.write(f'{key}\n{info.st_dev}\n{info.st_ino}')
                         target.rename(destination)
                         target = destination
-                    if task and task['status'] in ('failed', 'cancelled'):
-                        # A later retry must create a fresh download request, not
-                        # resume the cleaned processing/download record.
+                    # Evicting scratch files must not detach failed tasks from their sources.
+                    if task and task['status'] == 'cancelled':
                         db.execute('UPDATE tasks SET local_path=NULL,remote_id=NULL,remote_base=NULL,'
                                    'remote_paused=0,progress=NULL,download_generation=? WHERE id=?',
                                    (uuid.uuid4().hex, key))

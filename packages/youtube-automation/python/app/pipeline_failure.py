@@ -82,8 +82,11 @@ def describe_failure(message, stage=None, exit_code=None):
     elif re.search(r"command\s+.*?['\"/\\]ffmpeg(?:\.exe)?['\"].*?timed out", lower):
         lower = '[media_process_timeout] ' + lower
     rules = [
+        ('TASK_STATE_BUSY', ('[task_state_busy]', '无法确认任务状态，已停止上传：database is locked'),
+         '任务数据库持续占用', '多次读取后仍无法确认任务是否已暂停，已停止后续操作。',
+         '等待数据库恢复后重试原任务。若已开始上传，请先核对频道中是否已有该视频。'),
         ('MEDIA_PROCESS_TIMEOUT', ('[media_process_timeout]',),
-         '本地视频处理超时', 'FFmpeg 未在等待上限内完成当前处理步骤，具体原因尚未确认。',
+         '本地视频处理超时', '媒体工具长时间未报告进展，具体原因尚未确认。',
          '检查素材盘是否繁忙及系统资源占用，确认原始错误中的处理步骤后重试。'),
         ('MEDIA_PROBE_TIMEOUT', ('[media_probe_timeout]',),
          '本地视频检查超时', '读取本地视频超过等待上限，可能与视频体积或磁盘速度有关。',
@@ -107,7 +110,11 @@ def describe_failure(message, stage=None, exit_code=None):
         ('NETDISK_DOWNLOAD_FAILED', ('[download-task-failed]', '[poster-download-stopped]'),
          '百度网盘下载失败', '百度网盘客户端报告下载失败或已停止，具体状态保留在错误详情中。', '在百度网盘客户端核对失败任务的错误原因，处理后重试。'),
         ('NETDISK_TASK_MISSING', ('[download-task-missing]',),
-         '百度网盘未创建下载记录', '接口任务存在，但客户端传输列表没有对应的下载任务，自动恢复后仍未成功。', '检查百度网盘登录、下载目录和客户端提示后重试；已保留原网盘任务编号。'),
+         '网盘未找到活动下载', '客户端没有对应的活动下载，本地素材仍不完整，自动恢复后仍未成功。', '检查百度网盘登录、下载目录和客户端提示后重试原任务。'),
+        ('NETDISK_RESULT_MISSING', ('[download-result-missing]',),
+         '下载后的素材不完整', '网盘报告已完成，但本地文件缺失或数量不足。', '检查素材保存目录、磁盘容量和清理任务后重试。'),
+        ('NETDISK_NO_PROGRESS', ('[netdisk_no_progress]',),
+         '网盘下载进度长时间未变化', '连续 5 分钟未收到新进度，已保留原下载编号。', '请核对网盘传输列表、登录状态和下载目录后重试原任务，避免重复下载。'),
         ('NETDISK_STATUS_UNAVAILABLE', ('[download-task-status-unavailable]',),
          '暂时读不到网盘下载进度', '网盘客户端可以独立下载文件。应用已保留原下载，文件可能仍在传输。',
          '先在百度网盘的传输列表核对进度。连接恢复后，重试原任务即可。'),
@@ -148,7 +155,11 @@ def describe_failure(message, stage=None, exit_code=None):
          '文件或目录无法访问', '系统拒绝了当前文件操作，具体路径见原始错误。', '检查目录权限和文件占用情况后重试。'),
         ('DEPENDENCY_MISSING', ('no module named', 'modulenotfounderror', '未找到 ffmpeg', '未找到 ffprobe'),
          '处理环境缺少依赖', '所需的 Python 模块或媒体工具不可用。', '到配置管理检查并准备运行环境，完成后重试。'),
-        ('MEDIA_INVALID', ('invalid data found', '解码校验失败', '拼接或成片校验失败', '视频缺少画面或音轨', '无法读取该格式', '自动修复素材失败', '自动修复及重新合并后', '最终重混视频自动修复'),
+        ('MERGE_TIMESTAMP_CONFLICT', ('拼接时间戳冲突', 'non-monotonic dts', 'non-monotonous dts'),
+         '视频拼接时间戳冲突', '相邻片段的解码时间重叠，无法按顺序写入成片。', '保留原素材。请提供任务目录中的 merge_plan.json 和 concat.ffmpeg.log 用于排查。'),
+        ('MERGE_FAILED', ('视频拼接失败', '合并成片校验失败', '拼接或成片校验失败'),
+         '视频合并未通过', '拼接或成片校验未完成，暂时无法确定原素材是否损坏。', '请查看合并日志与逐集计划，核对失败步骤。'),
+        ('MEDIA_INVALID', ('invalid data found', '解码校验失败', '视频缺少画面或音轨', '无法读取该格式', '自动修复素材失败', '自动修复及重新合并后', '最终重混视频自动修复'),
          '视频素材或成片校验失败', '素材无法正常解码，或自动修复后的成片仍未通过校验。', '查看任务工作目录中的修复报告和完整日志；缺失或严重损坏的素材需重新下载后重试。'),
         ('UPLOAD_SESSION_INVALID', ('上传会话已失效', '无法安全恢复上传', '上传会话无法恢复'),
          '上传会话无法恢复', '原上传会话已失效、未完整保存，或待上传文件已变化，无法安全续传。', '先到该账号的 YouTube Studio 核对视频是否已上传，再处理原上传会话，避免重复上传。'),
@@ -170,6 +181,8 @@ def describe_failure(message, stage=None, exit_code=None):
                  'separating': '人声分离失败', 'loading_model': '模型加载失败', 'merging': '视频合并失败',
                  'validating': '视频校验失败', 'remuxing': '视频合成失败', 'probing': '视频分析未完成',
                  'checking_timestamps': '视频时间轴检查未完成', 'normalizing': '视频片段处理未完成',
+                 'checking_segments': '片段复核未完成', 'aligning_audio': '音轨对齐未完成',
+                 'validating_output': '最终成片校验未完成',
                  'extracting': '音轨提取未完成', 'compressing': '视频压缩未完成', 'muting': '移除音轨未完成'}.get(stage, '处理程序异常退出')
         reason = '处理程序未正常完成，暂时无法确定具体原因。'
         action = '根据错误详情检查运行环境；若仍失败，请提供任务编号和错误详情。'

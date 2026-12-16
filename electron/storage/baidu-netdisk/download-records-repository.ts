@@ -7,6 +7,7 @@ import {
 import {
   migrateBaiduNetdiskDownloadRecords,
   selectBaiduNetdiskDownloadRecordColumns,
+  selectProtectedMaterialPaths,
 } from "./schema";
 import type {
   BaiduNetdiskDownloadRecord,
@@ -26,6 +27,11 @@ export class BaiduNetdiskDownloadRecordsRepository {
 
   close(): void {
     this.database.close();
+  }
+
+  protectedMaterialPaths(completedSince: string): string[] {
+    const rows = this.database.prepare(selectProtectedMaterialPaths).all(completedSince) as { local_path: string | null; download_dir: string }[];
+    return rows.flatMap(row => [row.local_path, row.download_dir].filter((p): p is string => Boolean(p)));
   }
 
   list(limit = 100): BaiduNetdiskDownloadRecord[] {

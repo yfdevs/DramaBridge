@@ -101,7 +101,7 @@ export function YoutubeTaskDetails({
               </section>
               <YoutubeEpisodeProgress task={current} />
               <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-5 gap-y-3 text-sm">
-                {!current.payload.noUpload && <><dt className="text-muted-foreground">上传方式</dt><dd>{current.payload.uploadMethod === "browser" ? "浏览器自动化" : "YouTube API"}</dd></>}
+                {!current.payload.noUpload && <><dt className="text-muted-foreground">上传方式</dt><dd>{current.payload.uploadMethod === "browser" ? (current.payload.rightsManagement ? "浏览器自动化（版权维护）" : "浏览器自动化（仅上传，不提交发布）") : "YouTube API"}</dd></>}
                 <dt className="text-muted-foreground">处理方式</dt>
                 <dd>
                   {youtubeModeLabels[current.payload.mode ?? "merge"] ?? current.payload.mode}

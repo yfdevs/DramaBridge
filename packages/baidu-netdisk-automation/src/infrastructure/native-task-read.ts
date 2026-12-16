@@ -55,7 +55,9 @@ export async function getNativeDownloadTask(
   const options = { targetName, expectedServerPath, expectedDownloadRoot, targetNames };
   const tasks = await (includeHistory ? pollList(port, "tasks") : readList(port, "tasks"));
   const result = selectNativeDownloadStatus(tasks, options);
-  if (result.matched || !includeHistory) return result;
+  if (result.matched || !includeHistory) return {...result, historyOnly: false};
   const historical = selectNativeDownloadStatus(await pollList(port, "history"), options);
-  return historical.matched ? historical : result;
+  // History survives both a client restart and deletion of the downloaded files.
+  // Keep the candidate path for disk validation, never use it as a live task.
+  return historical.matched ? {...historical, historyOnly: true} : {...result, historyOnly: false};
 }

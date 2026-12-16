@@ -66,6 +66,7 @@ test("three uploads share a channel with separate tabs; a fourth waits and cance
     await Promise.all(jobs.slice(1));
     assert.equal(f.manager.status("default").busy, false);
     assert.equal((entered[0] as {isClosed():boolean}).isClosed(), false);
+    for (const page of entered.slice(1)) assert.equal((page as {isClosed():boolean}).isClosed(), true);
   } finally {
     cancelled = true;
     release();

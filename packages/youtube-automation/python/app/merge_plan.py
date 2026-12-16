@@ -3,8 +3,8 @@ import math
 from collections import Counter
 from fractions import Fraction
 
-MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v9'
-# v9 changes assembly/recovery only; completed v8 episode encodes remain reusable.
+MERGE_PIPELINE_VERSION = 'merge-safe-cfr-v10'
+# Encoder arguments are part of the per-episode cache key.
 PREPARATION_VERSION = 'merge-safe-cfr-v8'
 
 
@@ -122,6 +122,19 @@ def build_merge_plan(videos, signatures):
         for episode in episodes:
             episode['action'] = 'transcode'
             episode['reasons'].append('H.265 参数集不一致或需混合转码，统一编码以避免拼接花屏及重排异常')
+    # A copied zero-delay stream followed by a B-frame encode can repeat the
+    # previous DTS even if both PTS grids are perfect. Keep zero-delay copies
+    # and disable reordering on encodes. Never mix unknown/delayed copies with them.
+    if target['codec_name'] == 'h264':
+        delays = {s.get('has_b_frames') for s, e in zip(video_streams, episodes)
+                  if e['action'] != 'transcode'}
+        if any(e['action'] == 'transcode' for e in episodes):
+            delays.add(0)  # All merge encoders use -bf 0.
+        if len(delays) > 1:
+            for episode in episodes:
+                if episode['action'] != 'transcode':
+                    episode['action'] = 'transcode'
+                    episode['reasons'].append('统一 H.264 解码顺序，避免拼接点时间戳冲突')
     return dict(version=MERGE_PIPELINE_VERSION, target=target, episodes=episodes,
                 uniform_hevc=uniform_hevc,
                 counts=dict(Counter(e['action'] for e in episodes)))

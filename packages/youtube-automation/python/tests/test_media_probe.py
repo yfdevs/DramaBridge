@@ -39,6 +39,19 @@ class MediaProbeTests(unittest.TestCase):
         self.assertEqual([call.kwargs['timeout'] for call in run.call_args_list], [900, 1800])
         self.assertEqual(describe_failure(raised.exception)['code'], 'MEDIA_PROBE_TIMEOUT')
 
+    def test_failed_probe_distinguishes_missing_file_from_decoder_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / '第38集.mp4'
+            command = ['ffprobe', str(source)]
+            error = subprocess.CalledProcessError(1, command, stderr='Invalid data')
+            with patch('media_probe.subprocess.run', side_effect=error):
+                with self.assertRaisesRegex(RuntimeError, '找不到视频文件.*第38集'):
+                    run_probe(command, source)
+                source.write_bytes(b'broken')
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    run_probe(command, source)
+                self.assertEqual(raised.exception.stderr, 'Invalid data')
+
     def test_changing_file_never_passes_or_retries(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'video.mp4'

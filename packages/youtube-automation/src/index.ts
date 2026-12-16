@@ -15,7 +15,11 @@ export { verifyYoutubeStudioChannel } from "./studio-verification.js";
 export type { YoutubeBrowserUpload, YoutubeUploadCheckpoint } from "./browser-upload.js";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-export type YoutubeSettings = { proxy: string; paused: boolean };
+export type YoutubeSettings = {
+  proxy: string;
+  paused: boolean;
+  concurrency?: Record<"download" | "media" | "separation" | "upload", number>;
+};
 export type YoutubeRuntimeStatus = {
   running: boolean;
   starting: boolean;

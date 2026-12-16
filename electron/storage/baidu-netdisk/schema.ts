@@ -1,5 +1,10 @@
 import type Database from "better-sqlite3";
 
+export const selectProtectedMaterialPaths = `
+  SELECT local_path, download_dir FROM baidu_netdisk_download_records
+  WHERE state IN ('pending','downloading') OR (state='completed' AND completed_at >= ?)
+`;
+
 export const selectBaiduNetdiskDownloadRecordColumns = `
   id,
   share_key AS shareKey,

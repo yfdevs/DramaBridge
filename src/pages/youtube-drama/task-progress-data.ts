@@ -17,35 +17,84 @@ export function youtubeRetryLabel(task: YoutubeTask, now = Date.now()) {
   return `自动重试 ${task.auto_retry_count}/${task.progress.retryLimit} · ${when}`;
 }
 
+// Successive stages share one progress range, even when a stage is skipped.
+const mergeRanges: Record<string, [number, number]> = {
+  probing: [0, 5],
+  normalizing: [5, 45],
+  checking_segments: [45, 50],
+  aligning_audio: [50, 65],
+  merging: [65, 80],
+  validating: [80, 97],
+  checking_timestamps: [97, 100],
+};
+
+export function youtubeProcessingPercent(task: YoutubeTask) {
+  const stage = youtubeTaskStage(task);
+  const local = youtubeTaskPercent(task);
+  if (!stage || isEpisodeMode(task.payload.mode) || task.status === "completed") return local;
+  const range = mergeRanges[stage] ?? (stage === "remuxing" ? [0, 70]
+    : stage === "validating_output" ? [70, 100] : undefined);
+  if (!range) return local;
+  const [start, end] = range;
+  const percent = start + (end - start) * (local ?? 0) / 100;
+  return local === 100 ? end : Math.min(99.9, percent);
+}
+
+function mediaClock(seconds: number) {
+  const whole = Math.max(0, Math.floor(seconds));
+  const minutes = Math.floor(whole / 60);
+  return `${minutes}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+export function youtubeMediaLabel(task: YoutubeTask, label: string) {
+  const p = task.progress;
+  if (!p?.stage || task.status !== "processing") return label;
+  const prefix = (p.mergeAttempt === 2 ? "修复重试 · " : "") +
+    ((p.lastAdvanceSeconds ?? 0) >= 30 ? `${Math.floor(p.lastAdvanceSeconds!)} 秒未推进 · ` : "");
+  if (p.stage === "repairing") {
+    const step = p.repairStep === "verify" ? "校验修复片段" : label;
+    return prefix + step + (p.totalItems ? ` · 已完成 ${p.completedItems ?? 0}/${p.totalItems} 集` : "");
+  }
+  if (p.stage === "aligning_audio" && p.totalItems)
+    return `${prefix}${label} · 已完成 ${p.completedItems ?? 0}/${p.totalItems} 集`;
+  if (["merging", "validating", "validating_output", "checking_timestamps"].includes(p.stage)
+      && p.durationSeconds && p.processedSeconds != null)
+    return `${prefix}${label} · ${mediaClock(p.processedSeconds)} / ${mediaClock(p.durationSeconds)}`;
+  if (p.stage === "normalizing" && !isEpisodeMode(task.payload.mode) && p.episodeIndex && p.episodeCount)
+    return `${prefix}${label} · 第 ${p.episodeIndex}/${p.episodeCount} 集`;
+  return prefix + label;
+}
+
 export function youtubeOverallProgress(task:YoutubeTask){
   const upload=!task.payload.noUpload;
   const episodes=isEpisodeMode(task.payload.mode);
   const steps=[...(upload?["验证登录"]:[]),"下载素材",episodes&&upload?"处理并上传":"处理视频",...(!episodes&&upload?["上传视频"]:[])];
-  const stage=youtubeTaskStage(task);
+  const current=youtubeTaskStage(task);
+  const stage=current==="waiting_resources" ? task.progress?.resumeStage ?? current : current;
   let done=task.status==="completed"?steps.length:
-    stage==="queued"||stage==="authorizing"?0:
+    stage==="queued"||(stage==="authorizing" && task.status!=="uploading")?0:
     task.status==="downloading"||stage==="downloading"||stage==="waiting_download"||stage==="waiting"?(upload?1:0):
     task.status==="uploading"||stage==="uploading"||stage==="waiting_upload"||stage==="waiting_upload_retry"||stage==="thumbnail"?steps.length-1:
     task.status==="processing"||(stage&&stage!=="queued")?(upload?2:1):0;
   done=Math.max(0,Math.min(steps.length,done));
   const total=task.result?.episodeCount??task.progress?.episodeCount??0;
   const completed=Math.max(0,task.result?.completedEpisodes??0);
-  const local=(youtubeTaskPercent(task)??0)/100;
+  const local=(youtubeProcessingPercent(task)??0)/100;
   const processingIndex=upload?2:1;
   const processingParts=episodes?["20% 集数","40% 集数","60% 集数","80% 集数","全部集数"]:
-    task.payload.mode==="mute"?["准备片段","移除音轨",...(task.payload.compress?["压缩视频"]:[]),"校验成片"]:
+    task.payload.mode==="mute"?["合并与校验","移除音轨",...(task.payload.compress?["压缩视频"]:[])]:
     ["合并素材","提取音轨","分离 20%","分离 40%","分离 60%","分离 80%","完成人声分离","合成成片"];
   let processingFill=0;
+  const merged = stage && mergeRanges[stage] ? local : 0;
   if(episodes)processingFill=total>0?Math.min(0.99,completed/total):0;
   else if(task.payload.mode==="mute"){
-    const index=stage==="muting"?1:stage==="compressing"?2:stage==="validating"?processingParts.length-1:0;
-    processingFill=Math.min(0.99,(index+local)/processingParts.length);
+    const index=stage==="muting"?1:stage==="compressing"?2:0;
+    processingFill=Math.min(0.99,(index+(index ? local : merged))/processingParts.length);
   }else{
-    const merged=stage==="normalizing"?local*0.45:stage==="merging"?0.45+local*0.4:
-      stage==="validating"||stage==="checking_timestamps"?0.85+local*0.15:0;
     const value=stage==="extracting"?1+local:stage==="loading_model"?2:
-      stage==="separating"?2+local*5:stage==="saving_audio"?7:stage==="remuxing"?7+local:merged;
-    processingFill=Math.min(0.99,value/processingParts.length);
+      stage==="separating"?2+local*5:stage==="saving_audio"?7:
+      stage==="remuxing"||stage==="validating_output"?7+local:merged;
+    processingFill=Math.min(0.999,value/processingParts.length);
   }
   const groups=steps.map((label,index)=>{
     const labels=index===processingIndex?processingParts:[label];

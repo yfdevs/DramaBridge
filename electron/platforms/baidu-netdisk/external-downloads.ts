@@ -389,6 +389,13 @@ export class ExternalDownloads {
                       undefined,
                       task.attempt,
                     );
+                  } else if (task.requesterPlatform === "youtube-drama" &&
+                    !this.resultAvailable({ ...task, status: "completed", result })) {
+                    // A freshly invalid result must not requeue itself on every status read.
+                    this.finish(task.taskId, "failed", {
+                      code: "DOWNLOAD_FAILED",
+                      message: "[download-result-missing] 下载结束后本地素材仍不可用，请检查素材目录和清理任务",
+                    }, undefined, task.attempt);
                   } else this.finish(task.taskId, "completed", undefined, result, task.attempt);
                 },
               }),

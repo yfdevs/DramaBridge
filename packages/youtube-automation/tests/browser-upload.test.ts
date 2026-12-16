@@ -77,6 +77,8 @@ test("browser accounts migrate safely and the browser pipeline needs no OAuth", 
 
 test("upload percentages come from upload status, not checks or processing", () => {
   assert.equal(youtubeUploadPercent("正在上传 42%"),42);
+  assert.equal(youtubeUploadPercent("正在上传，已完成 100% ... "),100);
+  assert.equal(youtubeUploadPercent("上传完毕 ... 正在检查：4%"),undefined);
   assert.equal(youtubeUploadPercent("Uploading 87%"),87);
   assert.equal(youtubeUploadPercent("Checks 90%"),undefined);
 });
@@ -84,7 +86,7 @@ test("upload percentages come from upload status, not checks or processing", () 
 test("browser upload requires saved-result verification and ten seconds after final submit", async t => {
   let now = 1000, submitted = 0, verified = false, filledFile = "";
   const clicked:string[] = [], filled:string[] = [];
-  let failAudience = false;
+  let failAudience = false, hasRights = true;
   t.mock.method(Date,"now",()=>now);
   const checkpoints: YoutubeUploadCheckpoint[] = [];
   const control = (selector = ""): any => ({
@@ -96,13 +98,13 @@ test("browser upload requires saved-result verification and ten seconds after fi
     fill: async () => {filled.push(selector);}, press: async () => {},
     waitFor: async () => { if (selector === "ytcp-video-row" || selector === "processing close") throw new Error("no matching result"); },
     setInputFiles: async (file:string) => {filledFile=file;},
-    filter() {return this;}, first() {return this;},
-    count: async () => 0,
-    locator: (value:string) => control(value), getByRole: () => control(selector.includes("still-processing-dialog") ? "processing close" : ""), getByText: () => control(),
+    filter() {return this;}, first() {return this;}, or() {return this;}, and() {return this;}, isChecked:async()=>true,
+    count: async () => selector === "choice" || selector === "radio" ? 1 : 0,
+    locator: (value:string) => control(value), getByRole: (role:string) => control(selector.includes("still-processing-dialog") ? "processing close" : role==="combobox" ? "choice" : role), getByText: () => control(),
     innerText: async () => "上传完成",
-    evaluate: async () => false,
+    evaluate: async () => selector === "ytcp-uploads-dialog" ? {badge:"上传完毕"} : selector === "choice",
     evaluateAll: async () => ["https://youtu.be/abcdefghijk"],
-    isVisible: async () => selector !== "processing close",
+    isVisible: async () => selector === "ytcms-video-rights-management-settings" ? hasRights : selector !== "processing close",
   });
   const page = {on:()=>{},off:()=>{},isClosed:()=>false,getByRole:()=>control(),getByText:()=>control(),locator:(selector:string)=>control(selector),
     context:()=>({newPage:async()=>{throw new Error('上传结果待核对 abcdefghijk');}}),
@@ -113,7 +115,7 @@ test("browser upload requires saved-result verification and ten seconds after fi
     waitForFunction: async () => {verified=true;now+=200;},
   };
   const host = {channelId:'UC'+'a'.repeat(22),revalidateChannel:async()=>{},assertActive:async()=>{},progress:async()=>{},checkpoint:(value:YoutubeUploadCheckpoint)=>checkpoints.push(value)};
-  const request = {file:"/task/video.mp4",title:"test",description:"",tags:[],privacy:"private" as const,uploadKey:"one"};
+  const request = {file:"/task/video.mp4",title:"test",description:"",tags:[],privacy:"private" as const,uploadKey:"one",rightsManagement:true};
   assert.deepEqual(await uploadYoutubeInBrowser(page as never,request,host),{videoId:"abcdefghijk"});
   assert.equal(filledFile,request.file);
   assert.ok(clicked.includes('tp-yt-paper-radio-button[name="VIDEO_MADE_FOR_KIDS_NOT_MFK"]'));
@@ -143,4 +145,10 @@ test("browser upload requires saved-result verification and ten seconds after fi
   assert.equal(verified,false);
   assert.ok(now-submitted>=10_000,"API confirmation still observes the final-submit settle buffer");
   assert.deepEqual(checkpoints.map(value=>value.confirmed),[false,true]);
+  hasRights=false;
+  submitted=0;
+  checkpoints.length=0;
+  await assert.rejects(uploadYoutubeInBrowser(page as never,request,host),/未显示权利管理步骤/);
+  assert.equal(submitted,0);
+  assert.deepEqual(checkpoints.map(value=>value.confirmed),[false]);
 });

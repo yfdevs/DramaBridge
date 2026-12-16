@@ -1,11 +1,11 @@
 import { isEpisodeMode } from "./task-modes";
 import type { YoutubeTask } from "@/platforms/youtube-drama/service";
 import { youtubeStageLabels } from "./task-progress";
-import { youtubeRetryLabel, youtubeTaskPercent } from "./task-progress-data";
+import { youtubeMediaLabel, youtubeRetryLabel, youtubeProcessingPercent } from "./task-progress-data";
 import { youtubeTaskFailure } from "./task-failure";
 
 export function YoutubeWebTaskProgress({ task,running=true }: { task: YoutubeTask;running?:boolean }) {
-  const percent = youtubeTaskPercent(task);
+  const percent = youtubeProcessingPercent(task);
   const progress = task.progress;
   const episodeCount = task.result?.episodeCount;
   const retry = running ? youtubeRetryLabel(task) : "";
@@ -15,10 +15,10 @@ export function YoutubeWebTaskProgress({ task,running=true }: { task: YoutubeTas
     : task.status === "queued" ? retry || "等待执行"
     : task.status === "paused" ? "已暂停"
     : task.status === "cancelled" ? "已取消"
-    : youtubeStageLabels[progress?.stage ?? ""] ?? "等待进度";
+    : youtubeMediaLabel(task, youtubeStageLabels[progress?.stage ?? ""] ?? "等待进度");
   const episode = isEpisodeMode(task.payload.mode) && episodeCount
     ? `已${task.payload.noUpload ? "处理" : "上传"} ${task.result?.completedEpisodes ?? 0}/${episodeCount} 集`
-    : progress?.episodeIndex && progress.episodeCount ? `第 ${progress.episodeIndex}/${progress.episodeCount} 集` : "";
+    : isEpisodeMode(task.payload.mode) && progress?.episodeIndex && progress.episodeCount ? `第 ${progress.episodeIndex}/${progress.episodeCount} 集` : "";
   return (
     <div className="flex h-6 min-w-0 items-center gap-2" title={[label, episode, progress?.message].filter(Boolean).join("\n")}>
       <span className={`min-w-0 flex-1 truncate ${task.status === "failed" ? "text-destructive" : "text-muted-foreground"}`}>

@@ -9,6 +9,38 @@ test("asset dropdown nested button roles resolve to one actionable control while
   if(!executable)return t.skip("No installed Chrome/Edge");
   const browser=await chromium.launch({executablePath:executable.path,headless:true});
   try {
+    await t.test("Studio policy popup requires search and Apply even when the host has zero height", async()=>{
+      const page=await browser.newPage();
+      await page.setContent(`
+        <style>ytcms-policy-select-menu {display:block;height:0} .policy-list {display:block}</style>
+        <ytcp-uploads-dialog>
+          <ytcms-policy-select class="upload-policy-select">
+            <ytcp-dropdown-trigger role="button"><div role="button"><span>上传政策</span> <span id="value">跟踪</span></div></ytcp-dropdown-trigger>
+          </ytcms-policy-select>
+          <input type="radio" aria-label="全球" checked>
+          <select aria-label="资产类型"><option>网络</option></select>
+        </ytcp-uploads-dialog>
+        <ytcms-policy-select-menu>
+          <section hidden>
+            <input id="policy-filter-input">
+            <div class="policy-list"><div role="option">其他政策</div></div>
+            <div id="apply-policy"><button disabled>应用</button></div>
+          </section>
+        </ytcms-policy-select-menu>
+        <script>
+          const popup=document.querySelector('section'),option=popup.querySelector('[role=option]'),apply=popup.querySelector('button');
+          document.querySelector('ytcp-dropdown-trigger').onclick=()=>setTimeout(()=>popup.hidden=false,80);
+          popup.querySelector('input').oninput=event=>{
+            if(event.target.value.includes('Monetize'))option.textContent='Monetize in all countries';
+          };
+          option.onclick=()=>apply.disabled=false;
+          apply.onclick=()=>{document.querySelector('#value').textContent=option.textContent;popup.hidden=true};
+        </script>`);
+      await setUploadAsset(page,page.locator('ytcp-uploads-dialog'));
+      assert.equal(await page.locator("#value").innerText(),"Monetize in all countries");
+      assert.equal(await page.locator("#apply-policy").isVisible(),false);
+      await page.close();
+    });
     for(const scenario of ["nested-roles","host-without-role","duplicate-fields"]) {
       await t.test(scenario,async()=>{
         const page=await browser.newPage();
@@ -17,6 +49,8 @@ test("asset dropdown nested button roles resolve to one actionable control while
         </ytcp-dropdown-trigger>`;
         await page.setContent(`<style>ytcp-uploads-dialog,ytcp-dropdown-trigger{display:block}ytcp-dropdown-trigger{width:400px}.container{width:150px}</style>
           <ytcp-uploads-dialog>${dropdown}${scenario==='duplicate-fields'?dropdown:''}
+          <select aria-label="上传政策"><option>全球获利</option></select>
+          <input type="radio" aria-label="全球" checked>
           <input aria-label="剧集标题（必填）" value="旧标题"></ytcp-uploads-dialog>
           <div role="option" hidden>网络</div>
           <script>window.opens=0;window.selections=0;

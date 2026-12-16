@@ -7,7 +7,7 @@ import {classifyStudioUpload,verifyYoutubeStudioUpload} from "../src/studio-uplo
 import {reconcileYoutubeUpload} from "../src/browser-upload.js";
 
 const channel="UC"+"a".repeat(22),videoId="X87P-eEKD0Q";
-const expected={title:"一张旧票断七年情 - 第1集 - MXS",privacy:"private" as const};
+const expected={rightsManagement:true,title:"一张旧票断七年情 - 第1集 - MXS",privacy:"private" as const};
 const saved={videoId,channelId:channel,title:expected.title,privacy:"VIDEO_PRIVACY_PRIVATE",draftStatus:"DRAFT_STATUS_NONE",status:"VIDEO_STATUS_PROCESSED"};
 
 test("Studio metadata distinguishes a persisted upload from drafts and ambiguous results",()=>{
@@ -106,6 +106,37 @@ test("Studio read requests use the selected browser identity and confirm without
       assert.equal((await verifyYoutubeStudioUpload(page,channel,videoId,expected,async()=>{},{waitForSave:true})).kind,"unavailable",
         "immediately after submit, a slow save is left to the independent saved-result UI instead of being declared a failed draft");
       assert.equal(calls,3);
+      response={videos:[saved]};
+    });
+    await t.test("transfer-only recovery uses the original ID, never filling or publishing a draft",async()=>{
+      const request={...expected,rightsManagement:false,file:"unused",description:"",tags:[],uploadKey:"original"};
+      const draft={...saved,title:"Studio filename",draftStatus:"DRAFT_STATUS_PRIVATE"};
+      const recovery={checkpoint:()=>assert.fail("unexpected draft edit")};
+      for (const status of ["VIDEO_STATUS_PROCESSING","VIDEO_STATUS_PROCESSED"]) {
+        response={videos:[{...draft,status}]};
+        assert.deepEqual(await reconcileYoutubeUpload(page,channel,videoId,request,async()=>{},undefined,recovery),{videoId});
+        assert.equal(await page.evaluate(()=> (window as unknown as {clicked:number}).clicked),0);
+      }
+      for (const patch of [{status:"VIDEO_STATUS_UPLOADING"},{status:"VIDEO_STATUS_FAILED"},{channelId:"UC"+"b".repeat(22)}]) {
+        response={videos:[{...draft,...patch}]};
+        await assert.rejects(reconcileYoutubeUpload(page,channel,videoId,request,async()=>{},undefined,recovery),/已停止重复上传/);
+      }
+      response={videos:[saved]};
+    });
+    await t.test("rights-managed retries never accept an unfinished public draft",async()=>{
+      const request={...expected,privacy:"public" as const,file:"unused",description:"",tags:[],uploadKey:"original"};
+      const draft={...saved,draftStatus:"DRAFT_STATUS_PUBLIC",status:"VIDEO_STATUS_UPLOADED"};
+      const recovery={checkpoint:()=>assert.fail("unexpected submit")};
+      response={videos:[draft]};
+      await assert.rejects(reconcileYoutubeUpload(page,channel,videoId,request,async()=>{}),/仍为草稿/);
+      for(const status of ["VIDEO_STATUS_UPLOADING","VIDEO_STATUS_UPLOADED","VIDEO_STATUS_PROCESSING"]) {
+        response={videos:[{...draft,status}]};
+        await assert.rejects(reconcileYoutubeUpload(page,channel,videoId,request,async()=>{},undefined,recovery),/仍为草稿/);
+      }
+      for(const patch of [{status:"VIDEO_STATUS_FAILED"},{status:"NEW_STATUS"},{title:"其他视频"},{channelId:"UC"+"b".repeat(22)}]) {
+        response={videos:[{...draft,...patch}]};
+        await assert.rejects(reconcileYoutubeUpload(page,channel,videoId,request,async()=>{},undefined,recovery),/已停止重复上传/);
+      }
       response={videos:[saved]};
     });
     await t.test("cancellation after the response cannot produce a confirmation",async()=>{

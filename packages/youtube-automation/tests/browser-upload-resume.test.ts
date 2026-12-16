@@ -41,9 +41,13 @@ test("retry completes the original processed draft without selecting or reupload
             <div id="description-textarea"><div contenteditable="true"></div></div>
             <tp-yt-paper-radio-button name="VIDEO_MADE_FOR_KIDS_NOT_MFK" role="radio">不，内容不是面向儿童的</tp-yt-paper-radio-button>
             <ytcp-video-metadata-editor-advanced><div id="tags-container"><input></div></ytcp-video-metadata-editor-advanced>
+            <ytcms-video-rights-management-settings style="display:block">
+            <select aria-label="上传政策"><option>全球获利</option></select>
+            <input type="radio" aria-label="全球" checked>
             <input type="checkbox" aria-label="开启 Content ID 匹配">
             <select aria-label="资产类型"><option>电视剧集</option><option>网络</option></select>
             <input aria-label="剧集标题（必填）" value="旧资产标题">
+            </ytcms-video-rights-management-settings>
             <tp-yt-paper-radio-button name="PRIVATE" role="radio">私享</tp-yt-paper-radio-button>
             <ytcp-button id="done-button"><button disabled>保存</button></ytcp-button>
           </ytcp-uploads-dialog>
@@ -55,7 +59,7 @@ test("retry completes the original processed draft without selecting or reupload
             submit.onclick=()=>window.finishDraft({
               description:document.querySelector('#description-textarea').innerText,
               tags:document.querySelector('#tags-container input').value,
-              assetType:document.querySelector('select').value,
+              assetType:document.querySelector('[aria-label="资产类型"]').value,
               assetTitle:document.querySelector('[aria-label="剧集标题（必填）"]').value,
               matching:document.querySelector('[type="checkbox"]').checked,
             }).then(()=>{

@@ -8,6 +8,36 @@ import {YoutubeWebTaskProgress} from "../src/pages/youtube-drama/web-task-progre
 import {youtubeOverallProgress, youtubeRetryLabel} from "../src/pages/youtube-drama/task-progress-data";
 import type {YoutubeTask} from "../src/platforms/youtube-drama/service";
 Object.assign(globalThis,{React});
+test("merge validation replaces the last episode index with the actual playback position", () => {
+  const task = { status: "processing", payload: { resourceName: "test", mode: "merge" },
+    progress: { stage: "validating", episodeIndex: 83, episodeCount: 83, percent: 50,
+      processedSeconds: 2174, durationSeconds: 4348 } } as YoutubeTask;
+  for (const view of [<YoutubeTaskProgress task={task} compact />, <YoutubeTaskProgress task={task} />,
+    <YoutubeWebTaskProgress task={task} />]) {
+    const html = renderToStaticMarkup(view);
+    assert.match(html, /校验合并原片 · 36:14 \/ 72:28/);
+    assert.doesNotMatch(html, /83\/83/);
+  }
+});
+
+test("overall processing progress advances through both checks, resource waits and final validation", () => {
+  for (const mode of ["merge", "mute"]) {
+    const stages = ["probing", "normalizing", "checking_segments", "aligning_audio", "merging",
+      "validating", "checking_timestamps", ...(mode === "mute" ? ["muting", "compressing"]
+        : ["extracting", "loading_model", "separating", "saving_audio", "remuxing", "validating_output"])];
+    let previous = 0;
+    for (const stage of stages) {
+      for (const percent of [null, 0, 50, 100]) {
+        const waiting = percent == null && ["loading_model", "remuxing"].includes(stage);
+        const task = { status: waiting ? "waiting" : "processing", payload: { mode, compress: mode === "mute" },
+          progress: waiting ? { stage: "waiting_resources", resumeStage: stage } : { stage, percent } } as YoutubeTask;
+        const overall = youtubeOverallProgress(task).percent;
+        assert.ok(overall >= previous - 1e-8, `${mode} ${stage} ${percent}: ${previous} -> ${overall}`);
+        previous = overall;
+      }
+    }
+  }
+});
 test("a netdisk status retry keeps the last progress visible without restarting the task", () => {
   const task = {
     status:"downloading", payload:{resourceName:"剧集",mode:"episodes"},
@@ -18,6 +48,19 @@ test("a netdisk status retry keeps the last progress visible without restarting 
     const html = renderToStaticMarkup(view);
     assert.ok(html.includes(task.progress!.message!));
     assert.doesNotMatch(html,/处理失败|重新下载素材/);
+  }
+});
+test("a stalled re-download shows the actual netdisk check on desktop and web", () => {
+  const task = {
+    status: "downloading", payload: { resourceName: "剧集", mode: "episodes" },
+    progress: { stage: "downloading", downloadAttempt: 2, lastAdvanceSeconds: 35,
+      message: "网盘仅有历史记录，本地识别 0/2 集，正在核对（2/3），35 秒未推进" },
+  } as YoutubeTask;
+  for (const view of [<YoutubeTaskProgress task={task} compact />, <YoutubeWebTaskProgress task={task} />,
+    <YoutubeTaskProgress task={task} />]) {
+    const html = renderToStaticMarkup(view);
+    assert.ok(html.includes(task.progress!.message!));
+    assert.doesNotMatch(html, /motion-safe:shimmer/);
   }
 });
 test("desktop and web show a scheduled retry ahead of episode progress without marking a failure", () => {

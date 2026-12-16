@@ -9,7 +9,7 @@ test("saved upload recovery searches content pages and Shorts when the editor is
   if (!executable) return t.skip("No installed Chrome/Edge");
   const browser = await chromium.launch({executablePath:executable.path,headless:true});
   const channel = "UC" + "a".repeat(22), videoId = "X87P-eEKD0Q";
-  const request = {file:"unused.mp4",title:"一张旧票断七年情 - 第1集 - MXS",description:"",tags:[],privacy:"private" as const,uploadKey:"original"};
+  const request = {file:"unused.mp4",title:"一张旧票断七年情 - 第1集 - MXS",description:"",tags:[],privacy:"private" as const,uploadKey:"original",rightsManagement:true};
   const listUrl = `https://studio.youtube.com/channel/${channel}/videos/upload`;
   try {
     for (const scenario of ["page-two", "shorts", "cancelled", "stalled"]) {

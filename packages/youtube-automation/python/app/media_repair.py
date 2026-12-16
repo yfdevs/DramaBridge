@@ -5,11 +5,12 @@ Sources are immutable. Each attempt and its diagnostics live in the task cache.
 import hashlib
 import json
 import math
+from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 
 from ffmpeg_progress import run_ffmpeg, run_media_process
-from pipeline_events import ensure_running, timed_stage
+from pipeline_events import current_progress, ensure_running, progress_context, timed_stage
 from media_probe import run_probe
 
 VERSION = 'media-repair-v1'
@@ -29,7 +30,7 @@ def media_failure(detail):
         'invalid data', 'error decoding', 'error while decoding', 'error submitting packet', 'error processing packet',
         'invalid nal', 'corrupt decoded frame', 'error reinitializing filters', 'failed to configure output pad',
         'non monoton', 'non-monoton', 'timestamp', 'time base', 'timebase',
-        '解码', '帧数或时长不符', '时间戳', '时间轴', '拼接或成片校验失败',
+        '解码', '帧数或时长不符', '时间戳', '时间轴', '拼接或成片校验失败', '视频拼接失败', '合并成片校验失败',
         '参数集仍不一致', 'moov atom', 'could not find codec parameters'))
 
 
@@ -133,7 +134,8 @@ def repair_source(source, cache, *, canonical=False, target=None):
     common = ['-copyts', '-fflags', '+genpts', '-err_detect', 'ignore_err', '-i', str(source),
               '-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1']
     modes = ['software'] if canonical else ['remux', 'audio', 'software']
-    with timed_stage('normalizing', message=f'自动修复素材：{source.name}'):
+    batch = current_progress().get('stage') == 'repairing'
+    with nullcontext() if batch else timed_stage('repairing', message=f'自动修复素材：{source.name}'):
         for mode in modes:
             ensure_running()
             partial = directory / f'{mode}.partial.mp4'
@@ -158,7 +160,8 @@ def repair_source(source, cache, *, canonical=False, target=None):
                          '-c:a', 'alac', '-ar', str(sample_rate), '-ac', '2']
             args += [str(partial)]
             print(f'   自动修复 {mode}：{source.name}', flush=True)
-            result = run_ffmpeg(args, log_path=log)
+            with progress_context(repairStep='encode'):
+                result = run_ffmpeg(args, log_path=log)
             attempt = dict(mode=mode, returncode=result.returncode, log=str(log))
             report['attempts'].append(attempt)
             save()
@@ -167,7 +170,8 @@ def repair_source(source, cache, *, canonical=False, target=None):
                     raise RuntimeError(f'修复被系统错误中断：{result.stderr.decode(errors="replace")[-1000:]}；报告：{report_path}')
                 continue
             try:
-                validate(partial, original, target=expected)
+                with progress_context(repairStep='verify'):
+                    validate(partial, original, target=expected)
                 if identity(source) != source_id:
                     raise RuntimeError('素材仍在下载或被修改，修复结果不再对应原文件')
             except RuntimeError as error:

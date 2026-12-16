@@ -14,6 +14,8 @@ import {
   type YoutubeEnvironment,
 } from "@/platforms/youtube-drama/service";
 
+import { concurrencyFields, defaultConcurrency, validateConcurrency } from "@/platforms/youtube-drama/concurrency";
+
 function ConfigRow({
   title,
   description,
@@ -42,6 +44,7 @@ export function YoutubeConfigurationPage() {
     proxy: "",
     paused: false,
     webPort: 18440,
+    concurrency: defaultConcurrency,
   });
   const [saved, setSaved] = useState(config);
   const [proxyPort, setProxyPort] = useState("");
@@ -126,6 +129,7 @@ export function YoutubeConfigurationPage() {
       throw new Error("端口应为 1–65535");
     const result = await youtubeService.saveConfig({
       ...config,
+      concurrency: validateConcurrency(config.concurrency),
       proxy: proxyPort ? `http://127.0.0.1:${Number(proxyPort)}` : "",
     });
     apply(result);
@@ -285,6 +289,36 @@ export function YoutubeConfigurationPage() {
             </p>
           )}
         </ConfigRow>
+      </ConfigPanelSection>
+      <ConfigPanelSection
+        title="任务并行数"
+        description="各阶段独立排队。桌面和 Web 任务共用名额，保存后下次启动服务生效。"
+      >
+        {concurrencyFields.map(({ key, title, max }) => (
+          <ConfigRow
+            key={key}
+            title={title}
+            description={`可设 1–${max} 个，默认 ${defaultConcurrency[key]} 个`}
+          >
+            <Input
+              className="h-7 rounded-md"
+              aria-label={`${title}并行数`}
+              disabled={disabled}
+              type="number"
+              min={1}
+              max={max}
+              step={1}
+              value={Number.isNaN(config.concurrency[key]) ? "" : config.concurrency[key]}
+              onChange={(event) => setConfig({
+                ...config,
+                concurrency: { ...config.concurrency, [key]: event.target.valueAsNumber },
+              })}
+            />
+          </ConfigRow>
+        ))}
+        <p className="text-xs leading-5 text-muted-foreground">
+          同一 Google 登录下的不同频道仍需轮流上传。人声分离占用显存较多，建议逐步调高。
+        </p>
       </ConfigPanelSection>
       <ConfigPanelSection title="网络" description="">
         <ConfigRow

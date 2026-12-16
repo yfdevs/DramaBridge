@@ -8,7 +8,8 @@ import {
   youtubeBytes,
   youtubeSpeed,
   youtubeTaskElapsed,
-  youtubeTaskPercent,
+  youtubeProcessingPercent,
+  youtubeMediaLabel,
   youtubeOverallProgress,
   youtubeRetryLabel,
   youtubeTaskStage,
@@ -27,8 +28,12 @@ export const youtubeStageLabels: Record<string, string> = {
   scanning: "扫描素材",
   probing: "分析素材",
   normalizing: "处理片段",
+  repairing: "修复片段",
+  checking_segments: "复核片段",
+  aligning_audio: "对齐音轨",
   merging: "合并视频",
-  validating: "校验视频",
+  validating: "校验合并原片",
+  validating_output: "校验最终成片",
   checking_timestamps: "检查时间轴",
   extracting: "提取音轨",
   loading_model: "加载模型",
@@ -72,7 +77,7 @@ export function YoutubeTaskProgress({
   const active = running&&youtubeActiveStatuses.includes(task.status);
   const retry = running ? youtubeRetryLabel(task) : "";
   const showDetails = active || !!retry || task.status === "paused" || task.status === "failed";
-  const percent = youtubeTaskPercent(task);
+  const percent = youtubeProcessingPercent(task);
   const overall = youtubeOverallProgress(task);
   const elapsed = youtubeTaskElapsed(task, running);
   const showProgress = showDetails;
@@ -89,10 +94,11 @@ export function YoutubeTaskProgress({
   const failure = youtubeTaskFailure(task);
   const resolvedStage = failure?.stage ?? youtubeTaskStage(task);
   const downloadMessage = task.status === "downloading" && progress?.stage === "downloading" ? progress.message : undefined;
-  const stage =
-    resolvedStage && showDetails
-      ? `${task.status === "downloading" && (progress?.downloadAttempt ?? 1) > 1 ? "重新下载素材" : youtubeStageLabels[resolvedStage] ?? "处理中"}${progress?.episodeIndex && progress.episodeCount ? ` ${progress.episodeIndex}/${progress.episodeCount} 集` : ""}`
-      : "";
+  const stageName = task.status === "downloading" && (progress?.downloadAttempt ?? 1) > 1
+    ? "重新下载素材" : youtubeStageLabels[resolvedStage ?? ""] ?? "处理中";
+  const episode = isEpisodeMode(task.payload.mode) && progress?.episodeIndex && progress.episodeCount
+    ? ` ${progress.episodeIndex}/${progress.episodeCount} 集` : "";
+  const stage = resolvedStage && showDetails ? youtubeMediaLabel(task, stageName) + episode : "";
   const stalled = active && (progress?.lastAdvanceSeconds ?? 0) >= 30;
   const shimmerStage =
     !stalled &&
@@ -171,7 +177,7 @@ export function YoutubeTaskProgress({
           )}
           {transfer && <span>{transfer}</span>}
           {speed && progress?.stage === "downloading" && <span>{speed}</span>}
-          {progress?.totalItems && !progress.episodeIndex ? (
+          {progress?.totalItems && !progress.episodeIndex && !["aligning_audio", "repairing"].includes(progress.stage ?? "") ? (
             <span>
               {progress.completedItems ?? 0} / {progress.totalItems} 项
             </span>

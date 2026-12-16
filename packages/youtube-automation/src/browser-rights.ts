@@ -35,7 +35,11 @@ export const youtubeRightsFields = [
 
 async function oneVisible(locator: Locator, description: string) {
   const visible = locator.filter({ visible: true });
-  await visible.first().waitFor({ state: "visible", timeout: 15_000 });
+  await visible.first().waitFor({ state: "visible", timeout: 15_000 }).catch(error => {
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw new Error(`YouTube 未显示“${description}”，请检查频道权限及权利管理表单`, {cause:error});
+    throw error;
+  });
   if ((await visible.count()) !== 1)
     throw new Error(
       `当前视频编辑页未显示唯一的“${description}”选项，请检查频道权限或页面是否已变更`,
@@ -46,13 +50,15 @@ async function oneVisible(locator: Locator, description: string) {
 type RightsField = (typeof youtubeRightsFields)[number];
 
 function controlFor(scope: Page | Locator, field: RightsField) {
+  if (field.kind === "radio") return scope.getByRole("radio", {name:field.label})
+    .or(scope.locator('ytcms-asset-ownership-territory #global-radio-button[name="GLOBAL"]'));
   if (field.kind !== "choice") return scope.getByRole(field.kind, { name: field.label });
   // Studio dropdowns can expose both the floating label and the current value as their name.
   const name = new RegExp(field.label.source.replace(/\$$/, "(?:$|\\s)"), "i");
   const page="page" in scope ? scope.page() : scope;
   const named=page.getByRole("combobox",{name}).or(page.getByRole("button",{name}));
   const candidates=scope.getByRole("combobox", { name }).or(scope.getByRole("button", { name }))
-    .or(scope.locator("ytcp-dropdown-trigger:not([role])").filter({ has: page.getByText(field.label) }));
+    .or(scope.locator("ytcp-dropdown-trigger").filter({ has: page.getByText(field.label) }));
   // The same dropdown can expose both its host and inner container as buttons.
   // Keep the innermost named control per subtree; unrelated duplicates remain
   // separate and are rejected by oneVisible instead of silently taking first().
@@ -114,14 +120,33 @@ async function selectRightsChoice(page: Page, locator: Locator, field: Extract<R
     await locator.selectOption(options[0]);
   } else {
     await locator.click();
-    await (
-      await oneVisible(
-        page
-          .getByRole("option", { name: field.value })
-          .or(page.getByRole("menuitem", { name: field.value })),
-        field.description,
-      )
-    ).click();
+    // Studio's policy host has zero height. Its virtualized list and footer
+    // are visible in a popup, and selection is only a preview until Apply.
+    if (field !== assetType && await locator.evaluate(node => !!node.closest("ytcms-policy-select"))) {
+      const menu = page.locator("ytcms-policy-select-menu").filter({has:page.locator(".policy-list:visible")});
+      const list = menu.locator(".policy-list");
+      await list.waitFor({state:"visible",timeout:15_000});
+      const option = list.getByRole("option", {name:field.value});
+      const search = menu.locator("#policy-filter-input");
+      if (!await option.count() && await search.isVisible()) {
+        const terms = field === youtubeRightsFields[0]
+          ? ["Monetize in all countries", "全球获利", "Monetize worldwide"]
+          : ["Block in all countries", "全球屏蔽", "Block worldwide"];
+        for (const term of terms) {
+          await search.fill(term);
+          await option.first().waitFor({state:"visible",timeout:2000}).catch(error => {
+            if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+          });
+          if (await option.count()) break;
+        }
+      }
+      await (await oneVisible(option, field.description)).click();
+      await menu.locator("#apply-policy").getByRole("button").click();
+      await list.waitFor({state:"hidden"});
+    } else {
+      const options = page.getByRole("option", {name:field.value}).or(page.getByRole("menuitem", {name:field.value}));
+      await (await oneVisible(options, field.description)).click();
+    }
   }
   if (!(await choiceMatches(locator, field.value))) throw new Error(`未能选中“${field.description}”`);
 }
@@ -151,15 +176,15 @@ async function enableContentId(page:Page, locator:Locator, enabled: boolean) {
 }
 
 export async function setUploadAsset(page: Page, dialog: Locator, title?: string, contentIdMatching = false) {
+  // After the stepper changes, Studio still needs to mount the rights form.
+  const uploadPolicy = await oneVisible(controlFor(dialog,youtubeRightsFields[0]),youtubeRightsFields[0].description);
   const matching = controlFor(dialog, youtubeRightsFields[1]).filter({visible:true});
-  if (await matching.count()) await enableContentId(page,matching,contentIdMatching);
+  if (contentIdMatching || await matching.count()) await enableContentId(page,matching,contentIdMatching);
   // Apply policy/ownership controls in the upload wizard when their step is
   // visible. Later steps are visited by the upload runner, not a second pass.
   for (const field of [youtubeRightsFields[0], youtubeRightsFields[2], youtubeRightsFields[3]]) {
     if (field === youtubeRightsFields[2] && !contentIdMatching) continue;
-    const control = controlFor(dialog, field).filter({visible:true});
-    if (!await control.count()) continue;
-    const target = await oneVisible(control, field.description);
+    const target = field === youtubeRightsFields[0] ? uploadPolicy : await oneVisible(controlFor(dialog,field), field.description);
     if (field.kind === "choice") {
       if (!await choiceMatches(target, field.value)) await selectRightsChoice(page, target, field);
     } else if (!await target.isChecked()) {
@@ -167,9 +192,7 @@ export async function setUploadAsset(page: Page, dialog: Locator, title?: string
       if (!await target.isChecked()) throw new Error(`未能选中“${field.description}”`);
     }
   }
-  let asset = controlFor(dialog, assetType).filter({visible:true});
-  if (!(await asset.count()) && !(await matching.count())) return;
-  asset=await oneVisible(asset,assetType.description);
+  const asset = await oneVisible(controlFor(dialog, assetType),assetType.description);
   if (!(await choiceMatches(asset, assetType.value))) await selectRightsChoice(page, asset, assetType);
   if (title) await syncAssetTitle(dialog, title);
 }

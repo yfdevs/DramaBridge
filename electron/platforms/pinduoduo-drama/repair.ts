@@ -53,7 +53,7 @@ export function registerPinduoduoRepairHandlers(deps: { outputRoot: () => string
     const rows = repairRows(await (await getPinduoduoRepairTable()).read());
     const summary: Record<string, number> = {};
     for (const row of rows) { const status = row.fields["处理状态"] || "待分析"; summary[status] = (summary[status] ?? 0) + 1; }
-    const selected = rows.filter(row => (!filter.status || row.fields["处理状态"] === filter.status) && (!filter.search || ["视频标题", "视频ID", "归属主体", "拒绝原因"].some(key => row.fields[key]?.includes(filter.search!))));
+    const selected = rows.filter(row => (!filter.status || (row.fields["处理状态"] || "待分析") === filter.status) && (!filter.search || ["视频标题", "视频ID", "归属主体", "拒绝原因"].some(key => row.fields[key]?.includes(filter.search!))));
     return { rows: selected.slice(filter.offset ?? 0, (filter.offset ?? 0) + 25).map(({ id, fields }) => {
       const file = join(deps.outputRoot(), "repair-videos", `${fields["视频ID"]}.mp4`);
       return { id, fields: { ...fields, ...(existsSync(file) ? { 本地视频文件: file } : {}) } };

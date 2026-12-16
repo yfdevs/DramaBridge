@@ -33,7 +33,9 @@ test("five live monitors share a fresh list, switch core windows and never requi
     let value: unknown = { ready: true };
     if (params.expression.includes("compileFunction")) {
       reads++;
-      value = { errorNo: 0, count: 5, items: { tasks: Array.from({length:5}, (_, i) => ({
+      value = { errorNo: 0, count: 5, json: {history_items: [
+        {is_download: "1", trans_id: "old", local_path: "/cache/cleaned/episode.mp4"},
+      ]}, items: { tasks: Array.from({length:5}, (_, i) => ({
         name: "episode.mp4", local_path: "/cache/task" + i + "/episode.mp4",
         size: 100, finish_size: bytes + i, status: "downloading",
       })) } };
@@ -73,6 +75,15 @@ test("five live monitors share a fresh list, switch core windows and never requi
   assert.equal(reads, 3);
   await Promise.all([poll(), getNativeDownloadTask(port, "episode.mp4")]);
   assert.equal(reads, 5, "pre-submit checks never reuse a polling snapshot");
+  for (const targetNames of [undefined, ["episode.mp4", "second.mp4"]]) {
+    const status = await getBaiduNetdiskDownloadTaskStatus({
+      port, targetName:"episode.mp4", expectedDownloadRoot:"/cache/cleaned", targetNames,
+    });
+    assert.equal(status.found, false, "a matching download history item is not a live transfer");
+    assert.equal(status.completed, false);
+    assert.match(status.status!, /历史记录/);
+    assert.equal(status.localPath, targetNames ? "/cache/cleaned" : "/cache/cleaned/episode.mp4");
+  }
   assert.deepEqual([...new Set(methods)], ["Runtime.evaluate"]);
   assert.ok(!windows.includes("workspace"));
 });

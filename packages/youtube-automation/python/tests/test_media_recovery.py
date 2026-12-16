@@ -10,9 +10,23 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import upload_to_youtube as pipeline
 import media_repair
+from pipeline_failure import describe_failure
 
 
 class MediaRecoveryTests(unittest.TestCase):
+    def test_concat_timestamp_conflict_is_recoverable_and_not_bad_media(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            failure = subprocess.CompletedProcess([], 1, stderr=b'Non-monotonic DTS in output stream 0:0')
+            with patch.object(pipeline, 'run_ffmpeg', return_value=failure):
+                with self.assertRaisesRegex(SystemExit, '拼接时间戳冲突') as error:
+                    pipeline._run_concat_copy([root / 'source.mp4'], root / 'out.mp4', root / 'concat.txt')
+            self.assertTrue(media_repair.media_failure(error.exception))
+            self.assertEqual(describe_failure(error.exception, 'merging')['code'], 'MERGE_TIMESTAMP_CONFLICT')
+            for message in ('视频拼接失败', '合并成片校验失败', '修复后拼接或成片校验失败'):
+                self.assertTrue(media_repair.media_failure(message))
+                self.assertEqual(describe_failure(message, 'merging')['code'], 'MERGE_FAILED')
+
     def test_unrelated_failure_does_not_retry(self):
         with patch.object(pipeline, 'run_ffmpeg') as run:
             self.assertFalse(pipeline._recover_media_inputs(['-i', 'input.mp4'], b'permission denied'))

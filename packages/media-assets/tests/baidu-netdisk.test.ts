@@ -719,6 +719,58 @@ test("fails after a completed native download remains locally incomplete for 15 
   }
 });
 
+test("history without a live transfer defers recovery while partial files grow, then stops after three unchanged checks", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "baidu-history-"));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const downloadRoot = path.join(root, "native");
+  await mkdir(downloadRoot);
+  const messages: string[] = [];
+  let polls = 0;
+  await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
+    shareText: "https://pan.baidu.com/s/test", resourceName:"历史记录", episodeCount:2,
+    localEpisodeVideoRoot:path.join(root,"local"), downloadAssetMaterials:false,
+    timeoutMs:3000, pollIntervalMs:1, stableCompletePolls:1,
+    downloadShare:async()=>({
+      share:{link:"https://pan.baidu.com/s/test",pwd:"",name:"历史记录"},
+      downloadRoot, localPath:downloadRoot, completed:false, skippedExisting:false,
+    }),
+    getDownloadTaskStatus:async()=>{
+      polls++;
+      if (polls <= 4) await writeFile(path.join(downloadRoot,"第1集.mp4.baiduyun.downloading"), "x".repeat(polls));
+      return {found:false, completed:false, status:"客户端历史记录（本地待核验）", localPath:downloadRoot, tasks:[]};
+    },
+    onProgress:progress=>{ if (progress.nativeStatus) messages.push(progress.nativeStatus); },
+  }), /\[download-task-missing\]/);
+  assert.equal(polls,6);
+  assert.ok(messages.some(message=>message.includes("历史记录") && message.includes("2/3")));
+});
+
+test("a stalled live row releases the monitor without cancelling native work, even if progress used to be local only", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "baidu-stalled-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, "native");
+  await mkdir(folder);
+  let now = Date.now(), polls = 0, cancellations = 0;
+  t.mock.method(Date, "now", () => now);
+  await assert.rejects(ensureBaiduNetdiskEpisodeVideos({
+    shareText: "https://pan.baidu.com/s/test", resourceName: "停滞测试", episodeCount: 2,
+    localEpisodeVideoRoot: path.join(root, "local"), downloadAssetMaterials: false,
+    timeoutMs: 3_600_000, noProgressTimeoutMs: 300_000, pollIntervalMs: 1,
+    downloadShare: async () => ({
+      share: { link: "https://pan.baidu.com/s/test", pwd: "", name: "停滞测试" },
+      downloadRoot: folder, localPath: folder, completed: false, skippedExisting: false,
+    }),
+    cancelDownloadTask: async () => { cancellations++; },
+    getDownloadTaskStatus: async () => {
+      now += 100_000;
+      if (++polls <= 5) await writeFile(path.join(folder, "1.mp4.bdtmp"), "x".repeat(polls));
+      return { found: true, completed: false, finishSize: 0, localPath: folder, tasks: [] };
+    },
+  }), /NETDISK_NO_PROGRESS/);
+  assert.equal(polls, 8);
+  assert.equal(cancellations, 0);
+});
+
 test("fails quickly when a submitted native download task disappears", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "drama-baidu-missing-native-task-"));
   const resourceName = "传输列表消失测试剧";

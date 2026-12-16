@@ -63,10 +63,17 @@ class StorageCleanup:
         return self.scan(clean=True, task_id=task_id)
 
     def scan(self, clean=False, task_id=None):
-        # Serialize with claim/retry/create for the entire eligibility/deletion window.
-        with self.lock, self.store.connect() as db:
-            db.execute('BEGIN IMMEDIATE')
-            tasks = [dict(row) for row in db.execute('SELECT id,status,updated,local_path,payload FROM tasks')]
+        # Inventory can take minutes. Only lock writes for actual deletion.
+        def snapshot(db):
+            # Progress heartbeats don't change eligibility for active tasks.
+            return [dict(row) for row in db.execute("""
+                SELECT id,status,local_path,payload,
+                       CASE WHEN status IN ('completed','deleted','cancelled') THEN updated END AS updated
+                FROM tasks ORDER BY id""")]
+
+        with self.lock:
+            with self.store.connect() as db:
+                tasks = snapshot(db)
             target = next((task for task in tasks if task['id'] == task_id), None)
             target_payload = json.loads(target['payload']) if target else {}
             shared_resource = bool(target) and any(
@@ -78,6 +85,8 @@ class StorageCleanup:
             def eligible(task):
                 if task_id is not None:
                     return task['id'] == task_id or task['status'] == 'deleted'
+                if task['updated'] is None:
+                    return False
                 age = current - datetime.fromisoformat(task['updated']).timestamp()
                 return (task['status'] in {'completed', 'deleted'} and age > MIN_AGE or
                         task['status'] == 'cancelled' and age > FAILED_AGE)
@@ -150,18 +159,23 @@ class StorageCleanup:
                         continue
                     result[kind]['eligibleBytes'] += size
                     if clean:
-                        # Resolve and check every target immediately before unlinking.
-                        for file, size in files:
-                            if linked(file) or not file.resolve().is_relative_to(path.resolve()):
-                                raise ValueError(f'资源路径发生变化：{file}')
-                            if task_id is None and time.time() - file.stat().st_mtime <= MIN_AGE:
-                                raise ValueError(f'资源刚刚更新，已停止清理：{file}')
-                            file.unlink()
-                            result['removedBytes'] += size
-                            result['removedFiles'] += 1
-                        for directory in reversed(directories):
-                            if directory != work:
-                                directory.rmdir()
+                        with self.store.write() as db:
+                            # A retry or a new reference may now protect this path.
+                            if snapshot(db) != tasks:
+                                result['errors'].append('任务已变化，已停止清理，请重新扫描')
+                                break
+                            # Resolve and check every target immediately before unlinking.
+                            for file, size in files:
+                                if linked(file) or not file.resolve().is_relative_to(path.resolve()):
+                                    raise ValueError(f'资源路径发生变化：{file}')
+                                if task_id is None and time.time() - file.stat().st_mtime <= MIN_AGE:
+                                    raise ValueError(f'资源刚刚更新，已停止清理：{file}')
+                                file.unlink()
+                                result['removedBytes'] += size
+                                result['removedFiles'] += 1
+                            for directory in reversed(directories):
+                                if directory != work:
+                                    directory.rmdir()
                 except (OSError, ValueError) as exc:
                     result['errors'].append(str(exc))
             result['workProtected'] = protected

@@ -225,6 +225,37 @@ class PipelineProgressTests(unittest.TestCase):
             event = {'stage': stage, 'message': 'resuming task', 'percent': None}
             self.assertEqual(parse_line('DRAMAVOX_EVENT ' + json.dumps(event)), event)
 
+    def test_structured_worker_does_not_replay_skipped_stages_from_log_text(self):
+        from pipeline_events import parse_line
+        for line in ('===== 先合并 83 集原片 =====', '检测到全集音轨缓存，跳过重复提取', '检测到全集重混缓存，跳过重混'):
+            self.assertIsNone(parse_line(line, structured=True))
+        self.assertEqual(parse_line('===== 先合并 83 集原片 =====')['stage'], 'merging')
+        self.assertEqual(parse_line(' 33%|', structured=True)['percent'], 33)
+
+    def test_last_episode_does_not_leak_into_merge_or_recovery(self):
+        import web_service
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'app').mkdir()
+            events = [
+                dict(stage='normalizing', episodeIndex=83, episodeCount=83, percent=100),
+                dict(stage='checking_segments', percent=10),
+                dict(stage='merging', percent=100),
+                dict(stage='validating', percent=80),
+                dict(stage='repairing', mergeAttempt=2, completedItems=1, totalItems=83, percent=1.2),
+            ]
+            (root / 'app' / 'upload_to_youtube.py').write_text(
+                ''.join(f"print('DRAMAVOX_EVENT ' + {json.dumps(event)!r}, flush=True)\n" for event in events),
+                encoding='utf8')
+            store = web_service.Store(root / 'data')
+            task = store.create(dict(resourceName='merge', shareText='https://pan.baidu.com/s/test',
+                                     mode='merge', noUpload=True))
+            with patch.object(web_service, 'ROOT', root), patch.object(store, 'update', wraps=store.update) as update:
+                web_service.Worker(store).run_pipeline(task, root)
+            saved = [c.kwargs['progress'] for c in update.call_args_list if 'progress' in c.kwargs]
+            self.assertEqual(saved[-len(events):], events)
+            self.assertFalse((store.get(task['id'])['result'] or {}).get('episodes'))
+
     def test_upload_backoff_is_kept_separate_from_work_time(self):
         from task_timings import update_timings
         timings = {}
@@ -277,6 +308,26 @@ class PipelineProgressTests(unittest.TestCase):
             run_media_process([sys.executable, '-c', 'import time;time.sleep(30)'], stop_check=stop_check)
         self.assertLess(time.monotonic() - started, 4)
 
+    def test_stalled_encoder_is_stopped_without_a_media_repair_retry(self):
+        from pipeline_failure import describe_failure
+        started = time.monotonic()
+        with progress_context(stage='normalizing'), patch('ffmpeg_progress.STALL_SECONDS', .3):
+            with self.assertRaises(TimeoutError) as error:
+                run_media_process([sys.executable, '-u', '-c',
+                    "import time\nfor _ in range(80):\n print('frame=1\\nprogress=continue');time.sleep(.1)"])
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(describe_failure(error.exception)['code'], 'MEDIA_PROCESS_TIMEOUT')
+        self.assertFalse(pipeline.media_failure(str(error.exception)))
+
+    def test_frame_only_progress_and_reordered_pts_do_not_trigger_a_stall(self):
+        events = []
+        script = ("import time\nfor n in range(10):\n"
+                  " print(f'frame={n}\\nout_time_us={1000000-n*10000}\\nprogress=continue');time.sleep(.1)")
+        with progress_context(stage='checking_timestamps'), patch('ffmpeg_progress.STALL_SECONDS', .8):
+            run_media_process([sys.executable, '-u', '-c', script], duration=2,
+                              notify=lambda stage, **fields: events.append(fields))
+        self.assertTrue(all(e['percent'] >= 50 for e in events if e.get('percent') is not None))
+
     def test_stderr_is_drained_and_bounded_without_losing_full_diagnostics(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'ffmpeg.log'
@@ -302,8 +353,15 @@ class PipelineProgressTests(unittest.TestCase):
             with patch.dict(os.environ, {'DRAMAVOX_EVENTS': '1'}), contextlib.redirect_stdout(text):
                 pipeline.merge_videos([source, source], root / 'merged.mp4', root / 'work')
             events = [json.loads(line.split(' ', 1)[1]) for line in text.getvalue().splitlines() if line.startswith('DRAMAVOX_EVENT ')]
-            for stage in ['probing', 'merging', 'validating', 'checking_timestamps']:
-                self.assertTrue(any(event['stage'] == stage and event.get('percent') == 100 for event in events), stage)
+            expected = ['probing', 'checking_segments', 'aligning_audio', 'merging', 'validating', 'checking_timestamps']
+            self.assertEqual([e['stage'] for e in events if e.get('timing') == 'start' and e['stage'] in expected], expected)
+            for stage in expected:
+                values = [e['percent'] for e in events if e['stage'] == stage and e.get('percent') is not None]
+                self.assertEqual(values, sorted(values), stage)
+                self.assertEqual(values[-1], 100, stage)
+            self.assertTrue(any(e['stage'] == 'aligning_audio' and e.get('completedItems') == 1
+                                and e.get('percent') == 50 for e in events))
+            self.assertEqual(sum(e['stage'] == 'merging' and e.get('percent') == 100 for e in events), 1)
             self.assertTrue((root / 'merged.mp4').stat().st_size > 0)
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), 'FFmpeg required')
@@ -317,7 +375,7 @@ class PipelineProgressTests(unittest.TestCase):
             events = [json.loads(line.split(' ', 1)[1]) for line in text.getvalue().splitlines() if line.startswith('DRAMAVOX_EVENT ')]
             finish = next(event for event in events if event.get('timing') == 'finish')
             self.assertEqual(finish['outcome'], 'failed')
-            self.assertIn('[失败] 校验成片', text.getvalue())
+            self.assertIn('[失败] 校验合并原片', text.getvalue())
 
 
 if __name__ == '__main__':

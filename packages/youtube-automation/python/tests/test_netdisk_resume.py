@@ -4,6 +4,7 @@ import threading
 import unittest
 from pathlib import Path
 from urllib.error import URLError
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import web_service as service
@@ -92,6 +93,128 @@ class NetdiskResumeTests(unittest.TestCase):
         worker = self.worker(['completed'])
         self.assertEqual(worker.download(self.store.get(self.task['id'])), self.local)
         self.assertEqual(len(self.calls), 1)
+
+    def test_cleaned_folder_requeue_does_not_resume_before_client_submission(self):
+        worker = self.worker([dict(status='running', attempt=2), 'completed'])
+        self.assertEqual(worker.download(self.store.get(self.task['id'])), self.local)
+        self.assertEqual([body for _, body in self.calls], [None, None])
+
+    def test_upgrade_recovery_after_folder_cleanup_reaches_pipeline_using_original_task(self):
+        key = self.task['id']
+        folder = self.root / 'cleaned'
+        folder.mkdir()
+        self.store.update(key, status='downloading', local_path=str(folder))
+        folder.rmdir()
+        self.store = service.Store(self.root / 'data')
+        self.store.recover()
+        claimed = self.store.claim()
+        self.assertEqual(claimed['id'], key)
+        worker = self.worker([
+            'interrupted', 'interrupted',
+            dict(status='running', attempt=2, progress={'message': '网盘仅有历史记录'}),
+            dict(status='failed', error={'message': '[download-task-missing] 网盘仅有历史记录'}),
+            'queued', dict(status='running', attempt=3, progress={'transferredBytes': 1}), 'completed',
+        ], retry=lambda: {'status': 'queued'})
+        with patch.object(worker, 'run_pipeline') as run, patch.object(worker, 'cleanup_finished_task'):
+            worker.execute(claimed)
+        run.assert_called_once_with(claimed, self.local)
+        saved = self.store.get(key)
+        self.assertEqual(saved['status'], 'completed')
+        self.assertEqual(saved['remote_id'], 'original')
+        self.assertEqual([path.rsplit('/', 1)[1] for path, body in self.calls if body is not None],
+                         ['retry', 'retry'])
+
+    def test_partial_folder_cannot_satisfy_inferred_episode_count_and_retry_budget_is_finite(self):
+        key = self.task['id']
+        self.store.update(key, local_path=str(self.root))
+        missing = dict(status='failed', error={'message': '[download-result-missing] 文件不完整'})
+        worker = self.worker([dict(status='completed', result={'localPath':str(self.root), 'episodeCount':2}),
+                              missing, missing, missing], retry=lambda: {'status': 'queued'})
+        with patch.object(worker, 'run_pipeline') as run:
+            worker.execute(self.store.claim())
+        run.assert_not_called()
+        saved = self.store.get(key)
+        self.assertEqual(saved['status'], 'failed')
+        self.assertEqual(saved['progress']['failure']['code'], 'NETDISK_RESULT_MISSING')
+        self.assertEqual(worker.download_gate.available, worker.download_gate.capacity)
+        self.assertEqual(sum(path.endswith('/retry') for path, _ in self.calls), 2)
+        self.assertEqual(saved['remote_id'], 'original')
+
+    def test_unknown_desktop_state_stops_without_resubmission(self):
+        worker = self.worker(['unknown'])
+        with self.assertRaisesRegex(RuntimeError, 'download-task-status-unavailable'):
+            worker.download(self.store.get(self.task['id']))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_stalled_transfer_frees_the_only_download_slot_for_the_next_task(self):
+        state = dict(status='running', attempt=2)
+        worker = self.worker([state, state, state, 'completed', 'completed'])
+        worker.download_gate = service.StageSlots(1)
+        with patch.object(service, 'DOWNLOAD_NO_PROGRESS_SECONDS', 0):
+            worker.execute(self.store.claim())
+        saved = self.store.get(self.task['id'])
+        self.assertEqual(saved['status'], 'failed')
+        self.assertEqual(saved['progress']['failure']['code'], 'NETDISK_NO_PROGRESS')
+        self.assertEqual(worker.download_gate.available, 1)
+        next_task = self.store.create(dict(resourceName='next', shareText='https://pan.baidu.com/s/test', noUpload=True))
+        self.store.update(next_task['id'], remote_id='original')
+        with patch.object(worker, 'run_pipeline') as run, patch.object(worker, 'cleanup_finished_task'):
+            worker.execute(self.store.claim())
+        run.assert_called_once()
+        self.assertEqual(self.store.get(next_task['id'])['status'], 'completed')
+
+    def test_upgrade_missing_desktop_record_resubmits_same_request_once(self):
+        key = self.task['id']
+        self.store.update(key, download_generation='generation')
+        client = Mock()
+        client.call.side_effect = [RuntimeError('[TASK_NOT_FOUND] 未找到下载任务'),
+                                   dict(taskId='replacement', status='queued'),
+                                   dict(status='completed', result={'localPath':str(self.local)})]
+        worker = service.Worker(self.store, lambda base: client, poll_seconds=0)
+        self.assertEqual(worker.download(self.store.get(key)), self.local)
+        self.assertEqual(client.call.call_args_list[1].args[1]['requestId'], key + ':generation')
+        self.assertEqual(self.store.get(key)['remote_id'], 'replacement')
+        self.assertEqual(client.call.call_count, 3)
+        client.call.reset_mock()
+        missing = RuntimeError('[TASK_NOT_FOUND] 未找到下载任务')
+        client.call.side_effect = [missing, dict(taskId='missing', status='queued'), missing]
+        with self.assertRaisesRegex(RuntimeError, 'TASK_NOT_FOUND'):
+            worker.download(self.store.get(key))
+        self.assertEqual(client.call.call_count, 3)
+
+    def test_stalled_running_attempt_stops_without_duplicating_or_deleting_native_download(self):
+        key = self.task['id']
+        state = dict(status='running', attempt=2, progress={'nativeStatus':None, 'transferredBytes':0})
+        worker = self.worker([state, state, state])
+        # Model elapsed time without sleeping or changing the system clock.
+        with patch.object(service, 'time', wraps=service.time) as clock:
+            clock.monotonic.side_effect = [0, 0, 0, 0, 35, 35, 301, 301]
+            with self.assertRaisesRegex(RuntimeError, 'NETDISK_NO_PROGRESS') as failure:
+                worker.download(self.store.get(key))
+        self.assertEqual(describe_failure(failure.exception, 'downloading')['code'], 'NETDISK_NO_PROGRESS')
+        saved = self.store.get(key)
+        self.assertIn('35 秒未推进', saved['progress']['message'])
+        self.assertEqual(saved['remote_id'], 'original')
+        self.assertEqual([body for _, body in self.calls], [None, None, None])
+
+    def test_progress_resets_stall_timer_even_for_long_download(self):
+        states = [dict(status='running', attempt=3, progress={'transferredBytes':n}) for n in [1, 2, 3]]
+        worker = self.worker([*states, 'completed'])
+        with patch.object(service, 'time', wraps=service.time) as clock:
+            clock.monotonic.side_effect = [0, 0, 0, 0, 200, 200, 400, 400, 600]
+            self.assertEqual(worker.download(self.store.get(self.task['id'])), self.local)
+        self.assertEqual(len(self.calls), 4)
+
+    def test_cached_partial_file_update_is_not_a_permanent_heartbeat(self):
+        states = [dict(status='running', attempt=2, progress={
+            'localActivityAt': n, 'nativeStatus': '本地文件仍在变化，继续核对网盘任务',
+        }) for n in (1, 2, 2, 2)]
+        worker = self.worker(states)
+        with patch.object(service, 'time', wraps=service.time) as clock:
+            clock.monotonic.side_effect = [0, 0, 0, 0, 200, 200, 400, 400, 501, 501]
+            with self.assertRaisesRegex(RuntimeError, 'NETDISK_NO_PROGRESS'):
+                worker.download(self.store.get(self.task['id']))
+        self.assertEqual(len(self.calls), 4)
 
     def test_accepted_retry_does_not_queue_a_redundant_resume_behind_the_transfer(self):
         worker = self.worker(['failed', 'queued', 'running', 'completed'],
