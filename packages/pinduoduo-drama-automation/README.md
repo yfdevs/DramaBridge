@@ -28,7 +28,7 @@ Business configuration is passed through runtime or API options. The package doe
 
 流程：限量下载（512MB / 20 分钟）→ FFmpeg 均匀取样（默认约 0.5 秒，最多 240 张，长片自动增大间隔）→ 带近似时间位置的拼图 → 可选语音转写 → 分批图片分析 → 综合报告。生成报告时提供内置文件工具、Bash、ViewImage，以及拼多多的 InspectVideo、SampleVideoFrames 和缓存式 AudioTranscribe。视频工具依赖已有 media-assets 的 FFmpeg/ffprobe 和 sharp，不依赖 WorkBuddy 桌面 UI。当前仅分析，不执行视频改写。
 
-桌面入口在拼多多「视频分析」。模型连接配置和提示词通过 electron-store 保存；运行步骤可订阅，支持取消。结果和证据保存在运行数据目录的 `script-ai-output/video-review-<id>/`。报告、取样图、观察记录、转写结果均作为运行产物保存，不是 app 配置。语音识别由桌面侧复用已配置的剪映；未登录或服务不可用会明确返回音频检查缺失，继续分析画面。
+桌面入口在拼多多「视频分析」。模型连接配置和提示词通过 electron-store 保存；运行步骤可订阅，支持取消。结果和证据保存在运行数据目录的 `output/script-ai/video-review-<id>/`。报告、取样图、观察记录、转写结果均作为运行产物保存，不是 app 配置。语音识别由桌面侧复用已配置的剪映；未登录或服务不可用会明确返回音频检查缺失，继续分析画面。
 
 这是一套取样初筛，不是逐帧审核或平台通过保证。没有独立 OCR 或声音事件分类器，视觉模型读取可辨识字幕；音频识别失败不视为无风险。文件工具有目录限制，Bash 不是操作系统沙箱。
 

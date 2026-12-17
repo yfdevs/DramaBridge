@@ -1,4 +1,4 @@
-import { withAiFailureMaterials } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import {
@@ -267,7 +267,7 @@ async function claimById(
       taskId: payload.data.accountTaskId,
       success: false,
       failStage: "OTHER",
-      errorMessage: error instanceof Error ? error.message : String(error),
+      errorMessage: withTaskFailureDiagnostics(error instanceof Error ? error.message : String(error), error, "OTHER"),
     }).catch(() => undefined);
     throw error;
   }

@@ -1,6 +1,4 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import type { BrowserContext, Page } from "playwright";
 import { WEIBO_DRAMA_ADD_URL } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -20,6 +18,7 @@ export async function launchWeiboDramaBrowserContext(
   options: WeiboDramaRuntimeOptions,
 ) {
   return launchPlatformBrowserContext(userDataDir, {
+    credentialStatePath: options.credentialStatePath,
     headless: options.config?.browser?.headless ?? false,
     slowMo: options.config?.browser?.slowMo ?? 0,
     locale: "zh-CN",
@@ -43,8 +42,7 @@ export async function saveCredentialState(
   options: WeiboDramaRuntimeOptions,
 ) {
   if (!options.credentialStatePath) return;
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
 }
 
 export type WeiboPublishAccount = { uid: string; name: string };

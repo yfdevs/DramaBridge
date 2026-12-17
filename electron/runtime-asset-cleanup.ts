@@ -1,3 +1,4 @@
+import { runPaths } from "@dramabridge/file-utils";
 import { cleanupStaleRuntimeArtifacts } from "@dramabridge/media-assets";
 import path from "node:path";
 import { app } from "electron";
@@ -47,6 +48,7 @@ async function cleanupDisposableRunCaches(options: RuntimeAssetCleanupRunOptions
     localMaterialRoot: "",
   }).runDataDir);
   const roots = [
+    { root: path.join(runPaths(path.join(runRoot, "baidu-netdisk")).cacheDir, "cdp-launchers"), kind: "launchers" as const },
     { root: path.join(runRoot, "baidu-netdisk", "cdp-launchers"), kind: "launchers" as const },
     { root: path.join(app.getPath("userData"), "baidu-netdisk", "cdp-launchers"), kind: "launchers" as const },
     { root: path.join(runRoot, "diagnostics"), kind: "diagnostics" as const },

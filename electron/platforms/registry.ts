@@ -8,6 +8,7 @@ import {
   openYoutubeLogs,
 } from "./youtube-drama";
 import { logMain } from "../main-logger";
+import { closeAccountLogins } from "../../packages/browser-window/src";
 import {
   getBaiduDramaBrowserInstanceCount,
   getBaiduDramaPlatformRuntimeSummary,
@@ -329,6 +330,7 @@ export function registerAllPlatformHandlers() {
 }
 
 export function stopAllPlatformRuntimes() {
+  void closeAccountLogins().catch(error => logMain("warn", "关闭采集登录窗口失败", error));
   for (const definition of platformDefinitions) {
     definition.stopRuntime();
   }
@@ -367,6 +369,8 @@ export function getGlobalRunningPlatformStatus() {
 }
 
 export async function stopAllPlatformServices() {
+  // Let the login tabs finish writing before the owning runtimes close their browsers.
+  await closeAccountLogins().catch(error => logMain("warn", "关闭采集登录窗口失败", error));
   const results = await Promise.allSettled(
     platformDefinitions.map(({ stopService }) => stopService()),
   );

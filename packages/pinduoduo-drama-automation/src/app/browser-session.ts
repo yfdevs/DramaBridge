@@ -1,6 +1,5 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import { mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
+import { resolve } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { PINDUODUO_LOGIN_EXPIRED_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -31,6 +30,7 @@ export async function launchPinduoduoBrowserContext(
 
   try {
     const context = await launchPlatformBrowserContext(userDataDir, {
+      credentialStatePath: options.credentialStatePath,
       ...launchOptions,
       ...(options.config?.browser?.executablePath
         ? { executablePath: options.config.browser.executablePath }
@@ -146,8 +146,7 @@ export async function saveCredentialState(
     return;
   }
 
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
   log(options, "info", "runtime", "credential snapshot saved", {
     credentialStatePath: options.credentialStatePath,
   });

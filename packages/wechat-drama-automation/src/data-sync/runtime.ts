@@ -1,6 +1,7 @@
+import { accountProfilePaths } from "@dramabridge/file-utils";
 import { createWechatDataImportClient } from "./import-client.js";
 import { assertCompleteStatistics } from "./validation.js";
-import { createWriteStream } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
 import { resolveDataSyncBrowserExecutable } from "./browser.js";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -24,6 +25,7 @@ export interface WechatDataSyncHost {
   userDataDirectory: string;
   defaultDownloadDirectory?: string;
   profileRoot: string;
+  legacyProfileRoot?: string;
   browsersPath: string;
   dryRun?: boolean;
   closeFailedTaskPages?: boolean;
@@ -42,6 +44,12 @@ export interface StartWeixinChannelsSyncOptions {
 }
 // Each runtime owns its jobs and settings snapshot. No business environment variables.
 export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
+  function operatorProfile(id: string) {
+    const current = accountProfilePaths(host.profileRoot, "data-sync-" + id).userDataDir;
+    const legacy = host.legacyProfileRoot && path.join(host.legacyProfileRoot, id);
+    return legacy && existsSync(legacy) && !existsSync(current) ? legacy : current;
+  }
+
   const client = createWechatDataImportClient(host.client, host.dryRun === true);
 
   interface WeixinAuthData {
@@ -429,8 +437,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
       settings.assistantDatePreset,
       settings.assistantCustomDateRange,
     );
-    const profileRoot = host.profileRoot;
-    const profilePath = path.join(profileRoot, "wechat-drama-data-sync", "operator-1");
+    const profilePath = operatorProfile("operator-1");
     const downloadDirectory = path.join(resolveWeixinChannelsDownloadRoot(settings), mode === "assistant-json" ? "助手统计JSON" : "助手数据Excel");
     const temporaryDownloadDirectory = path.join(downloadDirectory, ".playwright");
 
@@ -844,12 +851,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
       settings.promoteStandardDatePreset,
       settings.promoteStandardCustomDateRange,
     );
-    const profileRoot = host.profileRoot;
-    const profilePath = path.join(
-      profileRoot,
-      "wechat-drama-data-sync",
-      "promote-standard-operator-1",
-    );
+    const profilePath = operatorProfile("promote-standard-operator-1");
     const downloadDirectory = path.join(resolveWeixinChannelsDownloadRoot(settings), "加热标准看板CSV");
     const temporaryDownloadDirectory = path.join(downloadDirectory, ".playwright");
 
@@ -1108,8 +1110,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
     const processedUniqIds = new Set<string>();
     const settings = getWeixinChannelsSettings();
     const dateRange = resolveDateRange(settings.promoteDatePreset, settings.promoteCustomDateRange);
-    const profileRoot = host.profileRoot;
-    const profilePath = path.join(profileRoot, "wechat-drama-data-sync", "promote-operator-1");
+    const profilePath = operatorProfile("promote-operator-1");
     const downloadDirectory = path.join(resolveWeixinChannelsDownloadRoot(settings), "加热推广数据");
     const temporaryDownloadDirectory = path.join(downloadDirectory, ".playwright");
 

@@ -1,3 +1,4 @@
+import { accountRunPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
@@ -116,8 +117,9 @@ async function runPlayletTaskInContext(runOptions: TaskRunOptions, managedBrowse
     throw new Error("playletConfig or dramaAiRpaId is required to start a run task.");
   }
   await mkdir(resolveRunDataPath(), { recursive: true });
-  const standaloneUserDataDir = playletConfig?.browser?.userDataDir ?? ".auth/weixin-miniprogram";
-  const standaloneStateFile = path.join(standaloneUserDataDir, "storage-state.json");
+  const standaloneStateFile = playletConfig?.browser?.userDataDir
+    ? path.join(playletConfig.browser.userDataDir, "storage-state.json")
+    : accountRunPaths(resolveRunDataPath()).credentialStatePath;
 
   const ownsBrowserContext = managedBrowserContext === undefined;
   let browserContext: BrowserContext;

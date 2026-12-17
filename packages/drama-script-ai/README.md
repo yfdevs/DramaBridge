@@ -33,7 +33,7 @@ pnpm --filter @dramabridge/drama-script-ai build
 
 调用方可以通过 `tools: ScriptAiTool[]` 提供工具描述、JSON Schema 和 `execute(args, signal)`。包负责模型→工具→模型循环（最多 8 轮、24 次工具调用），整个循环共享调用时限；`test` 操作不会向模型提供工具。通用文件操作 MCP 内置在包中，由包管理连接和进程生命周期；调用方只提供允许访问的目录。专用业务工具继续通过 `tools` 注入。
 
-包内依赖 `@modelcontextprotocol/server-filesystem`，配置 `filesystem` 后，在分析/改写调用期间按需启动，结束、失败、超时或取消后关闭；不配置时仅使用调用方工具。拼多多素材目录只读，输出写入运行数据目录下的 `script-ai-output`；输出目录必须位于素材目录之外。仅提供文本读取、目录查询、搜索、文件信息以及输出目录内的写入/编辑/建目录工具。配置仍由 `electron-store` 保存。当前页面支持链接视频分析、进度、报告和画面证据。
+包内依赖 `@modelcontextprotocol/server-filesystem`，配置 `filesystem` 后，在分析/改写调用期间按需启动，结束、失败、超时或取消后关闭；不配置时仅使用调用方工具。拼多多素材目录只读，输出写入运行数据目录下的 `output/script-ai`；输出目录必须位于素材目录之外。仅提供文本读取、目录查询、搜索、文件信息以及输出目录内的写入/编辑/建目录工具。配置仍由 `electron-store` 保存。当前页面支持链接视频分析、进度、报告和画面证据。
 
 后续建议：增加 DOCX/PDF 剧本文本提取工具；复用 `@dramabridge/media-assets` 提供素材查询工具。它们可以直接作为调用方工具提供，无需每项能力都单独启动一个 MCP 服务。
 

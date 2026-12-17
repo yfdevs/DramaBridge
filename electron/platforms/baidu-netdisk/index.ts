@@ -1,3 +1,4 @@
+import { runPaths, safeFileName } from "@dramabridge/file-utils";
 import { app } from "electron";
 import { waitForDownload } from "./download-wait";
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc";
@@ -13,8 +14,6 @@ import {
   VideoTranscodeQueue,
 } from "@dramabridge/media-assets";
 import { ensureBaiduNetdiskEpisodeVideos, type EnsureBaiduNetdiskEpisodeVideosOptions } from "@dramabridge/media-assets/baidu-netdisk";
-import { formatDateKey } from "@dramabridge/automation-logging";
-import { safeFileName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
 import { copyFile, mkdtemp, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -210,11 +209,11 @@ function baiduNetdiskRunDataDir() {
 }
 
 function baiduNetdiskLogDir() {
-  return path.join(baiduNetdiskRunDataDir(), "logs");
+  return runPaths(baiduNetdiskRunDataDir()).logDir;
 }
 
 function baiduNetdiskLogFilePath() {
-  return path.join(baiduNetdiskLogDir(), `app-${formatDateKey()}.json`);
+  return runPaths(baiduNetdiskRunDataDir()).logFilePath;
 }
 
 function baiduNetdiskLogger(
@@ -754,8 +753,7 @@ function withAppVideoTranscode(
   }
   const queue = appVideoTranscodeQueue(settings.concurrency);
   const cacheRootDir = path.join(
-    resolveFromAppRoot(settings.runDataDir),
-    "media-cache",
+    runPaths(resolveFromAppRoot(settings.runDataDir)).cacheDir,
     "video-transcodes",
   );
   return {
@@ -955,9 +953,8 @@ async function startCdpOnce(restart: boolean, discoverySignal: AbortSignal) {
     ...options,
     discoverySignal,
     restart,
-    // Client runtime files belong to app data, independently of the material disk.
     // Keep the Mac client profile stable across task/run-data directory changes.
-    launcherCacheDir: process.platform === "darwin" ? undefined : path.join(app.getPath("userData"), "baidu-netdisk", "cdp-launchers"),
+    launcherCacheDir: process.platform === "darwin" ? undefined : path.join(runPaths(baiduNetdiskRunDataDir()).cacheDir, "cdp-launchers"),
   });
   // This is a hint for the next launch, never a manual override.
   if (!config.executablePath && result.executablePath && options.lastDetectedPath !== result.executablePath) {

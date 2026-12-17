@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { seedUnconfirmedClaims, staleTaskMonitor } from "../shared/stale-task-monitor";
@@ -19,7 +21,6 @@ import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
 import { existsSync, statSync } from "node:fs";
-import path from "node:path";
 import {
   cleanupBaiduNetdiskPlayletAfterTaskSuccess,
   ensureBaiduNetdiskShareDownloaded,
@@ -37,10 +38,9 @@ import {
 import {
   directoryDefaultPath,
   ensureDirectories,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -294,52 +294,8 @@ function kuaishouDramaRunDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function encodedAccountProfileName(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return encodeURIComponent(accountProfileName.trim() || "default");
-}
-
-function kuaishouDramaAccountDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    kuaishouDramaRunDataDir(config),
-    "auth",
-    "accounts",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
-function kuaishouDramaUserDataDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(kuaishouDramaAccountDir(config, accountProfileName), "chromium-profile");
-}
-
-function kuaishouDramaCredentialStatePath(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(kuaishouDramaAccountDir(config, accountProfileName), "storage-state.json");
-}
-
-function kuaishouDramaAssetDownloadDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    kuaishouDramaRunDataDir(config),
-    "assets",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
 function kuaishouDramaLogDir(config = readConfig()) {
-  return path.join(kuaishouDramaRunDataDir(config), "logs");
+  return runPaths(kuaishouDramaRunDataDir(config)).logDir;
 }
 
 function kuaishouPlatformLogger(scope = "runtime") {
@@ -352,36 +308,17 @@ function kuaishouPlatformLogger(scope = "runtime") {
   });
 }
 
-function formatDateKey(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function kuaishouDramaLogFile(config = readConfig()) {
-  return path.join(kuaishouDramaLogDir(config), `app-${formatDateKey()}.json`);
-}
-
 function storagePaths(
   config = readConfig(),
   accountProfileName = config.accountProfileName,
 ): KuaishouDramaStoragePaths {
-  return {
-    runDataDir: kuaishouDramaRunDataDir(config),
-    accountDir: kuaishouDramaAccountDir(config, accountProfileName),
-    userDataDir: kuaishouDramaUserDataDir(config, accountProfileName),
-    credentialStatePath: kuaishouDramaCredentialStatePath(config, accountProfileName),
-    assetDownloadDir: kuaishouDramaAssetDownloadDir(config, accountProfileName),
-    logDir: kuaishouDramaLogDir(config),
-    logFilePath: kuaishouDramaLogFile(config),
-  };
+  return accountRunPaths(kuaishouDramaRunDataDir(config), accountProfileName);
 }
 
 function registerKuaishouRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "kuaishou-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -475,12 +412,6 @@ function executionAttention(): KuaishouExecutionAttention[] {
         updatedAt,
       }),
     );
-}
-
-function findLatestLogPath(paths = storagePaths()) {
-  return findLatestFile(paths.logDir, (fileName) =>
-    /^app(?:-.+)?-\d{4}-\d{2}-\d{2}\.(?:log|jsonl)$/i.test(fileName),
-  );
 }
 
 async function defaultStoppedStatus(): Promise<KuaishouDramaServiceStatus> {
@@ -665,6 +596,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
 }
 
 export function registerKuaishouDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("kuaishou-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({ platform: "kuaishou-drama", controller: runtimeController, start: startRuntime, status, onStarted: () => getStore().set("selectedAccountIds", runtimeController.current?.getStatus().accounts.filter(account => account.launched).map(account => account.accountId) ?? []) });
   taskMonitor();
   ipcMain.handle("kuaishou-drama:tasks:cleanup", () => taskMonitor().sweep());
@@ -729,22 +661,7 @@ export function registerKuaishouDramaPlatformHandlers() {
   ipcMain.handle(
     "kuaishou-drama:config:open-storage-path",
     async (_event, key: keyof KuaishouDramaStoragePaths | "configFilePath" | "latestLog") => {
-      const paths = storagePaths();
-      ensureStorageDirectories(paths);
-
-      if (key === "configFilePath") {
-        return openPathOrParent(configPath());
-      }
-
-      if (key === "latestLog") {
-        return openExistingPath(findLatestLogPath(paths));
-      }
-
-      if (key === "credentialStatePath" || key === "logFilePath") {
-        return openPathOrParent(paths[key]);
-      }
-
-      return openExistingPath(paths[key]);
+      return openStoragePath(storagePaths(), key, configPath());
     },
   );
 

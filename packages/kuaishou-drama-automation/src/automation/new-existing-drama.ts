@@ -36,7 +36,12 @@ export function findExistingKuaishouDrama(response: unknown, title: string, sale
     // Before sale configuration a draft has no monetization mode yet; reuse it instead of creating a duplicate.
     if (item.seriesAuditStatus === 1 && item.seriesRevenueList == null) return true;
     if (!Array.isArray(item.seriesRevenueList) || !item.seriesRevenueList.length) {
-      throw new Error(`KUAISHOU_DRAMA_EXISTING_REVENUE_UNKNOWN: title=${normalizedTitle}; seriesId=${item.seriesId}`);
+      const revenue = item.seriesRevenueList;
+      const shape = Array.isArray(revenue) ? "[]" : revenue == null ? String(revenue) : typeof revenue;
+      throw new Error(
+        `KUAISHOU_DRAMA_EXISTING_REVENUE_UNKNOWN: title=${normalizedTitle}; seriesId=${item.seriesId}; ` +
+        `seriesAuditStatus=${item.seriesAuditStatus}; seriesRevenueList=${shape}; expectedCode=${revenueType}`,
+      );
     }
     return item.seriesRevenueList.some((entry: unknown) => (entry as RecordValue)?.code === revenueType);
   });

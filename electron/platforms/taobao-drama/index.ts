@@ -1,3 +1,7 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { accountProfileAliases } from "../shared/account-profiles";
+import { configuredChrome } from "../shared/collection-login";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { seedUnconfirmedClaims, staleTaskMonitor } from "../shared/stale-task-monitor";
@@ -25,10 +29,9 @@ import { cleanupBaiduNetdiskPlayletAfterTaskSuccess, ensureBaiduNetdiskShareDown
 import {
   directoryDefaultPath,
   ensureDirectories as ensureDirectoryPaths,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -80,7 +83,7 @@ function defaultBrowserPath() {
 const defaults: TaobaoDramaConfig = {
   accountProfileName: "default", apiBaseUrl: "http://180.184.76.232:19090", browserExecutablePath: defaultBrowserPath(),
   headless: "false", operationDelaySeconds: "0", taskPollIntervalSeconds: "10", baiduNetdiskDownloadRetryAttempts: "3",
-  episodeUploadWaitTimeoutMinutes: "120", closeFailedTaskPages: "false", runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\taobao-drama" : ".drama-runs/taobao-drama"), logRetentionDays: "3",
+  episodeUploadWaitTimeoutMinutes: "120", closeFailedTaskPages: "false", runDataDir: ".drama-runs/taobao-drama", logRetentionDays: "3",
 };
 const controller = new RuntimeController<Runtime>();
 type StoredConfig = { config: TaobaoDramaConfig; installationId: string; selectedAccountIds: string[] };
@@ -182,20 +185,10 @@ function storagePaths(
   config: TaobaoDramaConfig & { localMaterialRoot?: string } = readConfig(),
   accountProfileName = config.accountProfileName,
 ): StoragePaths {
-  const encoded = encodeURIComponent(accountProfileName.trim() || "default");
-  const accountDir = path.join(runDataDir(config), "auth", "accounts", encoded);
-  const logDir = path.join(runDataDir(config), "logs");
-  return {
-    runDataDir: runDataDir(config), accountDir, userDataDir: path.join(accountDir, "chromium-profile"),
-    credentialStatePath: path.join(accountDir, "storage-state.json"), assetDownloadDir: path.join(runDataDir(config), "assets", encoded),
-    logDir, logFilePath: path.join(logDir, `app-${new Date().toISOString().slice(0, 10)}.json`),
-  };
+  return accountRunPaths(runDataDir(config), accountProfileName);
 }
 function ensureDirectories(paths: StoragePaths) {
   ensureDirectoryPaths([paths.runDataDir, paths.accountDir, paths.userDataDir, paths.assetDownloadDir, paths.logDir]);
-}
-function latestLog(paths = storagePaths()) {
-  return findLatestFile(paths.logDir, (fileName) => /\.(?:json|jsonl|log)$/i.test(fileName));
 }
 async function runtimePackage() {
   return import("@dramabridge/taobao-drama-automation") as unknown as Promise<{
@@ -216,6 +209,8 @@ async function status(): Promise<TaobaoDramaServiceStatus> {
   if (!current.running) { await controller.stop(); return stoppedStatus(); }
   return { ...current, pid: process.pid, executions: executionAttention() };
 }
+
+const accountProfiles = accountProfileAliases("taobao-drama");
 
 async function startRuntime(selectedAccountIds: unknown) {
   const runtime = await createAccountRuntimeGroup(selectedAccountIds, (id, canClaimTask) => startAccountRuntime([id], canClaimTask));
@@ -238,12 +233,13 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
     await flushPendingTaobaoReports({ store: executions(), apiBaseUrl: config.apiBaseUrl, accountId });
   }
   const enabledAccounts = await fetchTaobaoDramaAccounts(config.apiBaseUrl);
+  accountProfiles.remember(enabledAccounts);
   if (!enabledAccounts.length) throw new Error("TAOBAO_DRAMA_ENABLED_ACCOUNT_NOT_FOUND");
   const accounts = selectTaobaoAccounts(enabledAccounts, selectedAccountIds);
   const accountRuntimes: Array<{ account: Account; runtime: AccountRuntime }> = [];
   try {
     for (const account of accounts) {
-      const accountProfileName = account.rpaProfileKey?.trim() || account.accountId;
+      const accountProfileName = accountProfiles.resolve(account.accountId, key => storagePaths(config, key).userDataDir);
       const paths = storagePaths(config, accountProfileName); ensureDirectories(paths);
       const runtime = await startTaobaoDramaRuntime({
         canClaimTask,
@@ -286,13 +282,18 @@ export function getTaobaoDramaPlatformRuntimeSummary() {
     startedAt: controller.startedAt, browserInstanceCount: current?.accounts.filter((a) => a.launched).length ?? 0,
     browserInstances: current?.accounts.filter((a) => a.launched).map((a) => ({ id: a.accountId, label: a.accountName, loginState: a.loginState, activeUrl: a.activeUrl })) ?? [], logDir: paths.logDir };
 }
-export function openTaobaoDramaLogDir() { const paths = storagePaths(); ensureDirectories(paths); return openExistingPath(paths.logDir); }
+export function openTaobaoDramaLogDir() { const { logDir } = storagePaths(); ensureDirectoryPaths([logDir]); return openExistingPath(logDir); }
 
 export function registerTaobaoDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("taobao-drama", id => {
+    const config = readConfig();
+    const profile = accountProfiles.resolve(id, key => storagePaths(config, key).userDataDir);
+    return { ...storagePaths(config, profile), browser: configuredChrome(config.browserExecutablePath) };
+  });
   registerAccountControl({ platform: "taobao-drama", controller: controller, start: startRuntime, status, onStarted: () => configStore().set("selectedAccountIds", controller.current?.getStatus().accounts.filter(account => account.launched).map(account => account.accountId) ?? []) });
   taskMonitor();
   ipcMain.handle("taobao-drama:tasks:cleanup", () => taskMonitor().sweep());
-  registerRuntimeAssetCleanupRoot({ platform: "taobao-drama", rootPath: path.join(storagePaths().runDataDir, "assets"), maxDepth: 2, retentionMs: 3 * 60 * 60 * 1_000 });
+  registerRuntimeAssetCleanupRoot({ platform: "taobao-drama", rootPath: runPaths(storagePaths().runDataDir).assetsDir, maxDepth: 2, retentionMs: 3 * 60 * 60 * 1_000 });
   ipcMain.handle("taobao-drama:config:get", () => ({ config: readConfig(), path: configStore().path, storagePaths: storagePaths(), restartRequired: false }));
   ipcMain.handle("taobao-drama:config:save", (_event, value: TaobaoDramaConfig) => {
     const config = normalizeConfig(value); configStore().set("config", config);
@@ -301,15 +302,12 @@ export function registerTaobaoDramaPlatformHandlers() {
   ipcMain.handle("taobao-drama:config:test-browser-path", async (_event, executablePath: string) => (await runtimePackage()).testTaobaoBrowserExecutable(executablePath));
   ipcMain.handle("taobao-drama:config:select-run-data-dir", async (event, current?: string) => normalizePlatformRunDataDir(await selectDirectory(event, { title: "选择淘宝短剧运行数据目录", defaultPath: directoryDefaultPath(current, app.getPath("documents")), properties: ["openDirectory", "createDirectory"] }), "taobao-drama"));
   ipcMain.handle("taobao-drama:config:open-storage-path", (_event, key: keyof StoragePaths | "configFilePath" | "latestLog") => {
-    const paths = storagePaths(); ensureDirectories(paths);
-    if (key === "configFilePath") return openPathOrParent(configStore().path);
-    if (key === "latestLog") return openExistingPath(latestLog(paths));
-    if (key === "credentialStatePath" || key === "logFilePath") return openPathOrParent(paths[key]);
-    return openExistingPath(paths[key]);
+    return openStoragePath(storagePaths(), key, configStore().path);
   });
   ipcMain.handle("taobao-drama:service:status", async () => ({ ...await status(), serviceAction: controller.pendingAction }));
   ipcMain.handle("taobao-drama:accounts:list", async () => {
     const accounts = await (await runtimePackage()).fetchTaobaoDramaAccounts(readConfig().apiBaseUrl, undefined, { includeDisabled: true });
+    accountProfiles.remember(accounts);
     const selectedIds = new Set(controller.current?.getStatus().accounts.map((account) => account.accountId) ?? configStore().get("selectedAccountIds"));
     return {
       accounts: accounts.map(({ accountId, accountName, loginAccount, status }) => ({ accountId, accountName, loginAccount, status })),

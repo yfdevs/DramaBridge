@@ -18,7 +18,7 @@ const emptyConfig: IqiyiDramaConfig = {
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
   closeFailedTaskPages: "false",
-  runDataDir: "D:\\.drama-runs\\iqiyi-drama",
+  runDataDir: ".drama-runs/iqiyi-drama",
   logRetentionDays: "3",
 }
 

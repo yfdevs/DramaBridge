@@ -25,6 +25,7 @@ export type WechatMiniProgramCatalogCoverStatus =
 
 export type WechatMiniProgramCatalogUploadTask = {
   id: string
+  miniAppId: string
   dramaId: number
   wxDramaId?: number
   dramaName: string
@@ -57,6 +58,17 @@ export type WechatMiniProgramCatalogUploadTask = {
 }
 
 export type WechatMiniProgramCatalogUploadWorkspace = {
+  auth: {
+    error?: string
+    expiresAt?: string
+    state: "idle" | "authenticating" | "authenticated" | "error"
+    username?: string
+  }
+  miniApps: Array<{
+    appId: string
+    hosts: string[]
+  }>
+  selectedMiniAppId?: string
   queue: {
     running: boolean
     activeTaskId?: string
@@ -88,6 +100,9 @@ function invoke(channel: string, ...args: unknown[]) {
 export const wechatMiniProgramCatalogUploadService = {
   openWindow: () => invoke("wechat-miniprogram-drama:catalog-upload:window:open"),
   workspace: () => invoke("wechat-miniprogram-drama:catalog-upload:workspace:get"),
+  loadMiniApps: () => invoke("wechat-miniprogram-drama:catalog-upload:mini-apps:load"),
+  selectMiniApp: (miniAppId: string) =>
+    invoke("wechat-miniprogram-drama:catalog-upload:mini-app:select", miniAppId),
   syncCatalog: () => invoke("wechat-miniprogram-drama:catalog-upload:catalog:sync"),
   startQueue: () => invoke("wechat-miniprogram-drama:catalog-upload:queue:start"),
   pauseQueue: () => invoke("wechat-miniprogram-drama:catalog-upload:queue:pause"),

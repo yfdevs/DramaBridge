@@ -1,3 +1,6 @@
+import { accountRunPaths, assetPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { accountProfileAliases } from "../shared/account-profiles";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app, net } from "electron";
@@ -124,7 +127,7 @@ const defaultConfig: BaiduDramaConfig = {
   headless: "false",
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
-  runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\baidu-drama" : ".drama-runs/baidu-drama"),
+  runDataDir: ".drama-runs/baidu-drama",
   logRetentionDays: "3",
 };
 
@@ -197,31 +200,13 @@ function storagePaths(
   config = readConfig(),
   accountProfileName = "default",
 ): BaiduDramaStoragePaths {
-  const runDataDir = resolveFromAppRoot(config.runDataDir);
-  const encodedProfileName = encodeURIComponent(accountProfileName.trim() || "default");
-  const accountDir = path.join(runDataDir, "auth", "accounts", encodedProfileName);
-  const logDir = path.join(runDataDir, "logs");
-  const now = new Date();
-  const dateKey = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-  ].join("-");
-  return {
-    runDataDir,
-    accountDir,
-    userDataDir: path.join(accountDir, "chromium-profile"),
-    credentialStatePath: path.join(accountDir, "storage-state.json"),
-    assetDownloadDir: path.join(runDataDir, "assets", encodedProfileName),
-    logDir,
-    logFilePath: path.join(logDir, `app-${dateKey}.json`),
-  };
+  return accountRunPaths(resolveFromAppRoot(config.runDataDir), accountProfileName);
 }
 
 function registerBaiduRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "baidu-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -272,7 +257,7 @@ function safeDirectChild(root: string, entryName: string) {
 
 async function cleanupStaleBaiduTemporaryAssets(now = new Date()) {
   const config = readConfig();
-  const assetsRoot = path.resolve(resolveFromAppRoot(config.runDataDir), "assets");
+  const assetsRoot = runPaths(resolveFromAppRoot(config.runDataDir)).assetsDir;
   const aiCoverCutoffMs = now.getTime() - baiduAiCoverTemporaryFileRetentionMs;
   const rootEntries = await readdir(assetsRoot, { withFileTypes: true }).catch((error: unknown) => {
     if (isMissingPathError(error)) return [];
@@ -294,7 +279,7 @@ async function cleanupStaleBaiduTemporaryAssets(now = new Date()) {
   }
 
   for (const accountAssetRoot of accountAssetRoots) {
-    const cacheRoot = path.join(accountAssetRoot, "ai-cover-cache");
+    const cacheRoot = assetPaths(accountAssetRoot).generatedCovers;
     const cacheRootStat = await lstat(cacheRoot).catch((error: unknown) => {
       if (isMissingPathError(error)) return undefined;
       failedCount += 1;
@@ -411,6 +396,8 @@ async function status(): Promise<BaiduDramaServiceStatus> {
   return { ...runtimeStatus, pid: process.pid };
 }
 
+const accountProfiles = accountProfileAliases("baidu-drama");
+
 async function startRuntime(selectedAccountIds: unknown) {
   return createAccountRuntimeGroup(selectedAccountIds, (id, canClaimTask) => startAccountRuntime([id], canClaimTask), { parallelStartup: true });
 }
@@ -431,6 +418,7 @@ async function startAccountRuntime(selectedAccountIds: string[], canClaimTask: (
     startBaiduDramaRuntime: (options: Record<string, unknown>) => Promise<BaiduDramaAccountRuntime>;
   };
   const availableAccounts = await fetchBaiduDramaAccounts(config.apiBaseUrl);
+  accountProfiles.remember(availableAccounts);
   const accounts = availableAccounts.filter(account => selectedAccountIds.includes(account.accountId));
   if (accounts.length !== selectedAccountIds.length) throw new Error("所选百度账号已失效，请刷新账号列表后重试");
   if (!accounts.length) throw new Error("BAIDU_DRAMA_ENABLED_ACCOUNT_NOT_FOUND");
@@ -450,7 +438,7 @@ async function startAccountRuntime(selectedAccountIds: string[], canClaimTask: (
       })),
     });
     const startupResults = await Promise.allSettled(accounts.map(async (account) => {
-      const accountProfileName = account.rpaProfileKey?.trim() || account.accountId;
+      const accountProfileName = accountProfiles.resolve(account.accountId, key => storagePaths(config, key).userDataDir);
       const paths = storagePaths(config, accountProfileName);
       ensureStorageDirectories(paths);
       const runtime = await startBaiduDramaRuntime({
@@ -586,6 +574,11 @@ export function openBaiduDramaLogDir() {
 }
 
 export function registerBaiduDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("baidu-drama", id => {
+    const config = readConfig();
+    const profile = accountProfiles.resolve(id, key => storagePaths(config, key).userDataDir);
+    return storagePaths(config, profile);
+  });
   registerAccountControl({ platform: "baidu-drama", controller: runtimeController, start: startRuntime, status });
   registerBaiduRuntimeAssetCleanup();
   scheduleBaiduTemporaryAssetCleanup();
@@ -625,7 +618,9 @@ export function registerBaiduDramaPlatformHandlers() {
   ipcMain.handle("baidu-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));
   ipcMain.handle("baidu-drama:accounts:list", async () => {
     const { fetchBaiduDramaAccounts } = await import("@dramabridge/baidu-drama-automation");
-    return (await fetchBaiduDramaAccounts(readConfig().apiBaseUrl)).map(account => ({ accountId: account.accountId, accountName: account.accountName }));
+    const accounts = await fetchBaiduDramaAccounts(readConfig().apiBaseUrl);
+    accountProfiles.remember(accounts);
+    return accounts.map(account => ({ accountId: account.accountId, accountName: account.accountName }));
   });
   ipcMain.handle("baidu-drama:service:start", async (_event, input: unknown) => {
     if (!Array.isArray(input) || !input.length || input.some(id => typeof id !== "string" || !id.trim())) {

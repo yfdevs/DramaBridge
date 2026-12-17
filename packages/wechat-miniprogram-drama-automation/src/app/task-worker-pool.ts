@@ -1,3 +1,4 @@
+import { withTaskFailureDiagnostics } from "@dramabridge/automation-logging";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import {
   findLocalEpisodeVideos,
@@ -12,7 +13,7 @@ import {
   mingxingshuoContractSubject,
   normalizeClaimedTaskConfig,
   normalizeContractSubject,
-  resolveRunDataPath,
+  resolveRunCachePath,
   type ServiceConfig,
 } from "../shared/config.js";
 import { createLogger, runWithLogContext } from "../shared/logger.js";
@@ -389,7 +390,7 @@ export class TaskWorkerPool {
     ).then(async (playletConfig): Promise<PreparedClaimedTask> => {
       const settings = getWechatMiniProgramRuntimeSettings();
       const policy = episodeVideoSizePolicy(settings);
-      const cacheRootDir = resolveRunDataPath("media-cache", "video-transcodes");
+      const cacheRootDir = resolveRunCachePath("video-transcodes");
       const episodes = await findLocalEpisodeVideos({
         localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
         resourceName: playletConfig.originalTitle,
@@ -504,13 +505,14 @@ export class TaskWorkerPool {
       return;
     }
 
+    const failStage = inferRpaFailStage(errorInfo.type, errorInfo.failStage);
     await reportClaimedTaskErrorApi({
       accountTaskId: claimedAccountTask.accountTaskId,
       dramaId: claimedAccountTask.dramaId,
-      failStage: inferRpaFailStage(errorInfo.type, errorInfo.failStage),
+      failStage,
       resultJson: { errorType: errorInfo.type },
       videoAccountId: videoAccount.id,
-      errorMessage: errorInfo.message,
+      errorMessage: withTaskFailureDiagnostics(errorInfo.message, error, failStage),
     });
     logger.error("task failed, pipeline continues", {
       accountTaskId: claimedAccountTask.accountTaskId,
@@ -544,7 +546,7 @@ export class TaskWorkerPool {
     const retryAttempts = integerSetting(settings.baiduNetdiskDownloadRetryAttempts, 3);
     const maxAttempts = retryAttempts + 1;
     const videoPolicy = episodeVideoSizePolicy(settings);
-    const videoTranscodeCacheRootDir = resolveRunDataPath("media-cache", "video-transcodes");
+    const videoTranscodeCacheRootDir = resolveRunCachePath("video-transcodes");
     const isMingxingshuo = Boolean(
       videoAccount.contractSubject
       && normalizeContractSubject(videoAccount.contractSubject) === mingxingshuoContractSubject,

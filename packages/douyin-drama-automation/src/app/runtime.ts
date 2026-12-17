@@ -1,7 +1,9 @@
+import { accountRunPaths } from "@dramabridge/file-utils";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
+  withTaskFailureDiagnostics,
   captureAutomationFailureDiagnostics,
   formatAutomationErrorReport,
 } from "@dramabridge/automation-logging";
@@ -388,7 +390,7 @@ async function runTask(
         runtimeOptions: options,
         accountTaskId: task.accountTaskId,
         failStage: stage,
-        errorMessage: message,
+        errorMessage: withTaskFailureDiagnostics(message, error, stage),
       });
     } catch (reportError) {
       errorLog(
@@ -428,7 +430,7 @@ export async function startDouyinDramaRuntime(
 ): Promise<DouyinDramaRuntime> {
   const userDataDir =
     options.userDataDir ??
-    path.resolve(process.cwd(), ".drama-runs/douyin-drama/auth/chromium-profile");
+    accountRunPaths(path.resolve(".drama-runs", "douyin-drama")).userDataDir;
   await cleanupOldDouyinDramaLogFiles(options).catch(() => undefined);
   log(
     options,

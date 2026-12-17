@@ -1,3 +1,4 @@
+import { assetPaths, coverPath, writeJsonAtomic } from "@dramabridge/file-utils";
 import {
   buildQqSecondVersionCoverPrompt,
   buildQqCoverRetryPrompt,
@@ -5,7 +6,6 @@ import {
   qqCoverPromptVersion,
 } from "@dramabridge/platform-prompts";
 import { createHash } from "node:crypto";
-import { writeJsonAtomic } from "@dramabridge/file-utils";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -72,12 +72,12 @@ async function preparePrimaryPoster(
   if (!options.assetDownloadDir) {
     throw new Error("QQ drama assetDownloadDir is required to compress the cover image.");
   }
-  const outputDir = path.join(options.assetDownloadDir, "poster-upload", "primary");
+  const outputDir = assetPaths(options.assetDownloadDir).covers;
   await rm(outputDir, { recursive: true, force: true });
   const prepared = await prepareImageForUpload({
     inputFile: source.file,
     outputDir,
-    outputFileName: "qq-cover.jpg",
+    outputFileName: "cover.jpg",
     policy: {
       maxFileBytes: maximumFileBytes,
       targetFileBytes: 4_700_000,
@@ -143,8 +143,8 @@ async function generateSecondVersionPoster(
     .update(prompt)
     .digest("hex")
     .slice(0, 24);
-  const outputDir = path.join(options.assetDownloadDir, "poster-upload", "secondary", cacheKey);
-  const jpegOutput = path.join(outputDir, "qq-second-version-cover.jpg");
+  const outputDir = path.join(assetPaths(options.assetDownloadDir).generatedCovers, cacheKey);
+  const jpegOutput = coverPath(outputDir, undefined, "qq-second-version-cover.jpg");
   const metadataOutput = path.join(outputDir, "generation.json");
   if (
     await access(jpegOutput).then(() => true, () => false) &&

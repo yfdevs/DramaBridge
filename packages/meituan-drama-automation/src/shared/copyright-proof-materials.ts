@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { log } from "../automation/browser-session.js";
@@ -19,8 +20,7 @@ function copyrightProofTaskDir(
     throw new Error("MEITUAN_ASSET_DOWNLOAD_DIR_REQUIRED");
   }
   return path.join(
-    path.dirname(options.assetDownloadDir),
-    "copyright-proofs",
+    assetPaths(path.dirname(options.assetDownloadDir)).proofs,
     String(task.accountTaskId),
   );
 }

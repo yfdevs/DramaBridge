@@ -1,4 +1,4 @@
-import path from "node:path";
+import { coverPath } from "@dramabridge/file-utils";
 import {
   listLocalPosterImages,
   prepareCroppedImageVariant,
@@ -53,11 +53,7 @@ export async function prepareMeituanPosterMaterial(
     throw new Error("MEITUAN_ASSET_DOWNLOAD_DIR_REQUIRED_FOR_COVER_RESIZE");
   }
 
-  const outputFile = path.join(
-    options.assetDownloadDir,
-    "poster-upload",
-    "meituan-cover-1344x1008.jpg",
-  );
+  const outputFile = coverPath(options.assetDownloadDir, { width: 1344, height: 1008 });
   const prepared = await prepareCroppedImageVariant({
     inputFile: selected.file,
     outputFile,

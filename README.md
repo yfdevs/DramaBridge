@@ -2,7 +2,7 @@
 
 Multi-platform desktop automation app built with Electron, React, TypeScript, and Vite+.
 
-从[项目结构与开发入口](docs/project-structure.md)了解页面、IPC、平台运行时、构建资源和本地缓存的位置。
+从[项目结构与开发入口](docs/project-structure.md)了解页面、IPC、平台运行时、构建资源和本地缓存的位置。账号、素材、日志和失败截图的位置见[运行目录与升级说明](docs/run-layout.md)。
 
 macOS 相关说明见 [Apple Silicon 适配审查](docs/mac-apple-silicon-audit.md)和[视频处理优化](docs/mac-apple-silicon-optimization.md)。
 

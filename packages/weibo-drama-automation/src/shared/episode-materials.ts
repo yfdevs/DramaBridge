@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import {
@@ -37,9 +38,9 @@ export async function prepareWeiboEpisodeFiles(
   let reused = 0;
   const outputPath = (file: string) =>
     path.join(
-      options.assetDownloadDir!,
+      assetPaths(options.assetDownloadDir!).tasks,
       String(task.accountTaskId),
-      "episode-1080p",
+      "video-transcodes",
       path.basename(file),
     );
   const reportProgress = () =>

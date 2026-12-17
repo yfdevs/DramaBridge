@@ -1,3 +1,4 @@
+import { assetPaths, coverPath } from "@dramabridge/file-utils";
 import {
   buildHuolongCoverPrompt,
   buildHuolongCoverReviewPrompt,
@@ -108,8 +109,8 @@ async function generateCover(
     .update(JSON.stringify([reference.digest, options.aiImageModel, kind, huolongCoverPromptVersion,
       generationSize, task.playlet.title, task.playlet.summary]))
     .digest("hex").slice(0, 24);
-  const outputDir = path.join(options.assetDownloadDir, "generated-covers", cacheKey);
-  const output = path.join(outputDir, `${kind}-${target.width}x${target.height}.jpg`);
+  const outputDir = path.join(assetPaths(options.assetDownloadDir).generatedCovers, cacheKey);
+  const output = coverPath(outputDir, target, `${kind}-${target.width}x${target.height}.jpg`);
   const existing = activeCovers.get(output);
   if (existing) return existing;
   const work = prepare().catch(error => {

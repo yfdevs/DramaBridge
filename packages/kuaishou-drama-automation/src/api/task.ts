@@ -1,4 +1,4 @@
-import { withAiFailureMaterials } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { randomUUID } from "node:crypto";
 import {
   isKuaishouExecutionUnresolved,
@@ -445,7 +445,7 @@ export async function claimNextKuaishouDramaTaskApi(
             attemptCount: record.attemptCount,
             success: false,
             failStage: "OTHER",
-            errorMessage: message,
+            errorMessage: withTaskFailureDiagnostics(message, error, "OTHER"),
           },
         });
       } else {

@@ -1,4 +1,4 @@
-import { walkFiles } from "@dramabridge/file-utils";
+import { accountRunPaths, assetPaths, coverPath, walkFiles } from "@dramabridge/file-utils";
 import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -297,7 +297,7 @@ export async function prepareDouyinDramaResources(
   const resourceName = douyinDramaResourceName(task);
   const localEpisodeVideoRoot = douyinDramaLocalRoot(options);
   const materialUploadRoot = path.join(
-    options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/douyin-drama/assets"),
+    options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "douyin-drama")).assetDownloadDir,
     `material-upload-task-${task.accountTaskId}-${process.pid}-${randomUUID()}`,
   );
   await mkdir(materialUploadRoot, { recursive: true });
@@ -375,12 +375,12 @@ export async function prepareDouyinDramaResources(
     includeAllMatches: true,
   });
   const coverSources = selectDouyinCoverSources(posters);
-  const outputDir = path.join(materialUploadRoot, "poster-upload");
+  const outputDir = assetPaths(materialUploadRoot).covers;
   const onResizeLog = (message: string) => log(options, `[douyin-drama] ${message}`, undefined, "resources");
   const [hongguoCover, douyinCover] = await Promise.all([
     prepareStretchedImageVariant({
       inputFile: coverSources.hongguo.file,
-      outputFile: path.join(outputDir, "hongguo-cover-700x1000.jpg"),
+      outputFile: coverPath(outputDir, { width: 700, height: 1000 }),
       width: DOUYIN_DRAMA_HONGGUO_COVER.width,
       height: DOUYIN_DRAMA_HONGGUO_COVER.height,
       jpegQuality: 92,
@@ -389,7 +389,7 @@ export async function prepareDouyinDramaResources(
     }),
     prepareStretchedImageVariant({
       inputFile: coverSources.douyin.file,
-      outputFile: path.join(outputDir, "douyin-cover-720x1080.jpg"),
+      outputFile: coverPath(outputDir, { width: 720, height: 1080 }),
       width: DOUYIN_DRAMA_DOUYIN_COVER.width,
       height: DOUYIN_DRAMA_DOUYIN_COVER.height,
       jpegQuality: 92,
@@ -399,7 +399,7 @@ export async function prepareDouyinDramaResources(
   ]);
   task.playlet.localHongguoCoverFile = hongguoCover.file;
   task.playlet.localDouyinCoverFile = douyinCover.file;
-  const rolePhotoOutputDir = path.join(materialUploadRoot, "role-photo-upload");
+  const rolePhotoOutputDir = path.join(materialUploadRoot, "role-photos");
   for (const [index, role] of task.playlet.roles.entries()) {
     if (!role.photoFile) {
       throw new Error(`DOUYIN_DRAMA_ROLE_PHOTO_REQUIRED: 网盘中找不到角色图片：${role.name}`);

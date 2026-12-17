@@ -7,6 +7,7 @@ import { WechatRecreationTransferPage } from "@/pages/wechat-drama/netdisk-trans
 import { TiktokNetdiskTransferPage } from "@/pages/tiktok-drama/netdisk-transfer";
 import { AppUpdateControl } from "@/components/app-update-control";
 import { PlatformLogPage } from "@/pages/shared/platform-log-page";
+import { CollectionAccountsPage } from "@/pages/shared/collection-accounts";
 import { WorkspacePageActivity } from "@/components/workspace-toolbar";
 import { useEffect, useState, type ComponentType } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
@@ -17,7 +18,7 @@ import {
   platformNavigation,
   routePath,
   type AppRoute,
-  type PlatformId,
+  type SharedPlatformRoute,
 } from "@/config/navigation";
 import { GlobalConfigurationPage } from "@/pages/app-config/configuration";
 import { VideoSeparationPage } from "@/pages/tools/video-separation";
@@ -62,9 +63,11 @@ import { PinduoduoDramaUploadRecordsPage } from "@/pages/pinduoduo-drama/upload-
 import { TiktokDramaCenterConfigurationPage } from "@/pages/tiktok-drama/configuration";
 import { TiktokDramaCenterServiceControlPage } from "@/pages/tiktok-drama/service-control";
 
-const platformLogRouteComponents = Object.fromEntries(
-  platformNavigation.map(({ id }) => [`${id}/logs`, () => <PlatformLogPage platform={id} />]),
-) as unknown as Record<`${PlatformId}/logs`, ComponentType>;
+const sharedPlatformComponents = {} as Record<SharedPlatformRoute, ComponentType>;
+for (const platform of platformNavigation) {
+  sharedPlatformComponents[`${platform.id}/collection`] = () => <CollectionAccountsPage platform={platform} />;
+  sharedPlatformComponents[`${platform.id}/logs`] = () => <PlatformLogPage platform={platform.id} />;
+}
 
 const appRouteComponents: Record<AppRoute, ComponentType> = {
   "tools/jianying": JianyingPage,
@@ -117,7 +120,7 @@ const appRouteComponents: Record<AppRoute, ComponentType> = {
   "pinduoduo-drama/config": PinduoduoDramaConfigurationPage,
   "pinduoduo-drama/script-ai": PinduoduoScriptAiPage,
   "pinduoduo-drama/repair": PinduoduoRepairPage,
-  ...platformLogRouteComponents,
+  ...sharedPlatformComponents,
 };
 
 export function AppRoutes() {

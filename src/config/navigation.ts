@@ -1,6 +1,6 @@
 import { platformIcons } from "@/assets/platform-icons";
 import type { SolarIcon } from "@/components/ui/solar-icons";
-import { FileTerminalIcon, ChartBarIcon as ChartBar, CloudUploadIcon as CloudUpload, FineTuneIcon as FineTune, ListIcon as List, TerminalIcon as Terminal } from "@/components/ui/solar-icons";
+import { FileTerminalIcon, ChartBarIcon as ChartBar, CloudUploadIcon as CloudUpload, FineTuneIcon as FineTune, ListIcon as List, TerminalIcon as Terminal, UserSearchIcon } from "@/components/ui/solar-icons";
 
 export type PlatformId =
   | "wechat-drama"
@@ -18,10 +18,12 @@ export type PlatformId =
   | "pinduoduo-drama"
   | "youtube-drama";
 
+export type SharedPlatformRoute = `${PlatformId}/${"collection" | "logs"}`;
+
 export type AppRoute =
   | "tools/jianying"
   | "tools/video-separation"
-  | `${PlatformId}/logs`
+  | SharedPlatformRoute
   | "app/updates"
   | "app/config"
   | "wechat-drama/data-sync"
@@ -530,20 +532,24 @@ const platformNavigationGroups: NavigationGroup[] = [
   },
 ];
 
-export const navigationGroups: NavigationGroup[] = platformNavigationGroups.map((group, index) => ({
-  ...group,
-  items: [
-    ...group.items,
-    {
-      title: "实时日志",
-      route: `${platformNavigation[index].id}/logs`,
-      icon: FileTerminalIcon,
-    },
-  ],
-}));
+export const navigationGroups: NavigationGroup[] = platformNavigationGroups.map((group) => {
+  const { id, serviceRoute } = platformForPath(group.items[0].route);
+  const items = [...group.items];
+  const serviceIndex = items.findIndex(item => item.route === serviceRoute);
+  items.splice(serviceIndex + 1, 0, {
+    title: "采集", route: `${id}/collection`, icon: UserSearchIcon,
+  });
+  items.push({ title: "实时日志", route: `${id}/logs`, icon: FileTerminalIcon });
+  return { ...group, items };
+});
+
+const registeredRoutes = new Set<string>([
+  ...appRoutes,
+  ...navigationGroups.flatMap(group => group.items.map(item => item.route)),
+]);
 
 export function isAppRoute(route: string): route is AppRoute {
-  return appRoutes.includes(route as AppRoute);
+  return registeredRoutes.has(route);
 }
 
 export function platformForPath(route: string) {

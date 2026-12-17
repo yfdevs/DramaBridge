@@ -1847,21 +1847,21 @@ export async function fillDouyinSeriesDialog(
 ) {
   const dialog = page
     .locator(".series-add-modal:visible, [role='dialog']:visible, .arco-modal:visible")
-    .filter({ has: page.getByText("添加系列剧信息", { exact: true }) })
+    .filter({ has: page.getByText(/^添加系列剧(?:信息)?$/) })
     .last();
   const dialogAlreadyOpen = await dialog.waitFor({ state: "visible", timeout: 1_000 })
     .then(() => true)
     .catch(() => false);
   if (!dialogAlreadyOpen) {
     const addButton = page
-      .getByRole("button", { name: "点击添加系列剧信息", exact: true })
+      .getByRole("button", { name: /^点击添加系列剧(?:信息)?$/ })
       .filter({ visible: true })
       .first();
     await addButton.waitFor({ state: "visible", timeout: 30_000 });
     await addButton.click();
   }
-  await dialog.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {
-    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_NOT_OPENED");
+  await dialog.waitFor({ state: "visible", timeout: 30_000 }).catch((cause) => {
+    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_NOT_OPENED", { cause });
   });
 
   const seriesName = dialog.locator([
@@ -1882,8 +1882,8 @@ export async function fillDouyinSeriesDialog(
     summary.waitFor({ state: "visible", timeout: 30_000 }),
     coverInput.waitFor({ state: "attached", timeout: 30_000 }),
     typeRadio.waitFor({ state: "attached", timeout: 30_000 }),
-  ]).catch(() => {
-    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_FIELDS_NOT_READY");
+  ]).catch((cause) => {
+    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_FIELDS_NOT_READY", { cause });
   });
 
   const fillStableValue = async (input: Locator, expected: string, errorCode: string) => {
@@ -1954,9 +1954,9 @@ export async function fillDouyinSeriesDialog(
     await page.waitForTimeout(300);
   }
   await confirm.click();
-  await dialog.waitFor({ state: "hidden", timeout: 60_000 }).catch(async () => {
+  await dialog.waitFor({ state: "hidden", timeout: 60_000 }).catch(async (cause) => {
     await assertNoDouyinFormError(page, "确认系列剧信息");
-    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_NOT_CONFIRMED");
+    throw new Error("DOUYIN_DRAMA_SERIES_DIALOG_NOT_CONFIRMED", { cause });
   });
   await assertNoDouyinFormError(page, "填写系列剧信息");
 }

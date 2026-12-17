@@ -1,4 +1,4 @@
-import { formatAutomationErrorReport, formatGroupedFailureReport } from "@dramabridge/automation-logging";
+import { formatAutomationErrorReport, formatGroupedFailureReport, withTaskFailureDiagnostics } from "@dramabridge/automation-logging";
 import type { KuaishouDramaPublishVariant } from "../shared/types.js";
 import { KuaishouBrowserUnavailableError } from "./task-pages.js";
 
@@ -28,6 +28,13 @@ export class KuaishouDramaVariantFailures extends Error {
     );
     this.name = "KuaishouDramaVariantFailures";
   }
+}
+
+export function kuaishouFailureReport(summary: string, error: unknown, stage: string) {
+  const failures = error instanceof KuaishouDramaVariantFailures
+    ? error.failures.map(failure => ({ label: kuaishouVariantLabel(failure.variant), error: failure.error }))
+    : undefined;
+  return withTaskFailureDiagnostics(summary, error, stage, failures);
 }
 
 /** Each version is independent; report the task only after all have been attempted. */

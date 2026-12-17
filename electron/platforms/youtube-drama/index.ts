@@ -1,3 +1,4 @@
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { existsSync } from "node:fs";
 import { app, shell, session } from "electron";
 import Store from "electron-store";
@@ -416,7 +417,8 @@ async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
   if (deleting && browserSessions.status(deleting[1]).busy)
     throw new Error("浏览器正在执行任务，暂时无法删除账号");
   if (route === "/api/tasks" && body && typeof body === "object" && !Array.isArray(body) && body.uploadMethod === "browser") {
-    const browser = browserSessions.status(String(body.accountId));
+    if (typeof body.accountId !== "string") throw new Error("无效的 YouTube 账号");
+    const browser = browserSessions.status(body.accountId);
     if (!browser.saved || browser.needsLogin || (!browser.channelId&&!browser.channelKey)) throw new Error("请先登录 Google 并同步频道");
     body = {...body,channelId:browser.channelId??"",...(browser.channelKey?{browserChannelKey:browser.channelKey}:{})};
   }
@@ -450,6 +452,7 @@ async function startYoutubeWeb() {
 }
 
 export function registerYoutubeHandlers() {
+  registerCollectionAccountHandlers("youtube-drama", (id, purpose) => browserSessions.collectionLoginTarget(id, purpose));
   const configurationResult = () => ({
     config: config(),
     path: settingsStore().path,

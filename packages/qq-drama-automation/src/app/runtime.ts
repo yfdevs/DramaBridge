@@ -1,6 +1,7 @@
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
+  withTaskFailureDiagnostics,
   captureAutomationFailureDiagnostics,
   formatAutomationErrorReport,
 } from "@dramabridge/automation-logging";
@@ -381,7 +382,7 @@ async function runTask(
           accountTaskId: task.accountTaskId,
           dramaId: task.dramaId,
           failStage,
-          errorMessage: message,
+          errorMessage: withTaskFailureDiagnostics(message, error, failStage),
           resultJson: {
             activeUrl: activeVariantPage.url(),
             accountId: task.qqAccountId,

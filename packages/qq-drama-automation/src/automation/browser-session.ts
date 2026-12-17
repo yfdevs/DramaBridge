@@ -1,6 +1,4 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import type { BrowserContext, Page } from "playwright";
 import { QQ_DRAMA_ADD_URL, QQ_DRAMA_LOGIN_URL } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -80,7 +78,9 @@ export async function launchQqDramaBrowserContext(
   options: QqDramaRuntimeOptions,
 ) {
   const launchOptions = qqDramaBrowserLaunchOptions(options);
-  const context = await launchPlatformBrowserContext(userDataDir, launchOptions);
+  const context = await launchPlatformBrowserContext(userDataDir, {
+    ...launchOptions, credentialStatePath: options.credentialStatePath,
+  });
   log(options, "[qq-drama] started browser with Playwright Chromium");
   return context;
 }
@@ -88,8 +88,7 @@ export async function launchQqDramaBrowserContext(
 export async function saveCredentialState(context: BrowserContext, options: QqDramaRuntimeOptions) {
   if (!options.credentialStatePath) return;
 
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
   log(options, `[qq-drama] credential snapshot saved: ${options.credentialStatePath}`);
 }
 

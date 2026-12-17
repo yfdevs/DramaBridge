@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   captureAutomationFailureDiagnostics,
   cleanupAutomationFailureDiagnostics,
+  cleanupAutomationLogFiles,
 } from "../src/index.js";
 
 test("saves a screenshot and a structured error record in the same failure directory", async () => {
@@ -43,10 +44,11 @@ test("saves a screenshot and a structured error record in the same failure direc
   }
 });
 
-test("removes expired failure directories but preserves recent ones", async () => {
+test("removes expired failures and empty date folders but preserves recent failures", async () => {
   const runDataDir = await mkdtemp(path.join(tmpdir(), "automation-failure-cleanup-"));
   try {
     const oldDirectory = path.join(runDataDir, "failures", "2020-01-01", "000000000-task");
+    const emptyDate = path.join(runDataDir, "failures", "2020-01-02");
     const recentDirectory = path.join(
       runDataDir,
       "failures",
@@ -54,6 +56,7 @@ test("removes expired failure directories but preserves recent ones", async () =
       "000000000-task",
     );
     await mkdir(oldDirectory, { recursive: true });
+    await mkdir(emptyDate);
     await mkdir(recentDirectory, { recursive: true });
     const oldTime = new Date(Date.now() - 10 * 24 * 60 * 60 * 1_000);
     await utimes(oldDirectory, oldTime, oldTime);
@@ -64,7 +67,8 @@ test("removes expired failure directories but preserves recent ones", async () =
       retentionDays: 7,
     });
 
-    await assert.rejects(stat(oldDirectory));
+    await assert.rejects(stat(path.dirname(oldDirectory)), { code: "ENOENT" });
+    await assert.rejects(stat(emptyDate), { code: "ENOENT" });
     assert.equal((await stat(recentDirectory)).isDirectory(), true);
   } finally {
     await rm(runDataDir, { recursive: true, force: true });
@@ -89,4 +93,22 @@ test("still writes the error record when no live page is available", async () =>
   } finally {
     await rm(runDataDir, { recursive: true, force: true });
   }
+});
+
+test("log cleanup also removes empty legacy structured folders", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "automation-logs-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const logDir = path.join(root, "logs");
+  const old = path.join(logDir, "structured");
+  await mkdir(old, { recursive: true });
+  await cleanupAutomationLogFiles(path.join(logDir, "app-2026-12-17.json"));
+  await assert.rejects(stat(old), { code: "ENOENT" });
+  assert.ok((await stat(logDir)).isDirectory());
+});
+
+test("cleaning an unused platform does not create an empty failures directory", async t => {
+  const runDataDir = await mkdtemp(path.join(tmpdir(), "automation-no-failures-"));
+  t.after(() => rm(runDataDir, { recursive: true, force: true }));
+  await cleanupAutomationFailureDiagnostics({ platform: "test-platform", runDataDir });
+  await assert.rejects(stat(path.join(runDataDir, "failures")), { code: "ENOENT" });
 });

@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -10,10 +12,9 @@ import path from "node:path";
 import {
   directoryDefaultPath,
   ensureDirectories,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -139,7 +140,7 @@ const defaultQqDramaConfig: QqDramaConfig = {
   headless: "false",
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
-  runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\qq-drama" : ".drama-runs/qq-drama"),
+  runDataDir: ".drama-runs/qq-drama",
   logRetentionDays: "3",
 };
 
@@ -285,50 +286,6 @@ function qqDramaRunDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function encodedAccountProfileName(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return encodeURIComponent(accountProfileName.trim() || "default");
-}
-
-function qqDramaAccountDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    qqDramaRunDataDir(config),
-    "auth",
-    "accounts",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
-function qqDramaUserDataDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(qqDramaAccountDir(config, accountProfileName), "chromium-profile");
-}
-
-function qqDramaCredentialStatePath(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(qqDramaAccountDir(config, accountProfileName), "storage-state.json");
-}
-
-function qqDramaAssetDownloadDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    qqDramaRunDataDir(config),
-    "assets",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
 function isMissingContractPathError(error: unknown) {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }
@@ -347,7 +304,7 @@ async function latestContractModifiedAtMs(target: string): Promise<number> {
 }
 
 async function cleanupPreviousQqCopyrightProofs(now = new Date()) {
-  const assetsRoot = path.resolve(qqDramaRunDataDir(), "assets");
+  const assetsRoot = runPaths(qqDramaRunDataDir()).assetsDir;
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   let accountEntries;
   try {
@@ -404,7 +361,7 @@ function scheduleQqCopyrightProofCleanup() {
 }
 
 function qqDramaLogDir(config = readConfig()) {
-  return path.join(qqDramaRunDataDir(config), "logs");
+  return runPaths(qqDramaRunDataDir(config)).logDir;
 }
 
 function qqPlatformLogger(scope = "runtime") {
@@ -417,36 +374,17 @@ function qqPlatformLogger(scope = "runtime") {
   });
 }
 
-function formatDateKey(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function qqDramaLogFile(config = readConfig()) {
-  return path.join(qqDramaLogDir(config), `app-${formatDateKey()}.json`);
-}
-
 function storagePaths(
   config = readConfig(),
   accountProfileName = config.accountProfileName,
 ): QqDramaStoragePaths {
-  return {
-    runDataDir: qqDramaRunDataDir(config),
-    accountDir: qqDramaAccountDir(config, accountProfileName),
-    userDataDir: qqDramaUserDataDir(config, accountProfileName),
-    credentialStatePath: qqDramaCredentialStatePath(config, accountProfileName),
-    assetDownloadDir: qqDramaAssetDownloadDir(config, accountProfileName),
-    logDir: qqDramaLogDir(config),
-    logFilePath: qqDramaLogFile(config),
-  };
+  return accountRunPaths(qqDramaRunDataDir(config), accountProfileName);
 }
 
 function registerQqRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "qq-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -460,13 +398,6 @@ function ensureStorageDirectories(paths = storagePaths()) {
     paths.assetDownloadDir,
     paths.logDir,
   ]);
-}
-
-function findLatestLogPath(paths = storagePaths()) {
-  return findLatestFile(
-    paths.logDir,
-    (fileName) => /^app(?:-.+)?-\d{4}-\d{2}-\d{2}\.(?:log|jsonl)$/i.test(fileName),
-  );
 }
 
 async function importQqDramaRuntimePackage() {
@@ -634,6 +565,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
 }
 
 export function registerQqDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("qq-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({ platform: "qq-drama", controller: runtimeController, start: startRuntime, status });
   registerQqRuntimeAssetCleanup();
   scheduleQqCopyrightProofCleanup();
@@ -678,19 +610,7 @@ export function registerQqDramaPlatformHandlers() {
   ipcMain.handle(
     "qq-drama:config:open-storage-path",
     async (_event, key: keyof QqDramaStoragePaths | "configFilePath" | "latestLog") => {
-      const paths = storagePaths();
-      ensureStorageDirectories(paths);
-
-      if (key === "configFilePath") {
-        return openPathOrParent(configPath());
-      }
-      if (key === "latestLog") {
-        return openExistingPath(findLatestLogPath(paths));
-      }
-      if (key === "credentialStatePath" || key === "logFilePath") {
-        return openPathOrParent(paths[key]);
-      }
-      return openExistingPath(paths[key]);
+      return openStoragePath(storagePaths(), key, configPath());
     },
   );
 

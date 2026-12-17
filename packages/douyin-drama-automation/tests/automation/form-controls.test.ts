@@ -107,18 +107,30 @@ test("cleans unsupported punctuation from Douyin descriptions", () => {
   assert.doesNotMatch(cleaned, /[:：,…\s]/u);
 });
 
-test("fills an already-open Douyin series dialog", async () => {
+test("fills an already-open legacy Douyin series dialog", () =>
+  checkSeriesDialog("添加系列剧信息", true));
+
+test("opens the renamed Douyin series dialog and preserves its default update status", () =>
+  checkSeriesDialog("添加系列剧", false));
+
+async function checkSeriesDialog(dialogTitle: string, alreadyOpen: boolean) {
   const browser = await launchTestBrowser();
   const page = await browser.newPage();
   try {
     await page.setContent(`
-      <div role="dialog" class="arco-modal series-add-modal">
-        <div class="arco-modal-title">添加系列剧信息</div>
+      <button id="add-series" ${alreadyOpen ? "hidden" : ""}>点击添加系列剧信息</button>
+      <div role="dialog" class="arco-modal series-add-modal" ${alreadyOpen ? "" : "hidden"}>
+        <div class="arco-modal-title">${dialogTitle}</div>
         <div class="arco-form-item">
           <div id="series_drama_book_name">
             <input placeholder="请输入系列剧名">
           </div>
         </div>
+        ${dialogTitle === "添加系列剧" ? `
+          <div class="arco-form-item">系列更新状态
+            <label><input type="radio" name="status" value="1" checked>未完结</label>
+            <label><input type="radio" name="status" value="2" disabled>阶段性完结</label>
+          </div>` : ""}
         <div id="series_drama_type" class="arco-form-item">
           <label><input type="radio" value="1">季播剧</label>
           <label><input type="radio" value="2">衍生剧</label>
@@ -137,6 +149,7 @@ test("fills an already-open Douyin series dialog", async () => {
       </div>
       <script>
         const dialog = document.querySelector('[role=dialog]');
+        document.querySelector('#add-series').onclick = () => { dialog.hidden = false; };
         const upload = document.querySelector('input[type=file]');
         upload.addEventListener('change', () => {
           const item = document.createElement('div');
@@ -158,13 +171,16 @@ test("fills an already-open Douyin series dialog", async () => {
     });
 
     assert.equal(await page.getByPlaceholder("请输入系列剧名").inputValue(), title);
+    if (dialogTitle === "添加系列剧") {
+      assert.equal(await page.locator('input[name="status"][value="1"]').isChecked(), true);
+    }
     assert.equal(await page.locator("#series_drama_type input[value='1']").isChecked(), true);
     assert.equal(await page.locator("#series_abstract_input").inputValue(), summary.slice(0, 200));
     assert.equal(await page.locator("[role=dialog]").isVisible(), false);
   } finally {
     await browser.close();
   }
-});
+}
 
 test("locates the current Douyin short-play episode upload control", async () => {
   const browser = await launchTestBrowser();

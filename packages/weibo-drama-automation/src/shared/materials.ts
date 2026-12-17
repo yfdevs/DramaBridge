@@ -1,4 +1,4 @@
-import { walkFiles } from "@dramabridge/file-utils";
+import { assetPaths, walkFiles } from "@dramabridge/file-utils";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
@@ -59,8 +59,8 @@ export async function prepareWeiboMaterials(
   if (!posters[0]) throw new Error("WEIBO_DRAMA_COVER_MISSING: 未找到本剧封面或海报");
   const cover = await prepareImageForUpload({
     inputFile: posters[0].file,
-    outputDir: path.join(options.assetDownloadDir, String(task.accountTaskId), "cover"),
-    outputFileName: "weibo-cover.jpg",
+    outputDir: path.join(assetPaths(options.assetDownloadDir).tasks, String(task.accountTaskId), "covers"),
+    outputFileName: "cover.jpg",
     policy: {
       maxFileBytes: 9_900_000,
       targetFileBytes: 9_000_000,
@@ -86,9 +86,9 @@ export async function prepareWeiboMaterials(
           const prepared = await prepareImageForUpload({
             inputFile: file,
             outputDir: path.join(
-              options.assetDownloadDir!,
+              assetPaths(options.assetDownloadDir!).tasks,
               String(task.accountTaskId),
-              "ownership",
+              "copyright-proofs",
             ),
             outputFileName: `ownership-${index + 1}.jpg`,
             policy: {

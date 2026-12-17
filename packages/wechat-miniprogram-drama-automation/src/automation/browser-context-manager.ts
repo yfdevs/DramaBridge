@@ -1,6 +1,5 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import path from "node:path";
-import { writeJsonAtomic } from "@dramabridge/file-utils";
+import { accountProfilePaths } from "@dramabridge/file-utils";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import { mkdir } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
 import { resolveFromRoot, type ServiceConfig } from "../shared/config.js";
@@ -66,7 +65,7 @@ export class BrowserContextManager {
         videoAccountId: account.id,
         videoAccountName: account.name,
         contractSubject: account.contractSubject,
-        userDataDir: channel?.userDataDir ?? this.getUserDataDir(account.id),
+        userDataDir: channel?.userDataDir ?? this.accountPaths(account.id).userDataDir,
       };
     });
   }
@@ -98,7 +97,7 @@ export class BrowserContextManager {
         loginState,
         pageCount: pages.filter((page) => !page.isClosed()).length,
         activeUrl: activeUrl && activeUrl !== "about:blank" ? activeUrl : undefined,
-        userDataDir: channel?.userDataDir ?? this.getUserDataDir(account.id),
+        userDataDir: channel?.userDataDir ?? this.accountPaths(account.id).userDataDir,
       };
     });
   }
@@ -424,9 +423,7 @@ export class BrowserContextManager {
       throw new Error(`Unknown channelId: ${channelId}`);
     }
 
-    const accountDir = this.getAccountDir(channelId);
-    const userDataDir = this.getUserDataDir(channelId);
-    const stateFile = path.join(accountDir, "storage-state.json");
+    const { accountDir, userDataDir, credentialStatePath: stateFile } = this.accountPaths(channelId);
     await mkdir(accountDir, { recursive: true });
     await mkdir(userDataDir, { recursive: true });
     browserLogger.info("正在启动账号浏览器", {
@@ -436,6 +433,7 @@ export class BrowserContextManager {
     });
 
     const context = await launchPlatformBrowserContext(userDataDir, {
+      credentialStatePath: stateFile,
       headless: this.config.browser.headless,
       slowMo: this.config.browser.slowMo, // 让每一步操作人为变慢
       viewport: null,
@@ -540,16 +538,11 @@ export class BrowserContextManager {
     }, title).catch(() => undefined);
   }
 
-  private getAccountDir(channelId: string): string {
-    return resolveFromRoot(path.join(this.config.authRoot, encodeURIComponent(channelId)));
-  }
-
-  private getUserDataDir(channelId: string): string {
-    return path.join(this.getAccountDir(channelId), "chromium-profile");
+  private accountPaths(channelId: string) {
+    return accountProfilePaths(resolveFromRoot(this.config.authRoot), channelId);
   }
 
   private async writeStorageState(channel: ManagedChannel): Promise<void> {
-    const state = await channel.context.storageState();
-    await writeJsonAtomic(channel.stateFile, state);
+    await saveInstanceCredentials(channel.context, channel.stateFile);
   }
 }

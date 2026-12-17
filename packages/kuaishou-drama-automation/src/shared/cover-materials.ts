@@ -1,3 +1,4 @@
+import { assetPaths, coverPath, writeJsonAtomic } from "@dramabridge/file-utils";
 import {
   buildKuaishouCounterpartCoverPrompt,
   buildKuaishouTextlessVariantCoverPrompt,
@@ -5,7 +6,6 @@ import {
   kuaishouTextlessPromptVersion,
 } from "@dramabridge/platform-prompts";
 import { createHash } from "node:crypto";
-import { writeJsonAtomic } from "@dramabridge/file-utils";
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -123,12 +123,7 @@ async function prepareExistingCover(
   const outputRoot = options.assetDownloadDir?.trim();
   if (!outputRoot) throw new Error("KUAISHOU_DRAMA_COVER_OUTPUT_DIR_REQUIRED");
   const cacheKey = await normalizedCoverCacheKey(sourceFile, kind);
-  const output = path.join(
-    outputRoot,
-    "prepared-covers",
-    cacheKey,
-    coverDetails[kind].outputName,
-  );
+  const output = coverPath(path.join(assetPaths(outputRoot).covers, cacheKey), coverDetails[kind].target, coverDetails[kind].outputName);
   if (await isPreparedCover(output, kind)) {
     log(options, `[kuaishou-drama] reused prepared ${kind} cover: ${output}`);
     return output;
@@ -217,8 +212,8 @@ async function generateMissingCover(options: {
     prompt,
     textlessVariant: options.textlessVariant,
   });
-  const cacheDir = path.join(outputRoot, "ai-cover", cacheKey);
-  const output = path.join(cacheDir, coverDetails[options.kind].outputName);
+  const cacheDir = path.join(assetPaths(outputRoot).generatedCovers, cacheKey);
+  const output = coverPath(cacheDir, coverDetails[options.kind].target, coverDetails[options.kind].outputName);
   const metadataFile = path.join(cacheDir, "generation.json");
   if (await isUsableGeneratedCover({ output, metadataFile, cacheKey, kind: options.kind })) {
     log(options.runtime, `[kuaishou-drama] reused AI ${options.kind} cover cache: ${output}`);
@@ -327,7 +322,7 @@ export async function prepareKuaishouDramaCoverFiles(
     if (!cover) return undefined;
     if (!options.assetDownloadDir) throw new Error("KUAISHOU_DRAMA_ASSET_DOWNLOAD_DIR_REQUIRED");
     const key = createHash("sha256").update(cover.url).digest("hex");
-    const file = await downloadRemoteAsset(cover.url, { ...options, assetDownloadDir: path.join(options.assetDownloadDir, "uploaded-covers", key) }, key, `version ${version} ${kind} cover`);
+    const file = await downloadRemoteAsset(cover.url, { ...options, assetDownloadDir: path.join(assetPaths(options.assetDownloadDir).downloads, "covers", key) }, key, `version ${version} ${kind} cover`);
     return prepareExistingCover(file, kind, options);
   };
   const [uploadedDrama, uploadedEpisode] = await Promise.all([uploaded(1, "drama"), uploaded(1, "episode")]);

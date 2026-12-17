@@ -1,3 +1,4 @@
+import { accountProfilePaths, runPaths } from "@dramabridge/file-utils";
 import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
@@ -416,8 +417,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
         episodes: downloadedEpisodeVideos,
         queue: videoTranscodeQueue,
         cacheRootDir: path.join(
-          resolveFromAppRoot(settings.runDataDir),
-          "media-cache",
+          runPaths(resolveFromAppRoot(settings.runDataDir)).cacheDir,
           "video-transcodes",
         ),
         policy: {
@@ -527,11 +527,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
     const settings = this.options.getSettings()
     this.runtime = startWechatMiniProgramDirectUploadRuntime({
       settings,
-      userDataDir: path.join(
-        resolveFromAppRoot(settings.runDataDir),
-        "auth",
-        "baidu-direct-upload",
-      ),
+      userDataDir: accountProfilePaths(runPaths(resolveFromAppRoot(settings.runDataDir)).servicesDir, "baidu-direct-upload").userDataDir,
       onTaskInterrupted: (reason, taskId) => this.interruptActiveTask(reason, taskId),
     })
     return this.runtime
@@ -607,7 +603,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
       platform: "wechat-miniprogram-drama",
       scope: "baidu-direct-upload",
       context: { taskId: task.id, dramaName: task.dramaName },
-      logDir: path.join(resolveFromAppRoot(settings.runDataDir), "logs"),
+      logDir: runPaths(resolveFromAppRoot(settings.runDataDir)).logDir,
       retentionDays: Number.parseInt(settings.logRetentionDays ?? "3", 10) || 3,
     })
   }

@@ -307,6 +307,38 @@ function fixture(directory: string) {
   };
 }
 
+test("collection uses a bound channel's profile and proxy without importing other accounts", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "youtube-collection-"));
+  const f = fixture(directory);
+  t.after(async () => {
+    await f.manager.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const id = "b".repeat(32);
+  const profileId = "f".repeat(32);
+  const proxy = "http://127.0.0.1:7890";
+  f.setBrowserPath(process.execPath);
+  f.setProxy(proxy);
+  f.credentials.set(id, {
+    channelId: channel, profileId, source: "browser", savedAt: new Date().toISOString(),
+    browserExecutablePath: process.execPath, connectionKey: createHash("sha256").update(proxy).digest("hex"),
+  });
+  const bound = await f.manager.collectionLoginTarget(id);
+  assert.equal(bound.userDataDir, path.join(directory, profileId));
+  assert.equal(bound.url, "https://studio.youtube.com/channel/" + channel);
+  assert.deepEqual(bound.browser, { executablePath: process.execPath, proxy: { server: proxy } });
+  await assert.rejects(f.manager.collectionLoginTarget(profileId), /请填写频道对应的账号 ID/);
+  await assert.rejects(f.manager.collectionLoginTarget(".."), /无效/);
+  const local = await f.manager.collectionLoginTarget("自建账号/1");
+  assert.equal(local.userDataDir, path.join(directory, "accounts", encodeURIComponent("自建账号/1")));
+  assert.equal(local.url, undefined);
+  assert.deepEqual([...f.credentials.keys()], [id]);
+  assert.equal(f.savedLogins.size, 0);
+  assert.equal(f.launches.length, 0);
+  f.setProxy("");
+  await assert.rejects(f.manager.collectionLoginTarget(id), /代理设置已改变/);
+});
+
 test("a browser exiting during profile handover retries the original directory without deleting its login",async()=>{
  const directory=await mkdtemp(path.join(os.tmpdir(),"youtube-browser-handover-"));const f=fixture(directory);const id="e".repeat(32);
  try{

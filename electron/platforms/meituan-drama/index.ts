@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -217,7 +219,7 @@ function meituanCreationRunDataDir(config = readConfig()) {
 }
 
 function meituanCreationLogDir(config = readConfig()) {
-  return path.join(meituanCreationRunDataDir(config), "logs");
+  return runPaths(meituanCreationRunDataDir(config)).logDir;
 }
 
 function meituanPlatformLogger(scope = "runtime") {
@@ -229,23 +231,16 @@ function meituanPlatformLogger(scope = "runtime") {
   });
 }
 
-function formatDateKey(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
 function meituanCreationLogFile(config = readConfig()) {
-  return path.join(meituanCreationLogDir(config), `app-${formatDateKey()}.json`);
+  return runPaths(meituanCreationRunDataDir(config)).logFilePath;
 }
 
 function meituanCreationAuthRoot() {
-  return path.join(meituanCreationRunDataDir(), "auth");
+  return runPaths(meituanCreationRunDataDir()).authDir;
 }
 
 function meituanCreationAssetDownloadRoot() {
-  return path.join(meituanCreationRunDataDir(), "remote-upload-assets");
+  return runPaths(meituanCreationRunDataDir()).assetsDir;
 }
 
 function meituanCreationCopyrightProofRoot(accountDir: string) {
@@ -387,6 +382,8 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
 }
 
 export function registerMeituanCreationPlatformHandlers() {
+  registerCollectionAccountHandlers("meituan-drama", id =>
+    accountRunPaths(meituanCreationRunDataDir(), id));
   registerAccountControl({ platform: "meituan-drama", controller: runtimeController, start: startRuntime, status });
   scheduleMeituanCopyrightProofCleanup();
 

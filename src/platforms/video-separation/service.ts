@@ -1,3 +1,5 @@
+import type { separateVideos } from "@dramabridge/video-separation";
+
 export type DirectoryListing = {directory:string; parent:string; entries:{name:string;directory:boolean;path:string}[]};
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   try { return await window.ipcRenderer.invoke(channel, ...args); }
@@ -10,7 +12,7 @@ export const videoSeparation = {
   browse: (directory?: string): Promise<DirectoryListing> => invoke('video-separation:browse', directory),
   choose: (): Promise<string | null> => invoke('video-separation:choose'),
   scan: (directory: string): Promise<{directory: string; count: number}> => invoke('video-separation:scan', directory),
-  run: (directory: string, seconds: number, taskId: string, mergeAndSplit = true): Promise<{output: string; count: number}> => invoke('video-separation:run', directory, seconds, taskId, mergeAndSplit),
+  run: (directory: string, seconds: number, taskId: string, mergeAndSplit = true): ReturnType<typeof separateVideos> => invoke('video-separation:run', directory, seconds, taskId, mergeAndSplit),
   pause: (value: boolean) => invoke('video-separation:pause', value),
   subscribe: (callback: (value: {id: string; message: string}) => void) => {
     const listener = (_event: unknown, value: {id: string; message: string}) => callback(value);

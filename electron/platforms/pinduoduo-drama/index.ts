@@ -1,3 +1,6 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { configuredChrome } from "../shared/collection-login";
 import { app, BrowserWindow, dialog } from "electron";
 import { readFile } from "node:fs/promises";
 import { PINDUODUO_LOCAL_SOURCE_KEY, preparePinduoduoSourceImport } from "./source-import";
@@ -18,10 +21,9 @@ import {
   configureNativeChildWindow,
   directoryDefaultPath,
   ensureDirectories,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   platformWindowIconPath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
@@ -333,62 +335,12 @@ function pinduoduoDramaRunDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function encodedAccountProfileName(config = readConfig()) {
-  return encodeURIComponent(config.accountProfileName.trim() || "default");
-}
-
-function pinduoduoDramaAccountDir(config = readConfig()) {
-  return path.join(
-    pinduoduoDramaRunDataDir(config),
-    "auth",
-    "accounts",
-    encodedAccountProfileName(config),
-  );
-}
-
-function pinduoduoDramaUserDataDir(config = readConfig()) {
-  return path.join(pinduoduoDramaAccountDir(config), "chromium-profile");
-}
-
-function pinduoduoDramaCredentialStatePath(config = readConfig()) {
-  return path.join(pinduoduoDramaAccountDir(config), "storage-state.json");
-}
-
-function pinduoduoDramaLogDir(config = readConfig()) {
-  return path.join(pinduoduoDramaRunDataDir(config), "logs");
-}
-
-function formatDateKey(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function pinduoduoDramaLogFile(config = readConfig()) {
-  return path.join(pinduoduoDramaLogDir(config), `app-${formatDateKey()}.json`);
-}
-
 function storagePaths(config = readConfig()): PinduoduoDramaStoragePaths {
-  return {
-    runDataDir: pinduoduoDramaRunDataDir(config),
-    accountDir: pinduoduoDramaAccountDir(config),
-    userDataDir: pinduoduoDramaUserDataDir(config),
-    credentialStatePath: pinduoduoDramaCredentialStatePath(config),
-    logDir: pinduoduoDramaLogDir(config),
-    logFilePath: pinduoduoDramaLogFile(config),
-  };
+  return accountRunPaths(pinduoduoDramaRunDataDir(config), config.accountProfileName);
 }
 
 function ensureStorageDirectories(paths = storagePaths()) {
   ensureDirectories([paths.runDataDir, paths.accountDir, paths.userDataDir, paths.logDir]);
-}
-
-function findLatestLogPath(paths = storagePaths()) {
-  return findLatestFile(
-    paths.logDir,
-    (fileName) => /^app(?:-.+)?-\d{4}-\d{2}-\d{2}\.(?:log|jsonl)$/i.test(fileName),
-  );
 }
 
 async function defaultStoppedStatus(): Promise<PinduoduoDramaServiceStatus> {
@@ -511,8 +463,15 @@ async function startRuntime(selectedAccountIds: unknown): Promise<PinduoduoDrama
 }
 
 export function registerPinduoduoDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("pinduoduo-drama", id => {
+    const config = readConfig();
+    return {
+      ...storagePaths({ ...config, accountProfileName: id }),
+      browser: configuredChrome(config.browserExecutablePath),
+    };
+  });
   registerPinduoduoRepairHandlers({
-    outputRoot: () => storagePaths().runDataDir,
+    outputRoot: () => runPaths(storagePaths().runDataDir).outputDir,
   });
   ipcMain.handle("pinduoduo-drama:source:import-csv", async (event) => {
     const parent = BrowserWindow.fromWebContents(event.sender);
@@ -534,7 +493,12 @@ export function registerPinduoduoDramaPlatformHandlers() {
   });
   registerPinduoduoScriptAiHandlers(() => {
     const config = readConfig();
-    return { materialRoot: config.localEpisodeVideoRoot, outputRoot: config.runDataDir ? path.join(config.runDataDir, "script-ai-output") : "" };
+    const paths = runPaths(config.runDataDir);
+    return {
+      materialRoot: config.localEpisodeVideoRoot,
+      outputRoot: config.runDataDir ? path.join(paths.outputDir, "script-ai") : "",
+      logFilePath: paths.logFilePath,
+    };
   }, (fields, signal) => refreshRepairPlayback(fields, signal, phone => {
     const config = readConfig();
     return { userDataDir: storagePaths({ ...config, accountProfileName: phone }).userDataDir,
@@ -620,22 +584,7 @@ export function registerPinduoduoDramaPlatformHandlers() {
   ipcMain.handle(
     "pinduoduo-drama:config:open-storage-path",
     async (_event, key: keyof PinduoduoDramaStoragePaths | "configFilePath" | "latestLog") => {
-      const paths = storagePaths();
-      ensureStorageDirectories(paths);
-
-      if (key === "configFilePath") {
-        return openPathOrParent(configPath());
-      }
-
-      if (key === "latestLog") {
-        return openExistingPath(findLatestLogPath(paths));
-      }
-
-      if (key === "credentialStatePath" || key === "logFilePath") {
-        return openPathOrParent(paths[key]);
-      }
-
-      return openExistingPath(paths[key]);
+      return openStoragePath(storagePaths(), key, configPath());
     },
   );
 

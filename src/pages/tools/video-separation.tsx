@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { videoSeparation as service } from "@/platforms/video-separation/service";
-type Task = { id: string; directory: string; count: number; seconds: number; mergeAndSplit: boolean; status: string; output?: string };
+type Task = { id: string; directory: string; count: number; seconds: number; mergeAndSplit: boolean; status: string; methods?: string; output?: string };
 export function VideoSeparationPage() {
   const [tab, setTab] = useState("processing");
   const active = useWorkspacePageActive();
@@ -77,8 +77,16 @@ function VideoProcessingTasks() {
       for (const task of tasks.filter((t) => !t.output)) {
         update(task.id, { status: task.mergeAndSplit ? "合并与分割中…" : "检查与优化码率中…" });
         try {
+          const started = performance.now();
           const result = await service.run(task.directory, task.seconds, task.id, task.mergeAndSplit);
-          update(task.id, { output: result.output, status: `已完成，${result.count} 集` });
+          const elapsed = Math.ceil((performance.now() - started) / 1000);
+          const time = elapsed < 60 ? `${elapsed} 秒` : `${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒`;
+          const methods = result.stats && Object.entries({
+            [task.mergeAndSplit ? "直切" : "复制"]: result.stats.copied,
+            ...result.stats.encoded,
+            复用: result.stats.reused,
+          }).filter(([, count]) => count > 0).map(([name, count]) => `${name} ${count} 集`).join(" · ");
+          update(task.id, { output: result.output, status: `完成 ${result.count} 集 · ${time}`, methods });
         } catch (e) {
           update(task.id, { status: "失败：" + String(e) });
         }
@@ -133,8 +141,8 @@ function VideoProcessingTasks() {
                 <span className="sr-only">处理说明</span>
               </TooltipTrigger>
               <TooltipContent>
-                {mergeAndSplit ? "合并视频后按设定时长分割，末集不足时长则并入上一集，并校验码率。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
-                结果保存到同级新目录，保留原视频
+                {mergeAndSplit ? "按设定时长分割，末段不足一集时并入上一集。优先无损直切，需转码时自动尝试显卡加速，成片视频码率不低于 4 Mbps。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
+                结果保存到同级新目录，保留原视频。
               </TooltipContent>
             </Tooltip>
           </div>
@@ -191,6 +199,7 @@ function VideoProcessingTasks() {
               <TableCell>{t.mergeAndSplit ? t.seconds : "—"}</TableCell>
               <TableCell aria-live="polite">
                 <OverflowText>{t.status}</OverflowText>
+                {t.methods && <OverflowText className="text-xs text-muted-foreground">{t.methods}</OverflowText>}
               </TableCell>
               <TableCell>
                 {t.output ? (

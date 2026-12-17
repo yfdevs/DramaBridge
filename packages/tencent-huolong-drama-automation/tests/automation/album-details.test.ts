@@ -125,7 +125,7 @@ test("episode stills replace the unrelated netdisk poster, then the revised text
   assert.equal(await page.locator('[data-field-name="user_title"] input').inputValue(), task.playlet.title);
   assert.deepEqual(await page.locator('input[type="file"]').evaluateAll(nodes =>
     nodes.map(node => (node as HTMLInputElement).files?.[0]?.name)), [
-    "landscape-1920x1080.jpg", "portrait-770x1080.jpg", "ranking-2450x800.jpg", "card-1500x1200.jpg",
+    "cover-1920x1080.jpg", "cover-770x1080.jpg", "cover-2450x800.jpg", "cover-1500x1200.jpg",
   ]);
   await page.locator("textarea").clear();
   await page.locator("textarea").evaluate(input => input.setAttribute("maxlength", "8"));

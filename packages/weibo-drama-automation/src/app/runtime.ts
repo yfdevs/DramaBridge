@@ -1,6 +1,6 @@
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { Page } from "playwright";
-import { captureAutomationFailureDiagnostics } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, captureAutomationFailureDiagnostics } from "@dramabridge/automation-logging";
 import { isNonRetryableBaiduNetdiskResourceError } from "@dramabridge/media-assets";
 import {
   claimNextWeiboDramaTaskApi,
@@ -208,7 +208,7 @@ export async function startWeiboDramaRuntime(
                 workerId: task!.workerId,
                 attemptCount: task!.attemptCount,
                 failStage,
-                errorMessage: message,
+                errorMessage: withTaskFailureDiagnostics(message, error, failStage),
               }),
             ).catch((error) => errorLog(options, `微博失败回调失败：${String(error)}`));
         }

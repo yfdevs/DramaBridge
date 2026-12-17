@@ -3,7 +3,7 @@ import { prepareYoutubeAcceleration } from "./acceleration.js";
 import { YoutubeStdioApi } from "./stdio-api.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { access, cp, mkdir, rm, statfs } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, rm, rmdir, statfs } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 export { YoutubeBrowserSessions, studioChannelId, youtubeVideoEditUrl } from "./browser-session.js";
@@ -391,10 +391,11 @@ export class YoutubePythonRuntime {
     const abort = new AbortController();
     this.installationAbort = abort;
     let diskTimer: ReturnType<typeof setInterval> | undefined;
+    const cacheRoot = path.join(options.workingDirectory, "cache");
+    let scratch: string | undefined;
     const installEnv: NodeJS.ProcessEnv = {
       ...this.environment(options),
       UV_PYTHON_INSTALL_DIR: path.join(options.workingDirectory, "python-runtime"),
-      UV_CACHE_DIR: path.join(options.workingDirectory, "python-cache"),
       UV_NO_CONFIG: "1",
       UV_PYTHON_INSTALL_BIN: "0",
       UV_PYTHON_INSTALL_REGISTRY: "0",
@@ -509,6 +510,11 @@ export class YoutubePythonRuntime {
     };
     try {
       await mkdir(options.workingDirectory, { recursive: true });
+      // Isolate installer scratch space from resumable jobs and other installations.
+      await mkdir(cacheRoot, { recursive: true });
+      scratch = await mkdtemp(path.join(cacheRoot, "install-"));
+      installEnv.UV_CACHE_DIR = path.join(scratch, "uv");
+      installEnv.TMPDIR = installEnv.TEMP = installEnv.TMP = scratch;
       const checkSpace = async (minimum: number) => {
         const space = await statfs(options.workingDirectory);
         if (space.bavail * space.bsize < minimum)
@@ -604,12 +610,13 @@ export class YoutubePythonRuntime {
       clearInterval(diskTimer);
       this.installer = undefined;
       this.installationAbort = undefined;
-      await rm(path.join(options.workingDirectory, "python-cache"), {
+      if (scratch) await rm(scratch, {
         recursive: true,
         force: true,
         maxRetries: 3,
         retryDelay: 100,
       }).catch((error) => options.log(`安装缓存清理失败：${message(error)}`));
+      if (scratch) await rmdir(cacheRoot).catch(() => undefined);
     }
   }
 }

@@ -1,4 +1,4 @@
-import { createAutomationLogger, formatDateKey } from "@dramabridge/automation-logging";
+import { createAutomationLogger } from "@dramabridge/automation-logging";
 import { app, dialog, safeStorage, shell } from "electron";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -52,7 +52,7 @@ function repairVideoUrl(raw?: string) {
   return url.href;
 }
 
-export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materialRoot: string; outputRoot: string },
+export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materialRoot: string; outputRoot: string; logFilePath: string },
   refreshPlayback: (fields: Record<string, string>, signal: AbortSignal) => Promise<string>,
   discover: (ids: string[], signal: AbortSignal, visit: (video: Parameters<VisitRepairVideo>[0], refresh: () => Promise<string>, account: string) => Promise<boolean>, progress: (message: string) => void) => Promise<void>,
   repairTools: (task: { videoId: string; outputRoot: string }) => RepairTool[] = () => []) {
@@ -278,12 +278,12 @@ export function registerPinduoduoScriptAiHandlers(getDirectories: () => { materi
     if (active) throw new Error("已有 AI 任务正在运行");
     const ai = modelConfig(model);
     if (ai.source !== "workbuddy") throw new Error("请先在视频分析中选择并保存 WorkBuddy 内置模型");
-    const { outputRoot } = getDirectories();
+    const { outputRoot, logFilePath } = getDirectories();
     if (!path.isAbsolute(outputRoot)) throw new Error("请先设置运行数据目录");
     const controller = new AbortController();
     active = queueController = controller;
     queue = { running: true, accountIds, model: ai.model, once, message: "正在读取改剧表", completed: 0, failed: 0 };
-    const logger = createAutomationLogger({ platform: "pinduoduo-drama", scope: "repair", logFilePath: path.join(path.dirname(outputRoot), "logs", `app-${formatDateKey()}.json`) });
+    const logger = createAutomationLogger({ platform: "pinduoduo-drama", scope: "repair", logFilePath });
     logger.info("启动改剧分析", { once });
     const run = async () => {
       const table = await getPinduoduoRepairTable();

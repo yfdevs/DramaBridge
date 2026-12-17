@@ -20,6 +20,7 @@
     "@dramabridge/ai": "workspace:*",
     "@dramabridge/automation-logging": "workspace:*",
     "@dramabridge/browser-window": "workspace:*",
+    "@dramabridge/file-utils": "workspace:*",
     "@dramabridge/media-assets": "workspace:*",
     "@dramabridge/platform-prompts": "workspace:*",
     "playwright": "1.61.1",

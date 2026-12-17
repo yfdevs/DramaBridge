@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { normalizeFeishuPollSeconds } from "../../integrations/feishu/task-handlers";
 import { registerTiktokNetdiskHandlers, stopTiktokNetdiskTransfer } from "./netdisk";
 import { app } from "electron";
@@ -6,7 +8,6 @@ import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { formatDateKey } from "@dramabridge/automation-logging";
 import {
   assertGlobalDirectoriesConfigured,
   resolveGlobalPlatformDirectories,
@@ -157,28 +158,8 @@ function tiktokDramaCenterRunDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function tiktokDramaCenterUserDataDir() {
-  return path.join(tiktokDramaCenterRunDataDir(), "auth", "chromium-profile");
-}
-
-function tiktokDramaCenterCredentialStatePath() {
-  return path.join(tiktokDramaCenterRunDataDir(), "auth", "storage-state.json");
-}
-
-function tiktokDramaCenterSchemeFile() {
-  return path.join(tiktokDramaCenterRunDataDir(), "scheme.local.json");
-}
-
-function tiktokDramaCenterTempDir() {
-  return path.join(tiktokDramaCenterRunDataDir(), "tmp");
-}
-
 function tiktokDramaCenterLogDir() {
-  return path.join(tiktokDramaCenterRunDataDir(), "logs");
-}
-
-function tiktokDramaCenterLogFile() {
-  return path.join(tiktokDramaCenterLogDir(), `app-${formatDateKey()}.json`);
+  return runPaths(tiktokDramaCenterRunDataDir()).logDir;
 }
 
 async function defaultStoppedStatus(): Promise<TiktokDramaCenterServiceStatus> {
@@ -186,7 +167,7 @@ async function defaultStoppedStatus(): Promise<TiktokDramaCenterServiceStatus> {
     platform: "tiktok-drama",
     running: false,
     loginState: "unknown",
-    userDataDir: tiktokDramaCenterUserDataDir(),
+    userDataDir: accountRunPaths(tiktokDramaCenterRunDataDir()).userDataDir,
     pid: null,
   };
 }
@@ -213,13 +194,15 @@ async function startRuntime() {
   const config = readConfig();
   const operationDelayMs = Math.max(0, Number.parseFloat(config.operationDelaySeconds) || 0) * 1000;
   const { startTiktokDramaCenterRuntime } = await import("@dramabridge/tiktok-drama-automation");
+  const paths = runPaths(tiktokDramaCenterRunDataDir(config));
+  const account = accountRunPaths(paths.runDataDir);
   return startTiktokDramaCenterRuntime({
-    userDataDir: tiktokDramaCenterUserDataDir(),
-    credentialStatePath: tiktokDramaCenterCredentialStatePath(),
+    userDataDir: account.userDataDir,
+    credentialStatePath: account.credentialStatePath,
     config: {
-      logFile: tiktokDramaCenterLogFile(),
-      schemeFile: tiktokDramaCenterSchemeFile(),
-      tempDir: tiktokDramaCenterTempDir(),
+      logFile: paths.logFilePath,
+      schemeFile: path.join(paths.dataDir, "scheme.json"),
+      tempDir: paths.workDir,
       videoDir: config.localEpisodeVideoRoot,
       browser: {
         headless: config.headless === "true",
@@ -230,6 +213,7 @@ async function startRuntime() {
 }
 
 export function registerTiktokDramaCenterPlatformHandlers() {
+  registerCollectionAccountHandlers("tiktok-drama", id => accountRunPaths(tiktokDramaCenterRunDataDir(), id));
   registerTiktokNetdiskHandlers(readConfig);
   ipcMain.handle("tiktok-drama:config:get", () => ({
     config: readConfig(),

@@ -1,11 +1,11 @@
+import { accountRunPaths, writeJsonAtomic } from "@dramabridge/file-utils";
 import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
 import path from "node:path";
-import { writeJsonAtomic } from "@dramabridge/file-utils";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { mkdir } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
-import { resolveFromRoot } from "../shared/config.js";
+import { resolveFromRoot, resolveRunDataPath } from "../shared/config.js";
 import { minutesToMs } from "../shared/settings-value.js";
 import type { Config, TaskRunOptions } from "../shared/types.js";
 import { createLogger } from "../shared/logger.js";
@@ -14,7 +14,7 @@ import { loginQrCodeSelector } from "./constants.js";
 const authLogger = createLogger("auth");
 
 export async function launchContext(playletConfig: Config): Promise<BrowserContext> {
-  const userDataDir = resolveFromRoot(playletConfig.browser?.userDataDir ?? ".auth/weixin-miniprogram");
+  const userDataDir = resolveFromRoot(playletConfig.browser?.userDataDir ?? accountRunPaths(resolveRunDataPath()).userDataDir);
   await mkdir(userDataDir, { recursive: true });
 
   return launchPlatformBrowserContext(userDataDir, {

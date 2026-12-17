@@ -1,3 +1,4 @@
+import { assetPaths, coverPath } from "@dramabridge/file-utils";
 import {
   buildIqiyiLandscapeCoverPrompt,
   buildIqiyiCoverReviewPrompts,
@@ -252,8 +253,8 @@ async function generateLandscapeCover(
     .update(prompt)
     .digest("hex")
     .slice(0, 24);
-  const outputDir = path.join(options.assetDownloadDir, "ai-landscape-covers", cacheKey);
-  const output = path.join(outputDir, "iqiyi-landscape-1920x1080.jpg");
+  const outputDir = path.join(assetPaths(options.assetDownloadDir).generatedCovers, cacheKey);
+  const output = coverPath(outputDir, { width: 1920, height: 1080 }, "iqiyi-landscape-1920x1080.jpg");
   await mkdir(outputDir, { recursive: true });
   if (await access(output).then(() => true, () => false)) {
     log(options, `[iqiyi-drama] reused AI landscape cover cache: ${output}`);
@@ -335,7 +336,7 @@ export async function prepareIqiyiMaterials(
   if (!resourceName) throw new Error("IQIYI_DRAMA_ORIGINAL_TITLE_REQUIRED");
   if (!options.assetDownloadDir) throw new Error("爱奇艺素材下载目录未配置");
 
-  const taskDir = path.join(options.assetDownloadDir, "prepared", String(task.accountTaskId));
+  const taskDir = path.join(assetPaths(options.assetDownloadDir).tasks, String(task.accountTaskId));
   await mkdir(taskDir, { recursive: true });
   await validateLocalEpisodeVideos({
     localEpisodeVideoRoot: root,
@@ -362,7 +363,7 @@ export async function prepareIqiyiMaterials(
   await assertReadable(verticalSource, "竖版封面");
   const verticalCover = await writeJpegWithinLimit(
     verticalSource,
-    path.join(taskDir, "iqiyi-vertical-cover.jpg"),
+    path.join(taskDir, "cover-portrait.jpg"),
     1080,
     1440,
     iqiyiCoverMaximumBytes,
@@ -375,7 +376,7 @@ export async function prepareIqiyiMaterials(
   const horizontalCover = task.playlet.horizontalCoverFile
     ? await writeJpegWithinLimit(
       horizontalSource,
-      path.join(taskDir, "iqiyi-horizontal-cover.jpg"),
+      path.join(taskDir, "cover-landscape.jpg"),
       1920,
       1080,
       iqiyiCoverMaximumBytes,

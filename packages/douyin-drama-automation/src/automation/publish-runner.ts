@@ -1,3 +1,4 @@
+import { accountRunPaths } from "@dramabridge/file-utils";
 import { optimizeDouyinSummary } from "../shared/summary.js";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -319,7 +320,7 @@ async function uploadEpisodes(
   options: DouyinDramaRuntimeOptions,
   runAction: DouyinAutomationAction,
 ) {
-  const uploadRootDir = options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/douyin-drama/assets");
+  const uploadRootDir = options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "douyin-drama")).assetDownloadDir;
   await mkdir(uploadRootDir, { recursive: true });
   const prepared = await runAction(`准备剧集视频=${task.playlet.episodeCount}集`, () =>
     prepareEpisodeUploadFiles({

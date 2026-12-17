@@ -32,7 +32,7 @@ test("generates a 1440x1920 cover with crop margin and only reuses correctly siz
   try {
     const cover = await prepareTaobaoCollectionCover(task, metadata, options);
     assert.deepEqual(await readImageDimensions(cover), { width: 1440, height: 1920 });
-    assert.equal(path.basename(cover), "taobao-cover-1440x1920.jpg");
+    assert.equal(path.basename(cover), "cover-1440x1920.jpg");
     assert.equal(requests[0]?.size, "1440x1920");
     assert.match(requests[0]!.prompt, /3:4/);
     assert.equal(await prepareTaobaoCollectionCover(task, metadata, options), cover);

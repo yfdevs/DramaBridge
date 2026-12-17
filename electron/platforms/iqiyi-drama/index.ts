@@ -1,10 +1,11 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
 import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
-import path from "node:path";
 
 import {
   assertGlobalDirectoriesConfigured,
@@ -18,11 +19,10 @@ import { cleanupBaiduNetdiskPlayletAfterTaskSuccess, ensureBaiduNetdiskShareDown
 import {
   directoryDefaultPath,
   ensureDirectories,
-  findLatestFile,
   normalizePlatformRunDataDir,
   numberText,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -129,7 +129,7 @@ const defaultConfig: IqiyiDramaConfig = {
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
   closeFailedTaskPages: "false",
-  runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\iqiyi-drama" : ".drama-runs/iqiyi-drama"),
+  runDataDir: ".drama-runs/iqiyi-drama",
   logRetentionDays: "3",
 };
 
@@ -225,57 +225,17 @@ function runDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function encodedProfile(config = readConfig(), profile = config.accountProfileName) {
-  return encodeURIComponent(profile.trim() || "default");
-}
-
-function accountDir(config = readConfig(), profile = config.accountProfileName) {
-  return path.join(runDataDir(config), "auth", "accounts", encodedProfile(config, profile));
-}
-
-function userDataDir(config = readConfig(), profile = config.accountProfileName) {
-  return path.join(accountDir(config, profile), "chromium-profile");
-}
-
-function credentialStatePath(config = readConfig(), profile = config.accountProfileName) {
-  return path.join(accountDir(config, profile), "storage-state.json");
-}
-
-function assetDownloadDir(config = readConfig(), profile = config.accountProfileName) {
-  return path.join(runDataDir(config), "assets", encodedProfile(config, profile));
-}
-
-function logDir(config = readConfig()) {
-  return path.join(runDataDir(config), "logs");
-}
-
-function dateKey(date = new Date()) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
-}
-
 function storagePaths(
   config = readConfig(),
   profile = config.accountProfileName,
 ): IqiyiDramaStoragePaths {
-  return {
-    runDataDir: runDataDir(config),
-    accountDir: accountDir(config, profile),
-    userDataDir: userDataDir(config, profile),
-    credentialStatePath: credentialStatePath(config, profile),
-    assetDownloadDir: assetDownloadDir(config, profile),
-    logDir: logDir(config),
-    logFilePath: path.join(logDir(config), `app-${dateKey()}.json`),
-  };
+  return accountRunPaths(runDataDir(config), profile);
 }
 
 function registerIqiyiRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "iqiyi-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -289,13 +249,6 @@ function ensureStorageDirectories(paths = storagePaths()) {
     paths.assetDownloadDir,
     paths.logDir,
   ]);
-}
-
-function latestLog(paths = storagePaths()) {
-  return findLatestFile(
-    paths.logDir,
-    (fileName) => /^app(?:-.+)?-\d{4}-\d{2}-\d{2}\.(?:log|jsonl)$/i.test(fileName),
-  );
 }
 
 async function importRuntimePackage() {
@@ -434,6 +387,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
 }
 
 export function registerIqiyiDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("iqiyi-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({ platform: "iqiyi-drama", controller: runtimeController, start: startRuntime, status });
   registerIqiyiRuntimeAssetCleanup();
   ipcMain.handle("iqiyi-drama:config:get", () => ({
@@ -471,14 +425,7 @@ export function registerIqiyiDramaPlatformHandlers() {
   ipcMain.handle(
     "iqiyi-drama:config:open-storage-path",
     (_event, key: keyof IqiyiDramaStoragePaths | "configFilePath" | "latestLog") => {
-      const paths = storagePaths();
-      ensureStorageDirectories(paths);
-      if (key === "configFilePath") return openPathOrParent(getStore().path);
-      if (key === "latestLog") return openExistingPath(latestLog(paths));
-      if (key === "credentialStatePath" || key === "logFilePath") {
-        return openPathOrParent(paths[key]);
-      }
-      return openExistingPath(paths[key]);
+      return openStoragePath(storagePaths(), key, getStore().path);
     },
   );
   ipcMain.handle("iqiyi-drama:service:status", async () => ({ ...await status(), serviceAction: runtimeController.pendingAction }));

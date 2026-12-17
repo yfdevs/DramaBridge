@@ -63,7 +63,7 @@ const sections: ConfigSectionDefinition<WechatVideoConfig>[] = [
         key: "dataSyncDownloadDirectory",
         label: "文件保存目录",
         directory: true,
-        placeholder: "默认使用应用数据目录",
+        placeholder: "默认保存至运行目录下的 output/data-sync",
         description: "Excel、JSON 和 CSV 的保存位置",
       },
       {

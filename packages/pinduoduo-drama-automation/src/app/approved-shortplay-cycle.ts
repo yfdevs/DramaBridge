@@ -1,3 +1,4 @@
+import { withTaskFailureDiagnostics } from "@dramabridge/automation-logging";
 import { publishAllUploadedVideos } from "./publish-videos.js";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { assertPinduoduoDramaTitle, confirmPinduoduoDramaCreation } from "./create-drama-result.js";
@@ -661,7 +662,7 @@ async function processUploadRecord(
           },
         ).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
-          throw new Error(`第 ${batchIndex + 1}/${fileBatches.length} 批${message}`);
+          throw new Error(`第 ${batchIndex + 1}/${fileBatches.length} 批${message}`, { cause: error });
         });
 
         if (platformFailure.rejected) {
@@ -787,7 +788,7 @@ async function processUploadRecord(
       return false;
     }
     const errorMessage = error instanceof Error ? error.message : String(error);
-    await repository.markFailed(recordKey, stage, errorMessage);
+    await repository.markFailed(recordKey, stage, withTaskFailureDiagnostics(errorMessage, error, stage));
     log(options, "error", "runtime", "approved shortplay upload failed", {
       platformApplyId: record.platformApplyId,
       title: record.title,

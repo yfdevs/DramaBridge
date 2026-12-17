@@ -1,3 +1,4 @@
+import { runPaths } from "@dramabridge/file-utils";
 import { app, dialog, shell } from "electron";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -53,7 +54,7 @@ export function registerVideoCompressionHandlers() {
     if (effort !== "fast" && effort !== "smallest" && effort !== "balanced") throw new Error("请选择有效的压缩策略。");
     if (!state.items?.some(item => item.source)) throw new Error("请先添加可读取的视频。");
     const { runDataDir } = resolveGlobalPlatformDirectories("video-processing", {
-      runDataDir: process.platform === "win32" ? "D:\\.drama-runs\\video-processing" : path.join(app.getPath("userData"), ".drama-runs", "video-processing"),
+      runDataDir: ".drama-runs/video-processing",
       localMaterialRoot: app.getPath("downloads"),
     });
     const relative = path.relative(app.getAppPath(), runDataDir);
@@ -61,7 +62,7 @@ export function registerVideoCompressionHandlers() {
     const now = new Date();
     const pad = (value: number, length = 2) => String(value).padStart(length, "0");
     const folder = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}-${pad(now.getMilliseconds(), 3)}`;
-    const outputDirectory = path.join(runDataDir, effort === "balanced" ? "清晰压缩" : "无损压缩", folder);
+    const outputDirectory = path.join(runPaths(runDataDir).outputDir, effort === "balanced" ? "balanced" : "lossless", folder);
     const items = state.items;
     const current = new AbortController(); controller = current;
     state = { status: "running", items, targetBytes, outputDirectory, effort, message: "正在准备视频压缩" }; publish({});

@@ -1,3 +1,5 @@
+import { createLogger, currentVideoAccountId } from "../../shared/logger.js";
+import { accountRunPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import { existsSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
@@ -6,7 +8,6 @@ import { resolveRunDataPath } from "../../shared/config.js";
 import { getWechatMiniProgramRuntimeSettings } from "../../shared/runtime-settings.js";
 import { secondsSettingToMs } from "../../shared/settings-value.js";
 import { rootSelector } from "../constants.js";
-import { createLogger } from "../../shared/logger.js";
 
 const uploadLogger = createLogger("upload");
 
@@ -83,12 +84,13 @@ function remoteFileDirectoryName(value?: string): string {
       invalidRemoteDirectoryNameChars.has(char) || char.charCodeAt(0) <= 0x1f ? " " : char
     )).join("").replace(/\s+/g, " ").trim()
     : undefined;
-  return directoryName || defaultRemoteFileDirectoryName;
+  return directoryName && !/^\.+$/.test(directoryName) ? directoryName : defaultRemoteFileDirectoryName;
 }
 
 async function downloadRemoteFile(fileUrl: string, directoryName?: string): Promise<string> {
   const resolvedDirectoryName = remoteFileDirectoryName(directoryName);
-  const cacheKey = `${resolvedDirectoryName}\n${fileUrl}`;
+  const downloadDir = path.join(accountRunPaths(resolveRunDataPath(), currentVideoAccountId()).assetDownloadDir, resolvedDirectoryName);
+  const cacheKey = `${downloadDir}\n${fileUrl}`;
   const cached = remoteFilePromises.get(cacheKey);
   if (cached) return cached;
 
@@ -110,7 +112,6 @@ async function downloadRemoteFile(fileUrl: string, directoryName?: string): Prom
       const url = new URL(fileUrl);
       const contentType = response.headers.get("content-type");
       const fileName = remoteFileName(url, contentType);
-      const downloadDir = resolveRunDataPath("remote-upload-assets", resolvedDirectoryName);
       const target = path.join(downloadDir, fileName);
       const body = Buffer.from(await response.arrayBuffer());
       await mkdir(downloadDir, { recursive: true });

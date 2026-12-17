@@ -11,7 +11,7 @@ import {
   mingxingshuoContractSubject,
   normalizeContractSubject,
   resolveFromRoot,
-  resolveRunDataPath,
+  resolveRunCachePath,
 } from "./config.js";
 import { getWechatMiniProgramRuntimeSettings } from "./runtime-settings.js";
 import { booleanSetting } from "./settings-value.js";
@@ -111,7 +111,7 @@ export async function prepareWechatProductionProofMaterials(
   )
     ? await composeOwnershipMaterialsIntoTwo({
       files: ownershipFiles,
-      outputDir: resolveRunDataPath("production-proof-composites"),
+      outputDir: resolveRunCachePath("production-proof-composites"),
       resourceName: config.playlet.name,
     })
     : [];
@@ -126,7 +126,7 @@ export async function prepareWechatProductionProofMaterials(
 export async function cleanupWechatProductionProofMaterials(config: Config) {
   if (!booleanSetting(getWechatMiniProgramRuntimeSettings().mergeOwnershipMaterials)) return;
   const baseName = `${safeEpisodeFileBaseName(config.playlet.name)}-权属工程文件合成`;
-  const dir = resolveRunDataPath("production-proof-composites");
+  const dir = resolveRunCachePath("production-proof-composites");
   await Promise.all([
     rm(path.join(dir, `${baseName}1.jpg`), { force: true }),
     rm(path.join(dir, `${baseName}2.jpg`), { force: true }),

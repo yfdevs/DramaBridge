@@ -1,10 +1,11 @@
+import { createLogger, currentVideoAccountId } from "../../shared/logger.js";
+import { accountRunPaths } from "@dramabridge/file-utils";
 import type { Locator, Page } from "playwright";
 import {
   cleanupEpisodeUploadFiles,
   prepareEpisodeUploadFiles,
 } from "@dramabridge/media-assets";
 import { resolveRunDataPath } from "../../shared/config.js";
-import { createLogger } from "../../shared/logger.js";
 import { getWechatMiniProgramRuntimeSettings } from "../../shared/runtime-settings.js";
 import { integerSetting, secondsSettingToMs } from "../../shared/settings-value.js";
 import type { Config, PreparedEpisodeVideo } from "../../shared/types.js";
@@ -119,7 +120,7 @@ export async function uploadEpisodeVideosOnly(
   const prepared = await prepareEpisodeUploadFiles({
     localEpisodeVideoRoot: getWechatMiniProgramRuntimeSettings().localEpisodeVideoRoot,
     resourceName: input.resourceName,
-    uploadRootDir: resolveRunDataPath(),
+    uploadRootDir: accountRunPaths(resolveRunDataPath(), currentVideoAccountId()).assetDownloadDir,
     uploadBaseName: input.uploadBaseName,
     episodes: input.episodeVideos,
   });

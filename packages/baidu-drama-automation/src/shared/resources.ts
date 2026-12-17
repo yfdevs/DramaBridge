@@ -1,3 +1,4 @@
+import { accountRunPaths, assetPaths, coverPath } from "@dramabridge/file-utils";
 import {
   baiduAiCoverPromptVersion,
   buildBaiduCounterpartCoverPrompt,
@@ -209,7 +210,7 @@ async function prepareMaterialReferences(
   options: BaiduDramaRuntimeOptions,
 ) {
   const outputDir = path.join(
-    options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets"),
+    options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "baidu-drama")).assetDownloadDir,
     "material-upload",
     category,
   );
@@ -285,7 +286,7 @@ async function generateMissingBaiduCover(options: {
     .digest("hex")
     .slice(0, 24);
   const cacheDirectory = path.join(options.cacheDir, cacheKey);
-  const output = path.join(cacheDirectory, baiduCoverDetails[options.kind].outputName);
+  const output = coverPath(cacheDirectory, baiduCoverDetails[options.kind].target, baiduCoverDetails[options.kind].outputName);
   if (await isPreparedCover(output, options.kind)) {
     options.onLog?.(`[baidu-cover-ai] 复用 AI ${baiduCoverDetails[options.kind].label}封面：${output}`);
     return output;
@@ -412,7 +413,7 @@ export async function prepareBaiduDramaCoverVariants(options: {
   onLog?: (message: string) => void;
 }) {
   await rm(options.outputDir, { recursive: true, force: true });
-  const aiCacheDir = options.aiCacheDir ?? path.join(path.dirname(options.outputDir), "ai-cover-cache");
+  const aiCacheDir = options.aiCacheDir ?? assetPaths(path.dirname(options.outputDir)).generatedCovers;
   let landscapeSourceFile = options.landscapeSourceFile;
   let portraitSourceFile = options.portraitSourceFile;
   const needsAi = !landscapeSourceFile || !portraitSourceFile;
@@ -480,7 +481,7 @@ export async function prepareBaiduDramaCoverVariants(options: {
   const [landscape, portrait] = await Promise.all([
     prepareCroppedImageVariant({
       inputFile: landscapeSourceFile!,
-      outputFile: path.join(options.outputDir, "baidu-cover-landscape-1280x720.jpg"),
+      outputFile: coverPath(options.outputDir, BAIDU_DRAMA_LANDSCAPE_COVER_SIZE),
       ...BAIDU_DRAMA_LANDSCAPE_COVER_SIZE,
       jpegQuality: 92,
       maxFileBytes: 4_700_000,
@@ -488,7 +489,7 @@ export async function prepareBaiduDramaCoverVariants(options: {
     }),
     prepareCroppedImageVariant({
       inputFile: portraitSourceFile!,
-      outputFile: path.join(options.outputDir, "baidu-cover-portrait-1200x1600.jpg"),
+      outputFile: coverPath(options.outputDir, BAIDU_DRAMA_PORTRAIT_COVER_SIZE),
       ...BAIDU_DRAMA_PORTRAIT_COVER_SIZE,
       jpegQuality: 92,
       maxFileBytes: 4_700_000,
@@ -571,10 +572,7 @@ export async function prepareBaiduDramaResources(
       Math.abs((left.width! / left.height!) - (3 / 4))
       - Math.abs((right.width! / right.height!) - (3 / 4))
     ))[0];
-  const outputDir = path.join(
-    options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets"),
-    "poster-upload",
-  );
+  const outputDir = assetPaths(options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "baidu-drama")).assetDownloadDir).covers;
   const onResizeLog = (message: string) =>
     log(options, `[baidu-drama] ${message}`, undefined, "resources");
   const { landscape, portrait } = await prepareBaiduDramaCoverVariants({
@@ -583,10 +581,7 @@ export async function prepareBaiduDramaResources(
     portraitSourceFile: portraitSource?.file,
     title: task.playlet.title,
     outputDir,
-    aiCacheDir: path.join(
-      options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets"),
-      "ai-cover-cache",
-    ),
+    aiCacheDir: assetPaths(options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "baidu-drama")).assetDownloadDir).generatedCovers,
     aiImageModel: options.aiImageModel,
     aiCoverGenerationRetryAttempts: options.aiCoverGenerationRetryAttempts,
     createAiClient: options.createAiClient,

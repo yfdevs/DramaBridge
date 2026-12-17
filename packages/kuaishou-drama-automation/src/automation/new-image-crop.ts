@@ -1,3 +1,4 @@
+import { assetPaths, coverPath } from "@dramabridge/file-utils";
 import type { Locator, Page } from "playwright";
 import { prepareContainedImageVariant } from "@dramabridge/media-assets";
 import { createHash } from "node:crypto";
@@ -9,11 +10,12 @@ import type { KuaishouDramaRuntimeOptions } from "../shared/types.js";
 export async function prepareNewKuaishouCropImage(file: string, kind: "drama" | "episode", options: KuaishouDramaRuntimeOptions) {
   if (!options.assetDownloadDir) throw new Error("KUAISHOU_DRAMA_ASSET_DOWNLOAD_DIR_REQUIRED");
   const digest = createHash("sha256").update(await readFile(file)).update(`new-crop-contain-v1:${kind}`).digest("hex").slice(0, 24);
-  const directory = path.join(options.assetDownloadDir, "new-crop");
+  const directory = path.join(assetPaths(options.assetDownloadDir).covers, digest);
   await mkdir(directory, { recursive: true });
-  const outputFile = path.join(directory, `${digest}.jpg`);
+  const size = kind === "drama" ? { width: 672, height: 420 } : { width: 900, height: 1200 };
+  const outputFile = coverPath(directory, size);
   if (!(await stat(outputFile).catch(() => undefined))?.size) {
-    await prepareContainedImageVariant({ inputFile: file, outputFile, width: kind === "drama" ? 672 : 900, height: kind === "drama" ? 420 : 1200, maxFileBytes: 4_800_000, jpegQuality: 94 });
+    await prepareContainedImageVariant({ inputFile: file, outputFile, ...size, maxFileBytes: 4_800_000, jpegQuality: 94 });
   }
   return outputFile;
 }

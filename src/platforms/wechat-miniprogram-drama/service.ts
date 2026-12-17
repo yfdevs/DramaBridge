@@ -22,6 +22,7 @@ export type WechatMiniProgramConfig = {
   apiBaseUrl: string
   taskApiPrefix: string
   catalogApiBaseUrl: string
+  catalogMiniAppId: string
   localEpisodeVideoRoot: string
   closeFailedTaskPages: string
   runDataDir: string

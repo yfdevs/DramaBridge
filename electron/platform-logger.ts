@@ -1,7 +1,6 @@
-import path from "node:path";
+import { dailyLogFile } from "@dramabridge/file-utils";
 import {
   createAutomationLogger,
-  formatDateKey,
   type AutomationLogFields,
 } from "@dramabridge/automation-logging";
 
@@ -16,7 +15,7 @@ export function createElectronPlatformLogger(options: {
     platform: options.platform,
     scope: options.scope ?? "runtime",
     context: options.context,
-    logFilePath: path.join(options.logDir, `app-${formatDateKey()}.json`),
+    logFilePath: dailyLogFile(options.logDir),
     retentionDays: options.retentionDays ?? 3,
   });
 }

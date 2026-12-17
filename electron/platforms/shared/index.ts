@@ -6,7 +6,7 @@ import { createAsyncCache } from '../../core/async-cache'
 import { normalizeRuntimeDirectory } from './directory-path'
 
 export { RuntimeController } from './runtime-controller'
-export { ensureDirectories, findLatestFile, openExistingPath, openPathOrParent } from './storage'
+export { ensureDirectories, findLatestFile, latestPlatformLog, openExistingPath, openPathOrParent, openStoragePath } from './storage'
 export { numberText } from './config'
 
 export type PlatformMemoryStatus = {

@@ -24,6 +24,7 @@ function parseEpisodeStatuses(value: string): WechatMiniProgramCatalogEpisodeSta
 function readTask(row: WechatMiniProgramCatalogUploadTaskRow): WechatMiniProgramCatalogUploadTask {
   return {
     id: row.id,
+    miniAppId: row.miniAppId,
     dramaId: row.dramaId,
     wxDramaId: row.wxDramaId ?? undefined,
     dramaName: row.dramaName,
@@ -91,12 +92,13 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
     migrateWechatMiniProgramCatalogUploadTasks(this.database)
   }
 
-  list(): WechatMiniProgramCatalogUploadTask[] {
+  list(miniAppId: string): WechatMiniProgramCatalogUploadTask[] {
     const rows = this.database.prepare(`
       SELECT ${selectWechatMiniProgramCatalogUploadColumns}
       FROM wechat_miniprogram_catalog_upload_tasks
+      WHERE mini_app_id=@miniAppId
       ORDER BY drama_id DESC
-    `).all() as WechatMiniProgramCatalogUploadTaskRow[]
+    `).all({ miniAppId }) as WechatMiniProgramCatalogUploadTaskRow[]
     return rows.map(readTask)
   }
 
@@ -108,15 +110,17 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
     return row ? readTask(row) : null
   }
 
-  findByDramaId(dramaId: number): WechatMiniProgramCatalogUploadTask | null {
+  findByDramaId(dramaId: number, miniAppId: string): WechatMiniProgramCatalogUploadTask | null {
     const row = this.database.prepare(`
       SELECT ${selectWechatMiniProgramCatalogUploadColumns}
-      FROM wechat_miniprogram_catalog_upload_tasks WHERE drama_id=@dramaId
-    `).get({ dramaId }) as WechatMiniProgramCatalogUploadTaskRow | undefined
+      FROM wechat_miniprogram_catalog_upload_tasks
+      WHERE mini_app_id=@miniAppId AND drama_id=@dramaId
+    `).get({ miniAppId, dramaId }) as WechatMiniProgramCatalogUploadTaskRow | undefined
     return row ? readTask(row) : null
   }
 
   upsertDiscovered(input: {
+    miniAppId: string
     dramaId: number
     wxDramaId?: number
     dramaName: string
@@ -132,7 +136,7 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
     operationStatus?: string
     targetEpisodeCount: number
   }): WechatMiniProgramCatalogUploadTask {
-    const current = this.findByDramaId(input.dramaId)
+    const current = this.findByDramaId(input.dramaId, input.miniAppId)
     if (current) {
       const sourceAvailable = Boolean(input.baiduNetdiskUrl?.trim())
       const episodeStatuses = input.hasFirstFourEpisodes
@@ -202,14 +206,15 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
     return transaction()
   }
 
-  deleteByDramaIds(dramaIds: number[]): number {
+  deleteByDramaIds(miniAppId: string, dramaIds: number[]): number {
     const uniqueDramaIds = [...new Set(dramaIds)]
     if (uniqueDramaIds.length === 0) return 0
     const statement = this.database.prepare(`
-      DELETE FROM wechat_miniprogram_catalog_upload_tasks WHERE drama_id=@dramaId
+      DELETE FROM wechat_miniprogram_catalog_upload_tasks
+      WHERE mini_app_id=@miniAppId AND drama_id=@dramaId
     `)
     const transaction = this.database.transaction(() => uniqueDramaIds.reduce(
-      (deletedCount, dramaId) => deletedCount + statement.run({ dramaId }).changes,
+      (deletedCount, dramaId) => deletedCount + statement.run({ miniAppId, dramaId }).changes,
       0,
     ))
     return transaction()
@@ -257,14 +262,14 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
   private insertOrReplace(task: WechatMiniProgramCatalogUploadTask): void {
     this.database.prepare(`
       INSERT INTO wechat_miniprogram_catalog_upload_tasks (
-        id, drama_id, wx_drama_id, drama_name, drama_description, episode_count, baidu_netdisk_url,
+        id, mini_app_id, drama_id, wx_drama_id, drama_name, drama_description, episode_count, baidu_netdisk_url,
         has_first_four_episodes, has_cover, lifecycle_status, audit_status,
         expected_publish_status, actual_publish_status, operation_status,
         state, target_episode_count, uploaded_episode_count, episode_statuses_json,
         cover_status, cover_material_id, cover_file_name, cover_error, workflow_version,
         local_path, error, retry_count, created_at, updated_at, started_at, finished_at
       ) VALUES (
-        @id, @dramaId, @wxDramaId, @dramaName, @dramaDescription, @episodeCount, @baiduNetdiskUrl,
+        @id, @miniAppId, @dramaId, @wxDramaId, @dramaName, @dramaDescription, @episodeCount, @baiduNetdiskUrl,
         @hasFirstFourEpisodes, @hasCover, @lifecycleStatus, @auditStatus,
         @expectedPublishStatus, @actualPublishStatus, @operationStatus,
         @state, @targetEpisodeCount, @uploadedEpisodeCount, @episodeStatusesJson,
@@ -272,6 +277,7 @@ export class WechatMiniProgramCatalogUploadTaskRepository {
         @localPath, @error, @retryCount, @createdAt, @updatedAt, @startedAt, @finishedAt
       )
       ON CONFLICT(id) DO UPDATE SET
+        mini_app_id=excluded.mini_app_id, drama_id=excluded.drama_id,
         wx_drama_id=excluded.wx_drama_id, drama_name=excluded.drama_name,
         drama_description=excluded.drama_description,
         episode_count=excluded.episode_count, baidu_netdisk_url=excluded.baidu_netdisk_url,

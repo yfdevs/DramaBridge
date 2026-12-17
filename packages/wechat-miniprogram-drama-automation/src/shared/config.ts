@@ -1,3 +1,4 @@
+import { runPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import { getWechatMiniProgramRuntimeSettings } from "./runtime-settings.js";
 import { numberSetting, secondsSettingToMs } from "./settings-value.js";
@@ -47,6 +48,10 @@ export function resolveRunDataPath(...segments: string[]): string {
   return path.join(resolveFromRoot(runDataDir), ...segments);
 }
 
+export function resolveRunCachePath(...segments: string[]) {
+  return path.join(runPaths(resolveRunDataPath()).cacheDir, ...segments);
+}
+
 export interface ServiceConfig {
   videoAccounts: WechatMiniProgramAccount[];
   authRoot: string;
@@ -89,7 +94,7 @@ export async function loadServiceConfig(): Promise<ServiceConfig> {
   }
   return {
     videoAccounts,
-    authRoot: resolveRunDataPath("auth", "channels"),
+    authRoot: runPaths(resolveRunDataPath()).accountsDir,
     browser: {
       headless: serviceBrowserHeadless,
       slowMo: serviceBrowserSlowMo,

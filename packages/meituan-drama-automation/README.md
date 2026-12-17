@@ -12,7 +12,7 @@ https://czz.meituan.com/new/publishVideo
 
 ## 运行目录
 
-桌面端默认把美团创作平台运行数据保存到 `.drama-runs/meituan-drama`。浏览器真实登录态位于该目录下的 `auth/chromium-profile`，登录成功后还会写入调试快照 `auth/storage-state.json`。后续日志、缓存和临时文件也应继续放在该平台目录内，避免和其他平台混在一起。
+桌面端默认把美团创作平台运行数据保存到 `.drama-runs/meituan-drama`。浏览器真实登录态位于该目录下的 `auth/accounts/<账号ID>/chromium-profile`，登录成功后还会写入调试快照 `auth/accounts/<账号ID>/storage-state.json`。后续日志、缓存和临时文件也应继续放在该平台目录内，避免和其他平台混在一起。
 
 ## 后端任务 Schema
 

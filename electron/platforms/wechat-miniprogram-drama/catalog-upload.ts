@@ -1,3 +1,4 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
@@ -21,6 +22,10 @@ import type {
   WechatMiniProgramCatalogEpisodeStatus,
   WechatMiniProgramCatalogUploadTask,
 } from "../../storage/wechat-miniprogram-drama/catalog-upload-types"
+import {
+  WechatMiniProgramCatalogAdminClient,
+  type CatalogAdminAuthStatus,
+} from "./catalog-admin-client"
 import { catalogMaterialUploadUrl } from "./catalog-upload-request"
 import { catalogEpisodeDownloadSelection, prepareCatalogEpisodeUpload } from "./catalog-upload-materials"
 
@@ -30,9 +35,12 @@ const windowTitle = "剧目前四集与封面入库"
 const pageSize = 100
 const requestedEpisodeCount = 4
 const eligibleAuditStatus = 3
+const catalogAdminUsername = "admin"
+const catalogAdminPassword = "123456"
 
 type Settings = {
   catalogApiBaseUrl: string
+  catalogMiniAppId: string
   localEpisodeVideoRoot: string
   runDataDir: string
   logRetentionDays?: string
@@ -72,12 +80,6 @@ type MaterialView = {
   uploadStatus?: string
 }
 
-type ApiResponse<T> = {
-  code: number
-  message?: string
-  data: T
-}
-
 type DramaPage = {
   items: CatalogDrama[]
   page: number
@@ -87,6 +89,12 @@ type DramaPage = {
 }
 
 export type WechatMiniProgramCatalogUploadWorkspace = {
+  auth: CatalogAdminAuthStatus
+  miniApps: Array<{
+    appId: string
+    hosts: string[]
+  }>
+  selectedMiniAppId?: string
   queue: {
     running: boolean
     activeTaskId?: string
@@ -108,10 +116,6 @@ export type WechatMiniProgramCatalogUploadWorkspace = {
 
 function readableError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function apiUrl(baseUrl: string, pathname: string): URL {
-  return new URL(pathname, `${baseUrl.replace(/\/+$/, "")}/`)
 }
 
 function abortError(message: string): Error {
@@ -165,9 +169,26 @@ export class WechatMiniProgramCatalogUploadCoordinator {
   private workerPromise: Promise<void> | null = null
   private abortController: AbortController | null = null
   private window: BrowserWindow | null = null
+  private readonly adminClient: WechatMiniProgramCatalogAdminClient
+  private miniApps: Array<{ appId: string; hosts: string[] }> = []
+  private selectedMiniAppId = ""
 
-  constructor(private readonly options: { getSettings: () => Settings }) {
+  constructor(private readonly options: {
+    getSettings: () => Settings
+    setCatalogMiniAppId: (miniAppId: string) => void
+  }) {
     this.repository.recoverInterrupted()
+    this.adminClient = new WechatMiniProgramCatalogAdminClient({
+      getCredentials: () => {
+        const settings = this.options.getSettings()
+        return {
+          baseUrl: settings.catalogApiBaseUrl,
+          username: catalogAdminUsername,
+          password: catalogAdminPassword,
+        }
+      },
+    })
+    this.selectedMiniAppId = this.options.getSettings().catalogMiniAppId.trim()
   }
 
   registerHandlers(): void {
@@ -178,6 +199,17 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     ipcMain.handle(
       "wechat-miniprogram-drama:catalog-upload:workspace:get",
       () => this.workspace(),
+    )
+    ipcMain.handle("wechat-miniprogram-drama:catalog-upload:mini-apps:load", async () => {
+      await this.loadMiniApps()
+      return this.workspace()
+    })
+    ipcMain.handle(
+      "wechat-miniprogram-drama:catalog-upload:mini-app:select",
+      (_event, miniAppId: unknown) => {
+        this.selectMiniApp(miniAppId)
+        return this.workspace()
+      },
     )
     ipcMain.handle("wechat-miniprogram-drama:catalog-upload:queue:start", () => {
       this.startQueue()
@@ -202,6 +234,11 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     ipcMain.handle(
       "wechat-miniprogram-drama:catalog-upload:task:retry",
       (_event, id: string) => {
+        this.assertMiniAppSelected()
+        const task = this.repository.findById(id)
+        if (!task || task.miniAppId !== this.selectedMiniAppId) {
+          throw new Error("当前小程序下不存在该入库任务")
+        }
         this.repository.retry(id)
         this.startQueue()
         return this.workspace()
@@ -210,10 +247,11 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     ipcMain.handle(
       "wechat-miniprogram-drama:catalog-upload:tasks:retry",
       (_event, ids: string[]) => {
+        this.assertMiniAppSelected()
         if (!Array.isArray(ids)) throw new Error("批量重试参数无效")
         const requestedIds = new Set(ids.filter((id) => typeof id === "string"))
         const retryableIds = new Set(
-          this.repository.list()
+          this.repository.list(this.selectedMiniAppId)
             .filter((task) => (
               requestedIds.has(task.id)
               && ["failed", "interrupted"].includes(task.state)
@@ -231,6 +269,9 @@ export class WechatMiniProgramCatalogUploadCoordinator {
 
   workspace(): WechatMiniProgramCatalogUploadWorkspace {
     return {
+      auth: this.adminClient.status(),
+      miniApps: this.miniApps,
+      selectedMiniAppId: this.selectedMiniAppId || undefined,
       queue: {
         running: this.queueRunning,
         activeTaskId: this.activeTaskId,
@@ -246,7 +287,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
         lastSyncedAt: this.lastSyncedAt,
         error: this.syncError,
       },
-      tasks: this.repository.list(),
+      tasks: this.selectedMiniAppId ? this.repository.list(this.selectedMiniAppId) : [],
       databasePath: this.repository.databasePath,
     }
   }
@@ -263,14 +304,73 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     this.window = null
   }
 
+  private async loadMiniApps(): Promise<void> {
+    try {
+      const result = await this.adminClient.getJson<unknown>(
+        "/admin/v1/apps",
+        "读取可管理的小程序",
+      )
+      if (!Array.isArray(result)) throw new Error("小程序列表响应格式无效")
+      const miniApps = result.flatMap((item) => {
+        if (!item || typeof item !== "object") return []
+        const record = item as { appId?: unknown; hosts?: unknown }
+        if (typeof record.appId !== "string" || !record.appId.trim()) return []
+        return [{
+          appId: record.appId.trim(),
+          hosts: Array.isArray(record.hosts)
+            ? record.hosts.filter((host): host is string => typeof host === "string")
+            : [],
+        }]
+      })
+      this.miniApps = miniApps
+      if (
+        this.selectedMiniAppId
+        && !miniApps.some((miniApp) => miniApp.appId === this.selectedMiniAppId)
+      ) {
+        this.selectedMiniAppId = ""
+        this.options.setCatalogMiniAppId("")
+      }
+    } finally {
+      this.broadcast()
+    }
+  }
+
+  private selectMiniApp(value: unknown): void {
+    if (this.queueRunning || this.activeTaskId || this.syncing) {
+      throw new Error("入库任务正在运行，请结束当前任务后再切换小程序")
+    }
+    if (typeof value !== "string" || !value.trim()) throw new Error("请选择要管理的小程序")
+    const miniAppId = value.trim()
+    if (!this.miniApps.some((miniApp) => miniApp.appId === miniAppId)) {
+      throw new Error("所选小程序不在当前管理端账号的可用列表中")
+    }
+    if (miniAppId === this.selectedMiniAppId) return
+    this.options.setCatalogMiniAppId(miniAppId)
+    this.selectedMiniAppId = miniAppId
+    this.queueError = undefined
+    this.syncError = undefined
+    this.lastSyncedAt = undefined
+    this.syncCurrentPage = 0
+    this.syncTotalPages = undefined
+    this.syncedCount = 0
+    this.processedCount = 0
+    this.totalCount = 0
+    this.broadcast()
+  }
+
+  private assertMiniAppSelected(): void {
+    if (!this.selectedMiniAppId) throw new Error("请先选择要管理的小程序")
+  }
+
   private startQueue(): void {
     const settings = this.options.getSettings()
+    this.assertMiniAppSelected()
     if (!settings.localEpisodeVideoRoot.trim()) {
       throw new Error("请先在微信小程序配置中设置剧集视频根目录")
     }
     if (this.syncing) throw new Error("正在获取全部剧目，请等待同步完成后再开始处理")
     if (this.queueRunning) return
-    const queuedTasks = this.repository.list().filter(
+    const queuedTasks = this.repository.list(this.selectedMiniAppId).filter(
       (task) => task.state === "discovered",
     )
     if (queuedTasks.length === 0) {
@@ -293,7 +393,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
 
   private async runQueue(): Promise<void> {
     try {
-      const tasks = this.repository.list().filter(
+      const tasks = this.repository.list(this.selectedMiniAppId).filter(
         (task) => task.state === "discovered",
       )
       this.totalCount = tasks.length
@@ -321,6 +421,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
   }
 
   private async syncCatalog(): Promise<void> {
+    this.assertMiniAppSelected()
     if (this.queueRunning || this.activeTaskId) {
       throw new Error("前四集与封面队列正在处理，请暂停并等待当前剧目结束后再获取全部剧目")
     }
@@ -333,14 +434,14 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     this.broadcast()
     this.syncPromise = (async () => {
       try {
-        const firstPage = await this.fetchDramaPage(0)
+        const firstPage = await this.fetchDramaPage(0, this.selectedMiniAppId)
         this.syncTotalPages = Math.max(1, firstPage.totalPages)
         const dramas = [...firstPage.items]
         this.syncedCount = dramas.length
         this.broadcast()
         for (let page = 1; page < this.syncTotalPages; page += 1) {
           this.syncCurrentPage = page
-          const result = await this.fetchDramaPage(page)
+          const result = await this.fetchDramaPage(page, this.selectedMiniAppId)
           dramas.push(...result.items)
           this.syncedCount = dramas.length
           this.broadcast()
@@ -349,11 +450,12 @@ export class WechatMiniProgramCatalogUploadCoordinator {
         // page set directly so the desktop app does not maintain a second,
         // potentially divergent copy of the filtering rule.
         const eligibleDramaIds = new Set(dramas.map((drama) => drama.id))
-        const staleDramaIds = this.repository.list()
+        const staleDramaIds = this.repository.list(this.selectedMiniAppId)
           .filter((task) => !eligibleDramaIds.has(task.dramaId))
           .map((task) => task.dramaId)
-        const deletedCount = this.repository.deleteByDramaIds(staleDramaIds)
+        const deletedCount = this.repository.deleteByDramaIds(this.selectedMiniAppId, staleDramaIds)
         this.repository.upsertDiscoveredBatch(dramas.map((drama) => ({
+          miniAppId: this.selectedMiniAppId,
           dramaId: drama.id,
           wxDramaId: drama.wxDramaId ?? undefined,
           dramaName: drama.name,
@@ -407,7 +509,11 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       })
       this.broadcast()
       const settings = this.options.getSettings()
-      const existingMaterials = await this.fetchMaterials(task.dramaId, controller.signal)
+      const existingMaterials = await this.fetchMaterials(
+        task.dramaId,
+        task.miniAppId,
+        controller.signal,
+      )
       controller.signal.throwIfAborted()
       const expectedIndexes = Array.from({ length: targetEpisodeCount }, (_, index) => index + 1)
       let statuses: WechatMiniProgramCatalogEpisodeStatus[] = existingMaterials
@@ -469,7 +575,11 @@ export class WechatMiniProgramCatalogUploadCoordinator {
         let summary = task.dramaDescription?.trim()
         if (downloadCover && !summary && isAiPosterFallbackEnabled()) {
           try {
-            summary = catalogDramaDescription(await this.fetchDramaDetail(task.dramaId, controller.signal))
+            summary = catalogDramaDescription(await this.fetchDramaDetail(
+              task.dramaId,
+              task.miniAppId,
+              controller.signal,
+            ))
             if (summary) this.repository.update(task.id, { dramaDescription: summary })
           } catch (error) {
             controller.signal.throwIfAborted()
@@ -546,6 +656,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
         try {
           const uploaded = await this.uploadEpisode(
             task.dramaId,
+            task.miniAppId,
             episode.index,
             episode.file,
             controller.signal,
@@ -582,7 +693,12 @@ export class WechatMiniProgramCatalogUploadCoordinator {
 
       if (coverFile) {
         try {
-          const uploadedCover = await this.uploadCover(task.dramaId, coverFile, controller.signal)
+          const uploadedCover = await this.uploadCover(
+            task.dramaId,
+            task.miniAppId,
+            coverFile,
+            controller.signal,
+          )
           coverStatus = "uploaded"
           coverMaterialId = materialIdentifier(uploadedCover)
           coverFileName = uploadedCover.originalFilename
@@ -643,35 +759,35 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     }
   }
 
-  private async fetchDramaPage(page: number): Promise<DramaPage> {
-    const settings = this.options.getSettings()
-    const url = apiUrl(settings.catalogApiBaseUrl, "/admin/v1/dramas")
-    url.searchParams.set("auditStatus", String(eligibleAuditStatus))
-    url.searchParams.set("page", String(page))
-    url.searchParams.set("size", String(pageSize))
-    const response = await fetch(url, {
-      headers: {
-        accept: "application/json, text/plain, */*",
-        "x-operator": "",
-      },
+  private async fetchDramaPage(page: number, miniAppId: string): Promise<DramaPage> {
+    const query = new URLSearchParams({
+      auditStatus: String(eligibleAuditStatus),
+      page: String(page),
+      size: String(pageSize),
     })
-    return this.readApiResponse<DramaPage>(response, "读取剧列表失败")
+    return this.adminClient.getJson<DramaPage>(
+      `/admin/v1/dramas?${query.toString()}`,
+      "读取剧列表失败",
+      miniAppId,
+    )
   }
 
-  private async fetchDramaDetail(dramaId: number, signal: AbortSignal): Promise<CatalogDrama> {
-    const settings = this.options.getSettings()
-    const response = await fetch(apiUrl(settings.catalogApiBaseUrl, `/admin/v1/dramas/${dramaId}`), {
+  private async fetchDramaDetail(
+    dramaId: number,
+    miniAppId: string,
+    signal: AbortSignal,
+  ): Promise<CatalogDrama> {
+    return this.adminClient.getJson<CatalogDrama>(
+      `/admin/v1/dramas/${dramaId}`,
+      "读取剧目详情失败",
+      miniAppId,
       signal,
-      headers: {
-        accept: "application/json, text/plain, */*",
-        "x-operator": "",
-      },
-    })
-    return this.readApiResponse<CatalogDrama>(response, "读取剧目详情失败")
+    )
   }
 
   private async uploadEpisode(
     dramaId: number,
+    miniAppId: string,
     episodeNo: number,
     file: string,
     signal: AbortSignal,
@@ -679,7 +795,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     const settings = this.options.getSettings()
     file = await prepareCatalogEpisodeUpload(
       file,
-      path.join(resolveFromAppRoot(settings.runDataDir), "assets", "catalog-mp4"),
+      path.join(accountRunPaths(resolveFromAppRoot(settings.runDataDir)).assetDownloadDir, "catalog-mp4"),
       signal,
       (message) => this.logger().info(message, { dramaId, episodeNo }),
     )
@@ -687,18 +803,26 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       materialType: "EPISODE_VIDEO",
       episodeNo,
     })
-    const form = new FormData()
-    form.append("file", await openAsBlob(file, { type: videoContentType(file) }), path.basename(file))
-    const response = await fetch(url, {
-      method: "POST",
+    return this.adminClient.postForm<MaterialView>(
+      `${url.pathname}${url.search}`,
+      async () => {
+        const form = new FormData()
+        form.append(
+          "file",
+          await openAsBlob(file, { type: videoContentType(file) }),
+          path.basename(file),
+        )
+        return form
+      },
+      `第${episodeNo}集上传失败`,
+      miniAppId,
       signal,
-      body: form,
-    })
-    return this.readApiResponse<MaterialView>(response, `第${episodeNo}集上传失败`)
+    )
   }
 
   private async uploadCover(
     dramaId: number,
+    miniAppId: string,
     file: string,
     signal: AbortSignal,
   ): Promise<MaterialView> {
@@ -706,43 +830,34 @@ export class WechatMiniProgramCatalogUploadCoordinator {
     const url = catalogMaterialUploadUrl(settings.catalogApiBaseUrl, dramaId, {
       materialType: "DRAMA_COVER",
     })
-    const form = new FormData()
-    form.append("file", await openAsBlob(file, { type: imageContentType(file) }), path.basename(file))
-    const response = await fetch(url, {
-      method: "POST",
-      signal,
-      body: form,
-    })
-    return this.readApiResponse<MaterialView>(response, "剧目封面上传失败")
-  }
-
-  private async fetchMaterials(dramaId: number, signal: AbortSignal): Promise<MaterialView[]> {
-    const settings = this.options.getSettings()
-    const response = await fetch(apiUrl(
-      settings.catalogApiBaseUrl,
-      `/admin/v1/dramas/${dramaId}/materials`,
-    ), {
-      signal,
-      headers: {
-        accept: "application/json, text/plain, */*",
-        "x-operator": "",
+    return this.adminClient.postForm<MaterialView>(
+      `${url.pathname}${url.search}`,
+      async () => {
+        const form = new FormData()
+        form.append(
+          "file",
+          await openAsBlob(file, { type: imageContentType(file) }),
+          path.basename(file),
+        )
+        return form
       },
-    })
-    return this.readApiResponse<MaterialView[]>(response, "读取已入库素材失败")
+      "剧目封面上传失败",
+      miniAppId,
+      signal,
+    )
   }
 
-  private async readApiResponse<T>(response: Response, action: string): Promise<T> {
-    const text = await response.text()
-    let payload: ApiResponse<T> | undefined
-    try {
-      payload = JSON.parse(text) as ApiResponse<T>
-    } catch {
-      throw new Error(`${action}：HTTP ${response.status}，接口未返回 JSON`)
-    }
-    if (!response.ok || payload.code !== 0) {
-      throw new Error(`${action}：${payload.message || `HTTP ${response.status}`}`)
-    }
-    return payload.data
+  private async fetchMaterials(
+    dramaId: number,
+    miniAppId: string,
+    signal: AbortSignal,
+  ): Promise<MaterialView[]> {
+    return this.adminClient.getJson<MaterialView[]>(
+      `/admin/v1/dramas/${dramaId}/materials`,
+      "读取已入库素材失败",
+      miniAppId,
+      signal,
+    )
   }
 
   private openWindow(): void {
@@ -796,7 +911,7 @@ export class WechatMiniProgramCatalogUploadCoordinator {
       platform: "wechat-miniprogram-drama",
       scope: "catalog-first-episodes",
       context: task ? { taskId: task.id, dramaId: task.dramaId, dramaName: task.dramaName } : undefined,
-      logDir: path.join(resolveFromAppRoot(settings.runDataDir), "logs"),
+      logDir: runPaths(resolveFromAppRoot(settings.runDataDir)).logDir,
       retentionDays: Number.parseInt(settings.logRetentionDays ?? "3", 10) || 3,
     })
   }

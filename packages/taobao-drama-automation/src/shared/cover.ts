@@ -1,3 +1,4 @@
+import { assetPaths, coverPath } from "@dramabridge/file-utils";
 import { buildTaobaoCollectionCoverPrompt, taobaoCoverPromptVersion } from "@dramabridge/platform-prompts";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -29,7 +30,7 @@ export async function prepareTaobaoCollectionCover(
 ) {
   if (!options.aiClientFactory) throw new Error("TAOBAO_DRAMA_AI_CLIENT_REQUIRED");
   if (!options.aiImageModel?.trim()) throw new Error("DRAMA_AI_IMAGE_MODEL_REQUIRED");
-  const sourceDir = path.join(options.assetDownloadDir?.trim() || os.tmpdir(), "taobao-cover-source", task.id);
+  const sourceDir = path.join(assetPaths(options.assetDownloadDir?.trim() || os.tmpdir()).downloads, "covers", task.id);
   const sourceFile = task.sourceCoverFile
     ?? (task.sourceCoverUrl ? await downloadSourceCover(task.sourceCoverUrl, sourceDir) : undefined)
     ?? await findTaobaoSourcePoster(task, options);
@@ -43,12 +44,11 @@ export async function prepareTaobaoCollectionCover(
     .digest("hex")
     .slice(0, 24);
   const outputDir = path.join(
-    options.assetDownloadDir?.trim() || os.tmpdir(),
-    "generated-covers",
+    assetPaths(options.assetDownloadDir?.trim() || os.tmpdir()).generatedCovers,
     cacheKey,
   );
   const size = `${TAOBAO_DRAMA_COVER_WIDTH}x${TAOBAO_DRAMA_COVER_HEIGHT}`;
-  const output = path.join(outputDir, `taobao-cover-${size}.jpg`);
+  const output = coverPath(outputDir, { width: TAOBAO_DRAMA_COVER_WIDTH, height: TAOBAO_DRAMA_COVER_HEIGHT }, `taobao-cover-${size}.jpg`);
   const cachedDimensions = await readImageDimensions(output).catch(() => undefined);
   if (cachedDimensions?.width === TAOBAO_DRAMA_COVER_WIDTH && cachedDimensions.height === TAOBAO_DRAMA_COVER_HEIGHT) {
     return output;

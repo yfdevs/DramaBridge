@@ -1,8 +1,8 @@
+import { runPaths } from "@dramabridge/file-utils";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import {
   createAutomationLogger,
-  formatDateKey,
   type AutomationLogFields,
   type AutomationLogLevel,
 } from "@dramabridge/automation-logging";
@@ -30,7 +30,7 @@ const logContextStorage = new AsyncLocalStorage<LogContext>();
 function logFilePath() {
   const configured = getWechatMiniProgramRuntimeSettings().runDataDir || ".drama-runs/wechat-miniprogram-drama";
   const runDataDir = path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
-  return path.join(runDataDir, "logs", `app-${formatDateKey()}.json`);
+  return runPaths(runDataDir).logFilePath;
 }
 
 function contextFields(context = logContextStorage.getStore() ?? {}) {
@@ -59,6 +59,10 @@ function write(
   fields?: LogFields,
 ) {
   loggerFor(scope)[level](message, fields);
+}
+
+export function currentVideoAccountId() {
+  return logContextStorage.getStore()?.videoAccountId;
 }
 
 export function runWithLogContext<T>(context: LogContext, action: () => T): T {

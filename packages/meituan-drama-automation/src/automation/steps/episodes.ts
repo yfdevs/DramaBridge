@@ -1,6 +1,6 @@
-import { writeJsonAtomic } from "@dramabridge/file-utils";
-import { mkdir, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { captureAutomationFailureDiagnostics } from "@dramabridge/automation-logging";
+import { stat, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import type { Locator, Page } from "playwright";
 import {
   findRequiredLocalEpisodeVideos,
@@ -191,15 +191,6 @@ async function saveVideoUploadStartDiagnostics(options: {
   } = options;
   if (!runtimeOptions.logFilePath) return null;
 
-  const taskSegment = String(task.accountTaskId).replace(/[^a-zA-Z0-9_-]/g, "_");
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const diagnosticDir = join(
-    dirname(runtimeOptions.logFilePath),
-    "diagnostics",
-    `${taskSegment}-${timestamp}`,
-  );
-  await mkdir(diagnosticDir, { recursive: true });
-
   const allFileInputs = await page
     .locator('input[type="file"]')
     .evaluateAll((elements: HTMLInputElement[]) => elements.map((element) => {
@@ -243,10 +234,19 @@ async function saveVideoUploadStartDiagnostics(options: {
     videoFiles: videoFileDetails,
   };
 
+  const diagnostic = await captureAutomationFailureDiagnostics({
+    platform: "meituan-drama",
+    page,
+    error: lastError ?? new Error("美团视频上传未启动"),
+    stage: "UPLOAD_FILE",
+    task: { accountTaskId: task.accountTaskId, accountId: runtimeOptions.meituanAccountId },
+    logFilePath: runtimeOptions.logFilePath,
+    details: record,
+  });
+  if (!diagnostic) return null;
+  const diagnosticDir = diagnostic.directory;
   await Promise.all([
-    writeJsonAtomic(join(diagnosticDir, "details.json"), record),
     writeFile(join(diagnosticDir, "upload-area.html"), uploadAreaHtml, "utf8"),
-    page.screenshot({ path: join(diagnosticDir, "page.png"), fullPage: true }),
     page.locator(".mtd-upload-dragger").first().screenshot({
       path: join(diagnosticDir, "upload-area.png"),
     }),

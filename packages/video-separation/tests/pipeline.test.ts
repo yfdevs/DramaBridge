@@ -8,6 +8,7 @@ import test from "node:test";
 import { resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
 import { segmentPlan, separateVideos } from "../src/index.js";
 import { encodeMinimumBitrate, probeVideo, verifyVideo } from "../src/pipeline.js";
+import { createEncoderSelector, type EncoderSelector } from "../src/encoder.js";
 
 const quiet = () => {};
 function ffmpeg(args: string[]) {
@@ -30,6 +31,242 @@ function color(file: string, duration: number, value = "red", size = "160x240", 
     "-c:v", "libx264", ...(audioDuration === undefined ? [] : ["-c:a", "aac"]), file]);
 }
 const episode = (directory: string, index = 1) => path.join(directory, `第${index}集.mp4`);
+
+function highBitrate(file: string, picture: string, duration: number, gop: number, frequency = 440, bFrames = 3) {
+  ffmpeg(["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", `sine=frequency=${frequency}:duration=${duration}:sample_rate=48000`,
+    "-c:v", "libx264", "-g", String(gop), "-sc_threshold", "0", "-bf", String(bFrames), "-b:v", "5000k", "-maxrate", "5000k",
+    "-minrate", "5000k", "-bufsize", "5000k", "-x264-params", "nal-hrd=vbr:filler=1:vbv-init=1", "-c:a", "aac", file]);
+}
+
+function frameHashes(file: string) {
+  return ffmpeg(["-i", file, "-map", "0:v:0", "-f", "framemd5", "pipe:1"]).toString()
+    .split(/\r?\n/).filter(row => row.startsWith("0,")).map(row => row.split(",").at(-1)!.trim());
+}
+
+function tone(file: string, start: number) {
+  const pcm = ffmpeg(["-ss", String(start), "-i", file, "-t", "0.2", "-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "pipe:1"]);
+  let rises = 0;
+  for (let offset = 4; offset < pcm.length; offset += 4) {
+    if (pcm.readFloatLE(offset - 4) < 0 && pcm.readFloatLE(offset) >= 0) rises++;
+  }
+  return rises / 0.2;
+}
+
+test("aligned high-bitrate cuts preserve every B-frame across joins and fold in the tail without a merged file", async t => {
+  const { root } = await fixture(t);
+  const source = path.join(root, "片源 ' A");
+  await mkdir(source);
+  highBitrate(episode(source), "testsrc2=s=160x240:r=25:d=3", 3, 25);
+  highBitrate(episode(source, 2), "testsrc2=s=160x240:r=25:d=4,hflip", 4, 25, 880);
+  const logs: string[] = [];
+  const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  assert.equal(result.count, 3);
+  assert.deepEqual(result.stats, { copied: 3, reused: 0, encoded: {} });
+  assert.equal(logs.filter(message => message === "关键帧直切完成").length, 3, logs.join(", "));
+  assert.ok(!logs.includes("成品码率校验"), "no encoder should run");
+  await assert.rejects(access(path.join(result.output, ".video-separation-cache", "merged.mp4")));
+  const actual = [1, 2, 3].map(i => frameHashes(episode(result.output, i)));
+  assert.deepEqual(actual.map(frames => frames.length), [50, 50, 75]);
+  assert.deepEqual(actual.flat(), [...frameHashes(episode(source)), ...frameHashes(episode(source, 2))]);
+  assert.ok(Math.abs(tone(episode(result.output, 2), 0.4) - 440) < 10);
+  assert.ok(Math.abs(tone(episode(result.output, 2), 1.4) - 880) < 10);
+});
+
+test("an intact partial GOP may end a copy but cannot start the next one", async t => {
+  const { source } = await fixture(t);
+  highBitrate(episode(source), "testsrc2=s=160x240:r=25:d=4", 4, 100, 440, 0);
+  const copied: string[] = [], encoded: string[] = [];
+  const { output, stats } = await separateVideos(source, 2, quiet, (message, data) => {
+    if (message === "关键帧直切完成") copied.push(path.basename(String(data?.output)));
+    if (message === "成品码率校验") encoded.push(path.basename(String(data?.output)));
+  });
+  assert.deepEqual(copied, ["第1集.partial.mp4"]);
+  assert.deepEqual(encoded, ["第2集.partial.mp4"]);
+  assert.deepEqual(stats, { copied: 1, reused: 0, encoded: { CPU: 1 } });
+  assert.deepEqual(frameHashes(episode(output)), frameHashes(episode(source)).slice(0, 50));
+});
+
+test("a high average bitrate never lets a low-bitrate static segment bypass the output minimum", async t => {
+  const { source } = await fixture(t);
+  ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=960x540:r=25:d=2[m];color=c=black:s=960x540:r=25:d=2[s];[m][s]concat=n=2:v=1:a=0",
+    "-c:v", "libx264", "-crf", "1", "-preset", "ultrafast", "-g", "50", "-sc_threshold", "0", episode(source)]);
+  assert.ok((await probeVideo(episode(source))).bitrate >= 4_000_000);
+  const logs: string[] = [];
+  const { output } = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  assert.ok(logs.includes("关键帧直切完成"));
+  assert.ok(logs.includes("直切校验未通过，改用精确转码"));
+  assert.equal(logs.filter(message => message === "成品码率校验").length, 1);
+  await verifyVideo(episode(output, 2), 2, quiet, { minimumBitrate: 4_000_000, expectedFrames: 50 });
+});
+
+test("a cut between keyframes keeps the requested first picture and does not include pre-roll", async t => {
+  const { source } = await fixture(t);
+  highBitrate(episode(source), "color=c=red:s=160x240:r=25:d=2[r];color=c=blue:s=160x240:r=25:d=3[b];[r][b]concat=n=2:v=1:a=0", 5, 250);
+  const logs: string[] = [];
+  const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  assert.equal(result.count, 2);
+  assert.ok(!logs.includes("关键帧直切完成"));
+  assert.ok(!logs.includes("合并结果就绪"));
+  const second = episode(result.output, 2);
+  const pixel = ffmpeg(["-i", second, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+  assert.ok(pixel[2] > 200 && pixel[0] < 30);
+  await verifyVideo(second, 3, quiet, { minimumBitrate: 4_000_000, expectedFrames: 75, requireAudio: true });
+});
+
+test("fractional frame cuts round on the whole timeline and preserve the exact total frame count", async t => {
+  const { source } = await fixture(t);
+  for (let i = 1; i <= 2; i++) color(episode(source, i), 13, i === 1 ? "red" : "blue", "160x240", 30000 / 1001, 13);
+  const inputFrames = (await probeVideo(episode(source))).frames * 2;
+  const messages: string[] = [];
+  const { count, output } = await separateVideos(source, 5, quiet, message => { messages.push(message); });
+  assert.equal(count, 5);
+  assert.ok(!messages.includes("合并结果就绪"));
+  let frames = 0;
+  for (let index = 1; index <= count; index++) {
+    const info = await probeVideo(episode(output, index));
+    frames += info.frames;
+    if (index < count) assert.equal(frames, Math.round(5 * index * 30000 / 1001));
+    assert.ok(Math.abs(info.duration - info.audioDuration) < 0.04);
+  }
+  assert.equal(frames, inputFrames);
+});
+
+test("a late cut on an offset timeline seeks before decoding and keeps its matching audio", async t => {
+  const { root, source } = await fixture(t);
+  const file = episode(source), output = path.join(root, "later.mp4");
+  ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=160x240:r=25:d=8[r];color=c=blue:s=160x240:r=25:d=2[b];[r][b]concat=n=2:v=1:a=0",
+    "-f", "lavfi", "-i", "sine=frequency=440:d=8[a];sine=frequency=880:d=2[b];[a][b]concat=n=2:v=0:a=1",
+    "-c:v", "libx264", "-g", "25", "-c:a", "aac", "-output_ts_offset", "0.021", file]);
+  const info = await probeVideo(file);
+  assert.ok(info.start > 0);
+  const args: string[][] = [];
+  await encodeMinimumBitrate(file, output, 8, 2, (message, details) => {
+    if (message === "FFmpeg 开始") args.push(details!.args as string[]);
+  }, quiet, { source: info });
+  const seek = args[0].indexOf("-ss");
+  assert.ok(seek >= 0 && seek < args[0].indexOf("-i"));
+  assert.ok(Number(args[0][seek + 1]) >= 6);
+  const pixel = ffmpeg(["-i", output, "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+  assert.ok(pixel[2] > 200 && pixel[0] < 30);
+  assert.ok(Math.abs(tone(output, 0.4) - 880) < 10);
+});
+
+test("AAC priming on a single long source is scanned once and offset-aware keyframes cut without a second merge", async t => {
+  const { source, root } = await fixture(t);
+  const raw = path.join(root, "raw.mp4"), file = episode(source);
+  highBitrate(raw, "testsrc2=s=160x240:r=30:d=6", 6, 30);
+  ffmpeg(["-i", raw, "-map", "0", "-c", "copy", "-output_ts_offset", "0.021333", file]);
+  const info = await probeVideo(file);
+  assert.ok(info.start > 0 && info.start < 0.03);
+  assert.equal(info.duration, 6);
+  const spawn = childProcess.spawn;
+  let scans = 0;
+  const mock = t.mock.method(childProcess, "spawn", ((binary: string, args: string[], options: object) => {
+    if (args.includes("-show_packets")) scans++;
+    return spawn(binary, args, options);
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  try {
+    const logs: string[] = [];
+    const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+    assert.equal(scans, 1);
+    assert.ok(!logs.includes("合并结果就绪"));
+    assert.equal(logs.filter(message => message === "关键帧直切完成").length, 3);
+    assert.deepEqual([1, 2, 3].flatMap(i => frameHashes(episode(result.output, i))), frameHashes(raw));
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("hardware failure or a low measured bitrate retries on CPU and disables the failed device for the job", async t => {
+  const { root, source } = await fixture(t);
+  const file = episode(source);
+  color(file, 1, "blue", "640x360", 25, 1);
+  const info = await probeVideo(file);
+  const spawn = childProcess.spawn;
+  let simulateError = true;
+  const mock = t.mock.method(childProcess, "spawn", ((binary: string, args: string[], options: object) => {
+    if (args.includes("h264_qsv")) {
+      if (simulateError) args = ["-nostdin", "-no-such-argument"];
+      else args = ["-nostdin", "-i", file, "-c", "copy", args.at(-1)!];
+    }
+    return spawn(binary, args, options);
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  try {
+    for (const failure of ["driver", "bitrate"]) {
+      simulateError = failure === "driver";
+      const output = path.join(root, `${failure}.mp4`);
+      const selector = createEncoderSelector(quiet);
+      const encoders: EncoderSelector = { ...selector, choose: async () => "h264_qsv" };
+      const result = await encodeMinimumBitrate(file, output, 0, 1, quiet, quiet, { source: info, encoders });
+      assert.equal(result.encoder, "libx264");
+      assert.ok(result.bitrate >= 4_000_000);
+      assert.equal(result.frames, 25);
+      assert.equal(await selector.choose(info, 45), "libx264");
+    }
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("NVIDIA keeps frames on CUDA when eligible, retains NVENC after a decoder failure and avoids retrying that decoder", async t => {
+  const { root, source } = await fixture(t);
+  const file = episode(source);
+  highBitrate(file, "testsrc2=s=160x240:r=25:d=1", 1, 25);
+  const info = await probeVideo(file);
+  const selector = createEncoderSelector(quiet);
+  assert.ok(selector.canUseNvdec(info));
+  assert.ok(selector.canUseNvdec({ ...info, codec: "hevc" }));
+  assert.ok(!selector.canUseNvdec({ ...info, pixelFormat: "yuv420p10le" }));
+  assert.ok(!selector.canUseNvdec({ ...info, rotated: true }));
+  assert.ok(!selector.canUseNvdec({ ...info, width: 161 }));
+  const encoders: EncoderSelector = { ...selector, choose: async () => "h264_nvenc" };
+  const calls: string[][] = [];
+  const spawn = childProcess.spawn;
+  const mock = t.mock.method(childProcess, "spawn", ((binary: string, args: string[], options: object) => {
+    if (args.includes("h264_nvenc")) {
+      calls.push(args);
+      // Simulate a missing decoder and an operational encoder without requiring NVIDIA in CI.
+      args = args.includes("-hwaccel") ? ["-nostdin", "-no-such-argument"]
+        : ["-nostdin", "-i", file, "-c", "copy", args.at(-1)!];
+    }
+    return spawn(binary, args, options);
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  try {
+    for (let i = 1; i <= 2; i++) {
+      const result = await encodeMinimumBitrate(file, path.join(root, `nvenc-${i}.mp4`), 0, 1, quiet, quiet,
+        { source: info, encoders, expectedFrames: 25 });
+      assert.equal(result.encoder, "h264_nvenc");
+    }
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(args => args.includes("-hwaccel")), [true, false, false]);
+    const accelerated = calls[0];
+    assert.ok(accelerated.indexOf("-hwaccel") < accelerated.indexOf("-i"));
+    assert.equal(accelerated[accelerated.indexOf("-hwaccel_output_format") + 1], "cuda");
+    assert.equal(accelerated[accelerated.indexOf("-threads:v") + 1], "2");
+    assert.ok(!calls[1].includes("-threads:v"), "software decode should use its normal thread budget");
+    assert.equal(accelerated[accelerated.indexOf("-vf") + 1], "setpts=PTS-STARTPTS");
+    assert.match(calls[1][calls[1].indexOf("-vf") + 1], /format=nv12/);
+    assert.ok(selector.canUseNvdec({ ...info, codec: "hevc" }), "H.264 failure should not disable HEVC");
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("on Windows a working NVENC is preferred to integrated graphics and probed once per output size", { skip: process.platform !== "win32" }, async t => {
+  const { source } = await fixture(t);
+  color(episode(source), 0.2, "red", "640x360");
+  const info = await probeVideo(episode(source));
+  const probes: string[] = [];
+  const selector = createEncoderSelector(quiet, async (codec, video) => { probes.push(`${codec}:${video.width}x${video.height}`); });
+  assert.equal(await selector.choose(info, 45), "h264_nvenc");
+  assert.equal(await selector.choose(info, 60), "h264_nvenc");
+  assert.deepEqual(probes, ["h264_nvenc:640x360"]);
+  assert.equal(await selector.choose({ ...info, width: 1280, height: 720 }, 45), "h264_nvenc");
+  assert.deepEqual(probes, ["h264_nvenc:640x360", "h264_nvenc:1280x720"]);
+  const integrated = createEncoderSelector(quiet, async codec => {
+    if (codec === "h264_nvenc") throw new Error("No NVENC device");
+  });
+  assert.equal(await integrated.choose(info, 45), "h264_qsv");
+  const cpu = createEncoderSelector(quiet, async () => { throw new Error("Missing driver"); });
+  assert.equal(await cpu.choose(info, 45), "libx264");
+});
 
 test("segment plans merge short tails into the previous episode, cover every second and reject invalid settings", () => {
   assert.deepEqual(segmentPlan(95, 45), [{ start: 0, duration: 45 }, { start: 45, duration: 50 }]);
@@ -83,6 +320,27 @@ test("different dimensions and frame rates normalize safely; longer audio does n
   const result = await separateVideos(source, 1, quiet, quiet);
   assert.equal(result.count, 2);
   for (let index = 1; index <= 2; index++) await verifyVideo(episode(result.output, index), 1, quiet, { minimumBitrate: 4_000_000 });
+});
+
+test("mixed sizes and sample rates at the same frame rate normalize during the final encode", async t => {
+  const { source } = await fixture(t);
+  color(episode(source), 5, "red", "160x240", 25, 5);
+  ffmpeg(["-f", "lavfi", "-i", "color=c=blue:s=320x480:r=25:d=5",
+    "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100:d=5", "-c:v", "libx264", "-c:a", "aac", episode(source, 2)]);
+  const messages: string[] = [];
+  const result = await separateVideos(source, 3, quiet, message => { messages.push(message); });
+  assert.equal(result.count, 3);
+  assert.ok(!messages.includes("合并结果就绪"));
+  assert.equal(messages.filter(m => m === "成品码率校验").length, 3);
+  for (let i = 1; i <= result.count; i++) {
+    const info = await probeVideo(episode(result.output, i));
+    assert.equal(info.frames, i === 3 ? 100 : 75);
+    assert.equal(info.width, 160);
+    assert.equal(info.height, 240);
+    assert.ok(info.bitrate >= 4_000_000);
+  }
+  assert.ok(Math.abs(tone(episode(result.output, 2), 1.5) - 440) < 10);
+  assert.ok(Math.abs(tone(episode(result.output, 2), 2.4) - 880) < 10);
 });
 
 test("delayed audio and nonzero video timestamps keep silence and sound in sync in both modes", async t => {
@@ -147,6 +405,7 @@ test("interrupted runs resume certified segments and regenerate a swapped same-d
   const messages: string[] = [];
   const result = await separateVideos(source, 1, message => { messages.push(message); }, quiet);
   assert.ok(messages.some(message => message.includes("跳过 1/2")));
+  assert.deepEqual(result.stats, { copied: 0, reused: 1, encoded: { CPU: 1 } });
   const correct = await readFile(episode(result.output));
   await copyFile(episode(result.output, 2), episode(result.output));
   messages.length = 0;
@@ -162,6 +421,41 @@ test("interrupted runs resume certified segments and regenerate a swapped same-d
   await writeFile(manifestPath, JSON.stringify({ fingerprint: manifest.fingerprint, seconds: 1, duration: 1 }));
   await separateVideos(source, 1, quiet, quiet);
   await verifyVideo(path.join(cache, "merged.mp4"), 2, quiet);
+});
+
+test("a failed direct render retries via a verified merge and preserves earlier certified outputs", async t => {
+  const { source } = await fixture(t);
+  color(episode(source), 3);
+  const spawn = childProcess.spawn;
+  let renders = 0;
+  const mock = t.mock.method(childProcess, "spawn", ((binary: string, args: string[], options: object) => {
+    if (args.includes("libx264") && args.includes("concat") && ++renders === 2)
+      args = ["-nostdin", "-no-such-argument"];
+    return spawn(binary, args, options);
+  }) as typeof childProcess.spawn);
+  syncBuiltinESMExports();
+  try {
+    const events: string[] = [];
+    const { output } = await separateVideos(source, 1, quiet, message => { events.push(message); });
+    assert.equal(renders, 2);
+    assert.ok(events.includes("直接分割失败，改用兼容合并"));
+    assert.ok(events.includes("合并结果就绪"));
+    const manifest = JSON.parse(await readFile(path.join(output, ".video-separation-cache", "manifest.json"), "utf8"));
+    assert.equal(Object.keys(manifest.outputs).length, 3);
+    const progress: string[] = [];
+    await separateVideos(source, 1, m => { progress.push(m); }, quiet);
+    assert.equal(progress.filter(m => m.includes("跳过")).length, 3);
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
+test("interrupting encoder progress does not start a compatibility merge", async t => {
+  const { source } = await fixture(t);
+  color(episode(source), 2);
+  const messages: string[] = [];
+  await assert.rejects(separateVideos(source, 1, message => {
+    if (message.includes("精确分割")) throw new Error("停止处理");
+  }, message => { messages.push(message); }), /停止处理/);
+  assert.ok(!messages.includes("FFmpeg 开始"));
 });
 
 test("bitrate retry uses actual output measurements, stops after three attempts and removes failed temporary output", async t => {

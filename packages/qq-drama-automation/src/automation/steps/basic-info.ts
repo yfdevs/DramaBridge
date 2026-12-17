@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import type { Page } from "playwright";
 import { log } from "../../shared/logger.js";
@@ -267,8 +268,7 @@ export async function fillBasicInfoStep(
     ? {
         ...options,
         assetDownloadDir: path.join(
-          options.assetDownloadDir,
-          "copyright-proofs",
+          assetPaths(options.assetDownloadDir).proofs,
           String(task.accountTaskId),
         ),
       }

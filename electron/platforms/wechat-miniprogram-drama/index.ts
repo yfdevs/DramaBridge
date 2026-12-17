@@ -1,15 +1,18 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from 'electron'
 import { emitIpcEvent, trpcIpc as ipcMain } from '../../ipc'
 import Store from 'electron-store'
 import { createValidatedStore } from '../../core/config-store'
 import cron, { type ScheduledTask } from 'node-cron'
-import { mkdirSync, readdirSync, statSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { lstat, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
   directoryDefaultPath,
   normalizePlatformRunDataDir,
+  latestPlatformLog,
   openExistingPath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
@@ -54,6 +57,7 @@ export type WechatMiniProgramConfig = {
   apiBaseUrl: string
   taskApiPrefix: string
   catalogApiBaseUrl: string
+  catalogMiniAppId: string
   localEpisodeVideoRoot: string
   closeFailedTaskPages: string
   runDataDir: string
@@ -95,6 +99,7 @@ const defaultWechatMiniProgramConfig: WechatMiniProgramConfig = {
   apiBaseUrl: 'http://180.184.76.232:19090',
   taskApiPrefix: '/dramaAiRpa/wechatMiniProgram',
   catalogApiBaseUrl: 'https://wxmini.xiaoshuo666.cn:8006',
+  catalogMiniAppId: 'wx562af8b2d0dfbd58',
   localEpisodeVideoRoot: '',
   closeFailedTaskPages: 'false',
   runDataDir: '.drama-runs/wechat-miniprogram-drama',
@@ -122,8 +127,8 @@ const defaultWechatMiniProgramConfig: WechatMiniProgramConfig = {
   episodeUploadFailedRetryAttempts: '5',
 }
 
-const invalidLogFileSegmentChars = new Set(['<', '>', ':', '"', '/', '\\', '|', '?', '*'])
 
+let store: Store<WechatMiniProgramStore> | null = null
 const runtimeController = new RuntimeController<WechatMiniProgramRuntime>()
 const directUploadBrowserId = 'baidu-direct-upload'
 const directUploadCoordinator = new WechatMiniProgramDirectUploadCoordinator({
@@ -133,8 +138,13 @@ const directUploadCoordinator = new WechatMiniProgramDirectUploadCoordinator({
 })
 const catalogUploadCoordinator = new WechatMiniProgramCatalogUploadCoordinator({
   getSettings: () => readConfig(),
+  setCatalogMiniAppId: (catalogMiniAppId) => {
+    writeConfig({
+      ...normalizeConfig(getStore().get('config')),
+      catalogMiniAppId,
+    })
+  },
 })
-let store: Store<WechatMiniProgramStore> | null = null
 let contractCleanupTask: ScheduledTask | null = null
 
 export function getWechatMiniProgramBrowserInstanceCount() {
@@ -250,6 +260,9 @@ function normalizeConfig(
       config.catalogApiBaseUrl?.trim()
       || config.materialUploadApiBaseUrl?.trim()
       || defaultWechatMiniProgramConfig.catalogApiBaseUrl,
+    catalogMiniAppId:
+      config.catalogMiniAppId?.trim()
+      || defaultWechatMiniProgramConfig.catalogMiniAppId,
     localEpisodeVideoRoot: config.localEpisodeVideoRoot ?? defaultWechatMiniProgramConfig.localEpisodeVideoRoot,
     closeFailedTaskPages: config.closeFailedTaskPages ?? defaultWechatMiniProgramConfig.closeFailedTaskPages,
     runDataDir:
@@ -284,22 +297,15 @@ function normalizeConfig(
   }
 }
 
-function sanitizeLogFileSegment(value: string) {
-  const sanitized = Array.from(value.trim(), (char) => (
-    invalidLogFileSegmentChars.has(char) || char.charCodeAt(0) <= 0x1f ? '_' : char
-  )).join('')
-  return sanitized || 'unknown'
-}
-
 function logDirPath(config = readConfig()) {
-  return path.join(resolveFromAppRoot(config.runDataDir), 'logs')
+  return runPaths(resolveFromAppRoot(config.runDataDir)).logDir
 }
 
 function registerWechatMiniProgramRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: 'wechat-miniprogram-drama',
-    rootPath: resolveFromAppRoot(config.runDataDir),
-    maxDepth: 1,
+    rootPath: runPaths(resolveFromAppRoot(config.runDataDir)).assetsDir,
+    maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   })
 }
@@ -332,7 +338,18 @@ async function latestContractModifiedAtMs(target: string): Promise<number> {
 }
 
 async function cleanupPreviousWechatCopyrightProofs(now = new Date()) {
-  const proofParent = path.resolve(resolveFromAppRoot(readConfig().runDataDir), 'remote-upload-assets')
+  const assets = runPaths(resolveFromAppRoot(readConfig().runDataDir)).assetsDir
+  const accounts = await readdir(assets, { withFileTypes: true }).catch((error: unknown) => {
+    if (isMissingContractPathError(error)) return []
+    throw error
+  })
+  for (const account of accounts) {
+    if (!account.isDirectory() || account.isSymbolicLink() || account.name.startsWith('.')) continue
+    await cleanupAccountContracts(path.join(assets, account.name), now)
+  }
+}
+
+async function cleanupAccountContracts(proofParent: string, now: Date) {
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   let entries
   try {
@@ -390,39 +407,6 @@ function scheduleWechatCopyrightProofCleanup() {
   })
 }
 
-function findLatestVideoAccountLogFile(videoAccountId: string) {
-  const logsDir = logDirPath()
-  mkdirSync(logsDir, { recursive: true })
-
-  const accountIdSegment = sanitizeLogFileSegment(videoAccountId)
-  const legacyAccountLogPrefix = `app-${accountIdSegment}-`
-  const accountLogSegment = `-${accountIdSegment}-`
-  const latestLogFile = readdirSync(logsDir, { withFileTypes: true })
-    .filter((entry) => (
-      entry.isFile()
-      && /\.(json|jsonl|log)$/i.test(entry.name)
-      && (
-        entry.name.startsWith(legacyAccountLogPrefix)
-        || entry.name.includes(accountLogSegment)
-      )
-    ))
-    .map((entry) => path.join(logsDir, entry.name))
-    .sort((left, right) => {
-      const leftMtime = statSync(left).mtimeMs
-      const rightMtime = statSync(right).mtimeMs
-      return rightMtime - leftMtime
-    })[0]
-
-  if (latestLogFile) return latestLogFile
-
-  const latestPlatformLog = readdirSync(logsDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && /^app-\d{4}-\d{2}-\d{2}\.(?:json|log)$/i.test(entry.name))
-    .map((entry) => path.join(logsDir, entry.name))
-    .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0]
-
-  return latestPlatformLog ?? logsDir
-}
-
 function assertWechatMiniProgramConfigReady(config = readConfig()) {
   if (!config.localEpisodeVideoRoot.trim()) {
     throw new Error('WECHAT_MINIPROGRAM_LOCAL_VIDEO_ROOT_REQUIRED')
@@ -464,6 +448,8 @@ async function startRuntime() {
 }
 
 export function registerWechatMiniProgramPlatformHandlers() {
+  registerCollectionAccountHandlers("wechat-miniprogram-drama", id =>
+    accountRunPaths(readConfig().runDataDir, id));
   registerAccountControl({ platform: "wechat-miniprogram-drama", controller: runtimeController, status,
     start: async () => {
       if (directUploadCoordinator.isActive()) throw new Error("请先暂停直传队列并关闭直传浏览器");
@@ -555,7 +541,7 @@ export function registerWechatMiniProgramPlatformHandlers() {
   })
 
   ipcMain.handle('wechat-miniprogram-drama:service:video-account:open-log', async (_event, videoAccountId: string) => {
-    return openExistingPath(findLatestVideoAccountLogFile(videoAccountId))
+    return openExistingPath(latestPlatformLog(logDirPath(), videoAccountId))
   })
 }
 

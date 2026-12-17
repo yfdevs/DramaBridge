@@ -6,8 +6,43 @@ import {
   reportKuaishouDramaTaskSuccessApi,
 } from "../../src/api/task.js";
 import type { KuaishouDramaHttpClient } from "../../src/api/http-client.js";
-import { KuaishouDramaVariantFailures } from "../../src/automation/variant-results.js";
+import { KuaishouDramaVariantFailures, kuaishouFailureReport } from "../../src/automation/variant-results.js";
+import { findExistingKuaishouDrama } from "../../src/automation/new-existing-drama.js";
 import type { KuaishouDramaPublishVariant } from "../../src/shared/types.js";
+
+test("reports original query frames and revenue data for each failed version", async () => {
+  const failures = [null, []].map((seriesRevenueList, index) => {
+    const variant: KuaishouDramaPublishVariant = {
+      kind: index ? "ad-unlock-2" : "ad-unlock", title: "测试剧", saleMode: "观看广告解锁", episodePriceRanges: [],
+    };
+    try {
+      findExistingKuaishouDrama({ successful: true, result: 1, data: { data: [{
+        seriesName: variant.title, seriesId: 123 + index, seriesAuditStatus: 2, seriesRevenueList,
+      }] } }, variant.title, 3);
+    } catch (error) {
+      return { variant, error };
+    }
+    assert.fail("missing monetization must stop the upload");
+  });
+  const error = new KuaishouDramaVariantFailures([], failures);
+  const message = kuaishouFailureReport(formatAutomationErrorReport(error), error, "OTHER");
+  let report = "";
+  await reportKuaishouDramaTaskErrorApi({
+    client: {
+      async post(_path, body) {
+        report = (body as { errorMessage: string }).errorMessage;
+        return { code: 0, data: true } as never;
+      },
+    },
+    accountTaskId: 12, workerId: "worker-test", attemptCount: 3, failStage: "OTHER", errorMessage: message,
+  });
+  assert.match(report, /未返回有效的售卖方式/);
+  assert.doesNotMatch(report, /原因尚未确认/);
+  const trace = report.split("【错误堆栈】")[1]!;
+  assert.match(trace, /广告版1“测试剧”[\s\S]*seriesId=123; seriesAuditStatus=2; seriesRevenueList=null; expectedCode=2/);
+  assert.match(trace, /广告版2“测试剧”[\s\S]*seriesId=124; seriesAuditStatus=2; seriesRevenueList=\[\]; expectedCode=2/);
+  assert.equal(trace.match(/at findExistingKuaishouDrama/g)?.length, 2);
+});
 
 test("reports a failed Baidu share check without blaming the AI service", async () => {
   const cause = new Error("没有进入分享文件列表。提取尝试=0；重新打开=2；页面路径=/s/1example；"

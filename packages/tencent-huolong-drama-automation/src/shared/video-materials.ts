@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import {
   findLocalEpisodeVideos,
@@ -14,7 +15,7 @@ export async function createTencentHuolongEpisodePipeline(
   options: TencentHuolongRuntimeOptions,
 ) {
   if (!options.assetDownloadDir) throw new Error("TENCENT_HUOLONG_DRAMA_ASSET_DIR_REQUIRED");
-  const cacheRootDir = path.join(options.assetDownloadDir, "compatible-videos");
+  const cacheRootDir = assetPaths(options.assetDownloadDir).transcodes;
   const episodes = await findLocalEpisodeVideos({
     localEpisodeVideoRoot: materialRoot(options), resourceName: task.originalTitle,
   });

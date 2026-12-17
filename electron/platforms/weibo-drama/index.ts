@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -10,10 +12,9 @@ import path from "node:path";
 import {
   directoryDefaultPath,
   ensureDirectories,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -142,7 +143,7 @@ const defaultWeiboDramaConfig: WeiboDramaConfig = {
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
   runDataDir:
-    process.platform === "win32" ? "D:\\.drama-runs\\weibo-drama" : ".drama-runs/weibo-drama",
+    ".drama-runs/weibo-drama",
   logRetentionDays: "3",
 };
 
@@ -289,50 +290,6 @@ function weiboDramaRunDataDir(config = readConfig()) {
   return resolveFromAppRoot(config.runDataDir);
 }
 
-function encodedAccountProfileName(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return encodeURIComponent(accountProfileName.trim() || "default");
-}
-
-function weiboDramaAccountDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    weiboDramaRunDataDir(config),
-    "auth",
-    "accounts",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
-function weiboDramaUserDataDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(weiboDramaAccountDir(config, accountProfileName), "chromium-profile");
-}
-
-function weiboDramaCredentialStatePath(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(weiboDramaAccountDir(config, accountProfileName), "storage-state.json");
-}
-
-function weiboDramaAssetDownloadDir(
-  config = readConfig(),
-  accountProfileName = config.accountProfileName,
-) {
-  return path.join(
-    weiboDramaRunDataDir(config),
-    "assets",
-    encodedAccountProfileName(config, accountProfileName),
-  );
-}
-
 function isMissingContractPathError(error: unknown) {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }
@@ -351,7 +308,7 @@ async function latestContractModifiedAtMs(target: string): Promise<number> {
 }
 
 async function cleanupPreviousWeiboCopyrightProofs(now = new Date()) {
-  const assetsRoot = path.resolve(weiboDramaRunDataDir(), "assets");
+  const assetsRoot = runPaths(weiboDramaRunDataDir()).assetsDir;
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   let accountEntries;
   try {
@@ -422,7 +379,7 @@ function scheduleWeiboCopyrightProofCleanup() {
 }
 
 function weiboDramaLogDir(config = readConfig()) {
-  return path.join(weiboDramaRunDataDir(config), "logs");
+  return runPaths(weiboDramaRunDataDir(config)).logDir;
 }
 
 function weiboPlatformLogger(scope = "runtime") {
@@ -435,36 +392,17 @@ function weiboPlatformLogger(scope = "runtime") {
   });
 }
 
-function formatDateKey(date = new Date()) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function weiboDramaLogFile(config = readConfig()) {
-  return path.join(weiboDramaLogDir(config), `app-${formatDateKey()}.json`);
-}
-
 function storagePaths(
   config = readConfig(),
   accountProfileName = config.accountProfileName,
 ): WeiboDramaStoragePaths {
-  return {
-    runDataDir: weiboDramaRunDataDir(config),
-    accountDir: weiboDramaAccountDir(config, accountProfileName),
-    userDataDir: weiboDramaUserDataDir(config, accountProfileName),
-    credentialStatePath: weiboDramaCredentialStatePath(config, accountProfileName),
-    assetDownloadDir: weiboDramaAssetDownloadDir(config, accountProfileName),
-    logDir: weiboDramaLogDir(config),
-    logFilePath: weiboDramaLogFile(config),
-  };
+  return accountRunPaths(weiboDramaRunDataDir(config), accountProfileName);
 }
 
 function registerWeiboRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "weibo-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -478,12 +416,6 @@ function ensureStorageDirectories(paths = storagePaths()) {
     paths.assetDownloadDir,
     paths.logDir,
   ]);
-}
-
-function findLatestLogPath(paths = storagePaths()) {
-  return findLatestFile(paths.logDir, (fileName) =>
-    /^app(?:-.+)?-\d{4}-\d{2}-\d{2}\.(?:log|jsonl)$/i.test(fileName),
-  );
 }
 
 async function importWeiboDramaRuntimePackage() {
@@ -657,6 +589,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
 }
 
 export function registerWeiboDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("weibo-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({
     platform: "weibo-drama",
     controller: runtimeController,
@@ -712,19 +645,7 @@ export function registerWeiboDramaPlatformHandlers() {
   ipcMain.handle(
     "weibo-drama:config:open-storage-path",
     async (_event, key: keyof WeiboDramaStoragePaths | "configFilePath" | "latestLog") => {
-      const paths = storagePaths();
-      ensureStorageDirectories(paths);
-
-      if (key === "configFilePath") {
-        return openPathOrParent(configPath());
-      }
-      if (key === "latestLog") {
-        return openExistingPath(findLatestLogPath(paths));
-      }
-      if (key === "credentialStatePath" || key === "logFilePath") {
-        return openPathOrParent(paths[key]);
-      }
-      return openExistingPath(paths[key]);
+      return openStoragePath(storagePaths(), key, configPath());
     },
   );
 

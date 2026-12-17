@@ -1,3 +1,4 @@
+import { accountRunPaths } from "@dramabridge/file-utils";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -278,7 +279,7 @@ async function withUploadedEpisodes(
   runAction: BaiduAutomationAction,
   afterUpload: (prepared: Awaited<ReturnType<typeof prepareEpisodeUploadFiles>>) => Promise<void>,
 ) {
-  const uploadRootDir = options.assetDownloadDir ?? path.resolve(process.cwd(), ".drama-runs/baidu-drama/assets");
+  const uploadRootDir = options.assetDownloadDir ?? accountRunPaths(path.resolve(".drama-runs", "baidu-drama")).assetDownloadDir;
   await mkdir(uploadRootDir, { recursive: true });
   const prepared = await runAction(`准备剧集视频=${task.playlet.episodeCount}集`, () =>
     withBaiduEpisodeDirectoryRecovery(task, options, () => prepareEpisodeUploadFiles({

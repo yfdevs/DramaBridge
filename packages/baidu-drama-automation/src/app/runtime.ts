@@ -1,7 +1,9 @@
+import { accountRunPaths } from "@dramabridge/file-utils";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import {
+  withTaskFailureDiagnostics,
   captureAutomationFailureDiagnostics,
   formatAutomationErrorReport,
 } from "@dramabridge/automation-logging";
@@ -213,7 +215,7 @@ export async function runBaiduDramaTask(
       apiConfig: options.apiConfig,
       accountTaskId: task.accountTaskId,
       failStage: stage,
-      errorMessage: message,
+      errorMessage: withTaskFailureDiagnostics(message, error, stage),
       resultJson: {},
     }).catch((reportError) => {
       warn(
@@ -255,7 +257,7 @@ export async function startBaiduDramaRuntime(
 ): Promise<BaiduDramaRuntime> {
   const userDataDir =
     options.userDataDir ??
-    path.resolve(process.cwd(), ".drama-runs/baidu-drama/auth/chromium-profile");
+    accountRunPaths(path.resolve(".drama-runs", "baidu-drama")).userDataDir;
   await cleanupOldBaiduDramaLogFiles(options).catch(() => undefined);
   log(
     options,

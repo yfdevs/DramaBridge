@@ -1,4 +1,4 @@
-import { withAiFailureMaterials, formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials, formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { log } from "../shared/logger.js";
@@ -217,7 +217,7 @@ export async function claimNextTaobaoDramaTaskApi(options: {
       if (claimed) {
         updateTaobaoExecution(store, record, { phase: "report-pending", errorMessage: message, report: {
           taskId: claimed.accountTaskId, workerId: claimed.workerId, attemptCount: claimed.attemptCount,
-          success: false, failStage: "OTHER", errorMessage: message,
+          success: false, failStage: "OTHER", errorMessage: withTaskFailureDiagnostics(message, error, "OTHER"),
           resultJson: { accountId: options.account.accountId, accountName: options.account.accountName },
         } });
       } else {

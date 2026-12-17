@@ -1,4 +1,4 @@
-import { isStaleTaskError } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, isStaleTaskError } from "@dramabridge/automation-logging";
 import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import { isTaobaoReportRetryable, reportTaobaoAccountTaskApi } from "../api/task.js";
 import type { TaobaoDramaHttpClient } from "../api/http-client.js";
@@ -58,7 +58,7 @@ export async function executeTaobaoClaimedTask<T>(options: {
         errorMessage: `已点击提交或已有批次发布成功，剩余结果待核实；未自动上报失败或重新上传。${message}` }) };
     }
     const report: TaobaoTaskReport = { ...identity, success: false, failStage: stage,
-      errorMessage: message, resultJson: options.resultJson() };
+      errorMessage: withTaskFailureDiagnostics(message, error, stage), resultJson: options.resultJson() };
     return { record: updateTaobaoExecution(store, record, { phase: "report-pending", report, errorMessage: message }) };
   }
   const report: TaobaoTaskReport = { ...identity, success: true, resultJson: options.resultJson() };

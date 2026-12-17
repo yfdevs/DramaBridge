@@ -1511,6 +1511,28 @@ async function createEpisodeUploadHardLink(source: string, target: string) {
   }
 }
 
+export async function createEpisodeUploadDirectory(uploadRootDir: string) {
+  await mkdir(uploadRootDir, { recursive: true });
+  let uploadDir = path.join(uploadRootDir, `episode-upload-${Date.now()}`);
+  for (let suffix = 0; ; suffix += 1) {
+    try {
+      await mkdir(uploadDir);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      uploadDir = path.join(uploadRootDir, `episode-upload-${Date.now() + suffix + 1}`);
+    }
+  }
+
+  try {
+    await createRuntimeArtifactLease(uploadDir);
+    return uploadDir;
+  } catch (error) {
+    await rm(uploadDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function prepareEpisodeUploadFiles(options: {
   localEpisodeVideoRoot: string;
   resourceName: string;
@@ -1518,20 +1540,8 @@ export async function prepareEpisodeUploadFiles(options: {
   uploadBaseName?: string;
   episodes?: LocalEpisodeVideo[];
 }): Promise<PreparedEpisodeUploadFiles> {
-  await mkdir(options.uploadRootDir, { recursive: true });
-  let uploadDir = path.join(options.uploadRootDir, `episode-upload-${Date.now()}`);
-  for (let suffix = 0; ; suffix += 1) {
-    try {
-      await mkdir(uploadDir);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      uploadDir = path.join(options.uploadRootDir, `episode-upload-${Date.now() + suffix + 1}`);
-    }
-  }
-
+  const uploadDir = await createEpisodeUploadDirectory(options.uploadRootDir);
   try {
-    await createRuntimeArtifactLease(uploadDir);
     const playletName = safeEpisodeFileBaseName(options.uploadBaseName ?? options.resourceName);
     const files: string[] = [];
     const sourceFiles: string[] = [];

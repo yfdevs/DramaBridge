@@ -1,5 +1,5 @@
+import { assetPaths, safeFileName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
-import { safeFileName } from "@dramabridge/file-utils";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -35,7 +35,7 @@ export async function resolveIqiyiAsset(
       throw new Error(`IQIYI_DRAMA_ASSET_DOWNLOAD_FAILED: HTTP ${response.status}`);
     }
     const digest = createHash("sha1").update(normalized).digest("hex").slice(0, 10);
-    const outputDir = path.join(options.assetDownloadDir, "remote-assets");
+    const outputDir = assetPaths(options.assetDownloadDir).downloads;
     const output = path.join(
       outputDir,
       `${safeFileName(fallbackName, { fallback: "asset", replacement: "_" })}-${digest}${extension(response.headers.get("content-type"), normalized)}`,

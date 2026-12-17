@@ -159,6 +159,36 @@ export class YoutubeBrowserSessions {
 
   constructor(private readonly options: () => YoutubeBrowserOptions) {}
 
+  /** Resolve a login without importing channels or changing the instance account list. */
+  async collectionLoginTarget(accountId: string, purpose: "open" | "status" = "open") {
+    if (!accountId.trim() || accountId === "." || accountId === "..") throw new Error("无效的 YouTube 账号");
+    const options = this.options();
+    const instanceId = /^(?:default|[a-f0-9]{32})$/.test(accountId);
+    const bound = instanceId && options.read(accountId) ? this.credential(accountId) : undefined;
+    const profileId = bound?.profileId ?? accountId;
+    if (instanceId) {
+      youtubeAccountId(profileId);
+      if (purpose === "open" && (this.status(accountId).busy || [...this.pending.values()].includes(profileId))) {
+        throw new Error("该 Google 登录正在使用中，请完成当前操作后重试");
+      }
+      if (!bound && Object.entries(options.all()).some(([id, entry]) => id !== accountId && entry.profileId === profileId)) {
+        throw new Error("请填写频道对应的账号 ID，不能用其他账号的登录目录名称");
+      }
+    }
+    // Status checks only inspect the current profile. Do not look up Chrome
+    // in the registry, or attempt a new launch, for every row on every poll.
+    const executablePath = purpose === "open"
+      ? (await resolveYoutubeBrowserExecutable(options.browserExecutablePath)).path : undefined;
+    if (instanceId && executablePath) this.assertProfileBrowser(profileId, executablePath);
+    return {
+      userDataDir: instanceId
+        ? path.join(options.directory, profileId)
+        : path.join(options.directory, "accounts", encodeURIComponent(accountId)),
+      browser: { executablePath, ...(options.proxy ? { proxy: { server: options.proxy } } : {}) },
+      url: bound?.channelId ? `https://studio.youtube.com/channel/${encodeURIComponent(bound.channelId)}` : undefined,
+    };
+  }
+
   status(accountId: string): YoutubeBrowserStatus {
     youtubeAccountId(accountId);
     const credential = this.options().read(accountId);

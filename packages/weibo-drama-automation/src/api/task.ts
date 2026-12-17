@@ -1,4 +1,4 @@
-import { withAiFailureMaterials } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { log } from "../shared/logger.js";
@@ -288,7 +288,7 @@ async function claimTask(
       attemptCount: payload.data.attemptCount ?? undefined,
       success: false,
       failStage,
-      errorMessage: message,
+      errorMessage: withTaskFailureDiagnostics(message, error, failStage),
       resultJson: {
         accountId: options.runtimeOptions?.weiboAccountId,
         accountName: options.runtimeOptions?.weiboAccountName,

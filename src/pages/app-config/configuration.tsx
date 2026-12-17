@@ -69,8 +69,8 @@ const sections = {
       {
         kind: "switch",
         key: "baiduNetdiskAutoConnectOnStartup",
-        label: "启动时自动连接",
-        description: "保存后下次启动生效。未连接时启动网盘，必要时重启网盘以建立连接",
+        label: "自动启动百度网盘",
+        description: "默认开启，随本应用启动并连接网盘，必要时会重启网盘。关闭后可手动连接。保存后下次启动生效。",
         activeLabel: "已开启",
         inactiveLabel: "已关闭",
       },

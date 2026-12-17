@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import type { FeishuRunnerState, RecreationTask } from "../../../src/platforms/feishu/task-types";
 import type { FeishuTaskTransfer } from "../../integrations/feishu/task-runner";
 import { claimIdentity, reportWithClaimRefresh, type RpaBackend, type RpaClaim, type RpaIdentity, type RpaTask } from "./rpa-backend";
@@ -133,7 +133,8 @@ export class TransferRunner {
       } catch (error) {
         const message = formatAutomationErrorReport(error, { maxLength: 10_000 });
         if (task) { task.state = "failed"; task.message = message; }
-        report = { rpaStatus: "FAILED", failStage: task?.progress?.stage || "TRANSFER", errorMessage: message, resultJson: {} };
+        const failStage = task?.progress?.stage || "TRANSFER";
+        report = { rpaStatus: "FAILED", failStage, errorMessage: withTaskFailureDiagnostics(message, error, failStage), resultJson: {} };
         this.update({ failed: this.state.failed + 1 });
       }
       await progressQueue; // A late RUNNING report must never follow the terminal report.

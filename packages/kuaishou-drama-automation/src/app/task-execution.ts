@@ -1,3 +1,4 @@
+import { kuaishouFailureReport } from "../automation/variant-results.js";
 import { isStaleTaskError } from "@dramabridge/automation-logging";
 import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import { isKuaishouReportRetryable, reportKuaishouAccountTaskApi } from "../api/task.js";
@@ -91,7 +92,7 @@ export async function executeKuaishouClaimedTask<T>(options: {
       ...identity,
       success: false,
       failStage: stage,
-      errorMessage: message,
+      errorMessage: kuaishouFailureReport(message, error, stage),
       resultJson: options.resultJson(),
     };
     return {

@@ -358,14 +358,18 @@ h3 {
   padding: var(--header-padding);
 }
 .workspace-header [data-slot="tabs-list"] {
-  height: 28px;
+  height: 24px;
   padding: 0;
   gap: 2px;
 }
 .workspace-header [data-slot="tabs-trigger"] {
+  display: inline-flex;
+  height: 100%;
+  align-items: center;
   padding-inline: 9px;
   font-size: 12px;
   font-weight: 400;
+  line-height: 1;
   color: var(--muted-foreground);
 }
 .workspace-header [data-slot="tabs-trigger"]:is(:hover, [data-active]) {

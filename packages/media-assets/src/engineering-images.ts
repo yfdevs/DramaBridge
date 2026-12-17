@@ -109,7 +109,7 @@ export async function listClassifiedEngineeringImages(options: {
     if (seen.has(hash)) continue;
     seen.add(hash);
     const file = await prepareEngineeringImage(original,
-      path.join(options.outputDir ?? tmpdir(), "工程图转码", hash + ".jpg")).catch(() => undefined);
+      path.join(options.outputDir ?? tmpdir(), "image-transcodes", hash + ".jpg")).catch(() => undefined);
     if (!file) {
       options.onClassificationProgress?.({ file: original, kind: "unknown", completed, total: candidates.size });
       continue;

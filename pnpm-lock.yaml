@@ -423,6 +423,9 @@ importers:
       '@dramabridge/browser-window':
         specifier: workspace:*
         version: link:../browser-window
+      '@dramabridge/file-utils':
+        specifier: workspace:*
+        version: link:../file-utils
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
@@ -491,6 +494,9 @@ importers:
       playwright:
         specifier: 1.61.1
         version: 1.61.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: latest

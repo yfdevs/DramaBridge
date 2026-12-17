@@ -1,9 +1,9 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
+import { runPaths } from "@dramabridge/file-utils";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import {
   captureAutomationFailureDiagnostics,
-  formatDateKey,
 } from "@dramabridge/automation-logging";
 import type { BrowserContext, Page } from "playwright";
 import { config, configureTiktokDramaCenterRuntimeSettings, logger } from "../config.js";
@@ -63,7 +63,7 @@ export async function startTiktokDramaCenterRuntime(
   }
 
   const userDataDir = options.userDataDir;
-  const runDataDir = runDataDirFromUserDataDir(userDataDir);
+  const paths = runPaths(runDataDirFromUserDataDir(userDataDir));
   const { browser, ...runtimeSettings } = options.config ?? {};
   const slowMo = browser?.slowMo ?? 20;
   let running = true;
@@ -76,16 +76,17 @@ export async function startTiktokDramaCenterRuntime(
       userDataDir,
       headless: browser?.headless ?? runtimeSettings.headless ?? false,
       logFile:
-        runtimeSettings.logFile ?? path.join(runDataDir, "logs", `app-${formatDateKey()}.json`),
-      schemeFile: runtimeSettings.schemeFile ?? path.join(runDataDir, "scheme.local.json"),
-      tempDir: runtimeSettings.tempDir ?? path.join(runDataDir, "tmp"),
-      videoDir: runtimeSettings.videoDir ?? path.join(runDataDir, "videos"),
+        runtimeSettings.logFile ?? paths.logFilePath,
+      schemeFile: runtimeSettings.schemeFile ?? path.join(paths.dataDir, "scheme.json"),
+      tempDir: runtimeSettings.tempDir ?? paths.workDir,
+      videoDir: runtimeSettings.videoDir ?? path.join(paths.assetsDir, "default", "videos"),
     },
     options.onLog ? (entry) => options.onLog?.(formatReadableLogEntry(entry)) : undefined,
   );
   await mkdir(userDataDir, { recursive: true });
   log(options, "[tiktok-drama] starting browser");
   context = await launchPlatformBrowserContext(userDataDir, {
+    credentialStatePath: options.credentialStatePath,
     acceptDownloads: true,
     headless: config.headless,
     slowMo,
@@ -115,8 +116,7 @@ export async function startTiktokDramaCenterRuntime(
     },
     async stop() {
       if (context && options.credentialStatePath) {
-        await mkdir(path.dirname(options.credentialStatePath), { recursive: true });
-        await context.storageState({ path: options.credentialStatePath }).catch(() => undefined);
+        await saveInstanceCredentials(context, options.credentialStatePath).catch(() => undefined);
       }
       running = false;
       await context?.close();
@@ -283,6 +283,10 @@ function loginStateFromUrl(url: string | undefined): TiktokDramaCenterLoginState
 
 function runDataDirFromUserDataDir(userDataDir: string) {
   const parent = path.dirname(userDataDir);
+  const accounts = path.dirname(parent);
+  if (path.basename(accounts) === "accounts" && path.basename(path.dirname(accounts)) === "auth") {
+    return path.dirname(path.dirname(accounts));
+  }
   return path.basename(parent) === "auth" ? path.dirname(parent) : parent;
 }
 

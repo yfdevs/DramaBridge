@@ -1,3 +1,4 @@
+import { accountProfilePaths, assetPaths } from "@dramabridge/file-utils";
 import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
 import path from "node:path";
 import { mkdir, stat } from "node:fs/promises";
@@ -31,25 +32,17 @@ type AccountBrowser = {
   workerPromise?: Promise<void>;
 };
 
-function accountPathSegment(accountId: string) {
-  return encodeURIComponent(accountId);
-}
-
 function accountRuntimeOptions(
   options: MeituanCreationRuntimeOptions,
   account: MeituanCreationAccount,
 ): MeituanCreationRuntimeOptions {
-  const accountDir = path.join(
-    options.authRoot!,
-    "accounts",
-    accountPathSegment(account.accountId),
-  );
+  const profile = accountProfilePaths(path.join(options.authRoot!, "accounts"), account.accountId);
   return {
     ...options,
-    userDataDir: path.join(accountDir, "chromium-profile"),
-    credentialStatePath: path.join(accountDir, "storage-state.json"),
+    userDataDir: profile.userDataDir,
+    credentialStatePath: profile.credentialStatePath,
     assetDownloadDir: options.assetDownloadRoot
-      ? path.join(options.assetDownloadRoot, accountPathSegment(account.accountId), "covers")
+      ? assetPaths(path.join(options.assetDownloadRoot, path.basename(profile.accountDir))).covers
       : undefined,
     meituanAccountId: account.accountId,
     meituanAccountName: account.accountName,
@@ -150,6 +143,7 @@ export async function startMeituanCreationRuntime(
         `[meituan-drama] starting account browser: userDataDir=${userDataDir} existingProfile=${existingProfile}`,
       );
       const context = await launchPlatformBrowserContext(userDataDir, {
+        credentialStatePath: browserOptions.credentialStatePath,
         viewport: null,
         headless: options.config?.browser?.headless ?? false,
         slowMo: options.config?.browser?.slowMo ?? 20,

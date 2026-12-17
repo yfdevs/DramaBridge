@@ -5,6 +5,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { resolveFfmpegExecutablePath, resolveFfprobeExecutablePath } from "@dramabridge/media-assets";
+import { encoderArgs, type Encoder, type EncoderSelector } from "./encoder.js";
 
 export type Log = (message: string, details?: Record<string, unknown>) => void;
 export const minimumBitrate = 4_000_000;
@@ -22,7 +23,7 @@ export type Manifest = {
 
 export async function fileHash(file: string) {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  for await (const chunk of createReadStream(file, { highWaterMark: 1024 * 1024 })) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -78,11 +79,12 @@ export async function ffmpeg(args: string[], log: Log) {
 }
 
 type Stream = {
-  codec_type?: string; codec_name?: string; width?: number; height?: number;
+  index?: number; codec_type?: string; codec_name?: string; width?: number; height?: number;
   pix_fmt?: string; profile?: string; level?: number; extradata_hash?: string;
   r_frame_rate?: string; avg_frame_rate?: string; time_base?: string; sample_aspect_ratio?: string;
   sample_rate?: string; channels?: number; channel_layout?: string;
-  duration?: string; duration_ts?: number; start_time?: string; bit_rate?: string;
+  duration?: string; duration_ts?: number; start_time?: string; bit_rate?: string; nb_frames?: string;
+  tags?: { rotate?: string }; side_data_list?: { rotation?: number }[];
   disposition?: { attached_pic?: number };
 };
 const ratio = (value?: string) => {
@@ -92,6 +94,7 @@ const ratio = (value?: string) => {
 export type VideoInfo = {
   duration: number; bitrate: number; rate: number; width: number; height: number;
   hasAudio: boolean; audioDuration: number; start: number; audioStart: number; signature: string;
+  codec?: string; pixelFormat?: string; audioCodec?: string; frames: number; constantRate: boolean; rotated: boolean;
 };
 
 // Matroska and some other containers omit stream.duration. Read video packet
@@ -131,11 +134,18 @@ export async function probeVideo(file: string): Promise<VideoInfo> {
   const duration = declared > 0 && !start ? declared : await packetDuration(file, rate);
   if (!Number.isFinite(duration) || duration <= 0) throw new Error(`视频时长无效：${file}`);
   const signature = JSON.stringify([video, audio].map(stream => stream && [
-    stream.codec_type, stream.codec_name, stream.width, stream.height, stream.pix_fmt,
+    stream.index, stream.codec_type, stream.codec_name, stream.width, stream.height, stream.pix_fmt,
     stream.profile, stream.level, stream.extradata_hash, stream.r_frame_rate, stream.time_base,
     stream.sample_aspect_ratio, stream.sample_rate, stream.channels, stream.channel_layout,
   ]));
-  return { duration, rate, width: video.width, height: video.height,
+  const frames = Number(video.nb_frames) || 0;
+  const constantRate = ratio(video.r_frame_rate) === ratio(video.avg_frame_rate)
+    && frames > 0 && Math.abs(duration * rate - frames) < 0.001;
+  // A packet timestamp rounded down by 1 µs must not turn the final full
+  // episode into a short tail. Use the exact frame clock only when both agree.
+  return { duration: constantRate ? frames / rate : duration, rate, width: video.width, height: video.height, frames, constantRate,
+    codec: video.codec_name, pixelFormat: video.pix_fmt, audioCodec: audio?.codec_name,
+    rotated: Boolean(Number(video.tags?.rotate) || video.side_data_list?.some(item => item.rotation)),
     bitrate: Number(video.bit_rate) || 0, hasAudio: Boolean(audio),
     audioDuration: Number(audio?.duration) || 0, start,
     audioStart: Number(audio?.start_time) || 0, signature };
@@ -143,15 +153,28 @@ export async function probeVideo(file: string): Promise<VideoInfo> {
 
 export const frameTolerance = (rate: number) => 1 / rate + 0.005;
 
-export async function verifyVideo(file: string, expectedDuration: number, log: Log, options: { minimumBitrate?: number; requireAudio?: boolean; tolerance?: number } = {}) {
-  const info = await probeVideo(file);
+type Checks = { minimumBitrate?: number; requireAudio?: boolean; tolerance?: number; expectedFrames?: number };
+
+export async function verifyVideo(file: string, expectedDuration: number, log: Log, options: Checks = {}) {
+  return verifyProbedVideo(file, await probeVideo(file), expectedDuration, log, options);
+}
+
+async function verifyProbedVideo(file: string, info: VideoInfo, expectedDuration: number, log: Log, options: Checks) {
   const tolerance = options.tolerance ?? frameTolerance(info.rate);
   if (Math.abs(info.duration - expectedDuration) > tolerance)
     throw new Error(`视频时长校验失败：实测 ${info.duration.toFixed(3)} 秒，应为 ${expectedDuration.toFixed(3)} 秒`);
   if (options.requireAudio && !info.hasAudio) throw new Error("视频缺少音频轨道");
   if (info.bitrate < (options.minimumBitrate ?? 0)) throw new Error(`视频码率不足：实测 ${(info.bitrate / 1_000_000).toFixed(3)} Mbps`);
+  if (options.expectedFrames !== undefined) {
+    if (info.frames !== options.expectedFrames || Math.abs(info.start) > 0.001)
+      throw new Error(`视频切点或帧数不符：实测 ${info.frames} 帧，应为 ${options.expectedFrames} 帧`);
+    if (options.requireAudio && (Math.abs(info.audioStart) > tolerance || Math.abs(info.audioDuration - expectedDuration) > tolerance))
+      throw new Error("分段音轨未对齐");
+  }
   const frames = await ffmpeg(["-v", "error", "-xerror", "-err_detect", "explode", "-i", file, "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"], log);
   if (frames < 1) throw new Error("完整解码校验失败：视频没有有效画面");
+  if (options.expectedFrames !== undefined && frames !== options.expectedFrames)
+    throw new Error(`完整解码校验失败：解码 ${frames} 帧，应为 ${options.expectedFrames} 帧`);
   return info;
 }
 
@@ -159,47 +182,104 @@ export async function reuseVideo(file: string, receipt: Receipt | undefined, sta
   if (!receipt || receipt.start !== start || Math.abs(receipt.duration - duration) > 0.000001) return false;
   try {
     if (await fileHash(file) !== receipt.hash) return false;
-    await verifyVideo(file, duration, log, options);
-    return true;
+    return await verifyVideo(file, duration, log, options);
   } catch (error) {
     log("缓存校验未通过，重新生成", { file, error: String(error) });
     return false;
   }
 }
 
-export async function encodeMinimumBitrate(input: string, output: string, start: number, duration: number, log: Log, onRetry: () => void | Promise<void>, tolerance?: number) {
-  let target = 4500;
-  const source = await probeVideo(input);
+type EncodeOptions = {
+  source?: VideoInfo;
+  encoders?: EncoderSelector;
+  concat?: boolean;
+  filtered?: string[];
+  expectedFrames?: number;
+  onEncoder?: (encoder: Encoder) => void | Promise<void>;
+};
+
+// Only a failed render is eligible for a compatibility retry. A thrown
+// progress callback must always stop the job, including during an encoder switch.
+export class DirectRenderError extends Error {}
+
+export async function encodeMinimumBitrate(input: string, output: string, start: number, duration: number, log: Log, onRetry: () => void | Promise<void>, options: EncodeOptions = {}) {
+  const source = options.source ?? await probeVideo(input);
   const timestamp = source.start + start;
-  // Seeking inside an MP4 edit-list offset is not reliable across demuxers.
-  // Decode/trim that uncommon case; ordinary zero-based merges keep fast seeking.
-  const inputArgs = source.start ? ["-copyts", "-i", input]
-    : ["-copyts", "-seek_timestamp", "1", "-ss", String(start), "-i", input];
-  const trimVideo = source.start ? `trim=start=${timestamp}:duration=${duration},` : "";
+  // Round the absolute cut points, not every episode length, at 23.976/29.97 fps.
+  const length = options.expectedFrames === undefined ? duration : options.expectedFrames / source.rate;
+  // AAC priming often gives a merged MP4 a ~21 ms video offset. Seek a little
+  // early and trim on the original clock instead of decoding from frame zero.
+  const seek = source.start ? Math.max(0, start - 1) : start;
+  const inputArgs = options.concat
+    ? ["-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", input]
+    : [...(seek > 0 ? ["-seek_timestamp", "1", "-ss", String(seek)] : []), "-i", input];
+  const trim = source.start || options.concat ? `trim=start=${timestamp}:duration=${length},` : "";
+  const checks = { minimumBitrate, requireAudio: source.hasAudio, expectedFrames: options.expectedFrames };
+  const encode = async (encoder: Encoder, target: number, attempt: number, nvdec = false) => {
+    await rm(output, { force: true });
+    const format = encoder === "libx264" ? "yuv420p" : "nv12";
+    // trim and setpts only change frame timing. Keep CUDA frames on the
+    // device by omitting CPU pixel filters in the NVDEC -> NVENC path.
+    const filters = `${trim}setpts=PTS-STARTPTS` + (nvdec ? "" : `,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=${format}`);
+    const mapped = options.filtered ? [...options.filtered, "-pix_fmt", format] : [
+      "-err_detect", "explode",
+      // FFmpeg 6.1 adds a decode surface per frame thread. Auto can exceed
+      // NVDEC's surface budget on high-core-count PCs. Limit only CUDA input.
+      ...(nvdec ? ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-threads:v", "2", "-extra_hw_frames", "4"] : []),
+      ...inputArgs,
+      "-map", "0:v:0", "-map", "0:a:0?",
+      "-vf", filters,
+      "-af", `atrim=start=${timestamp},asetpts=PTS-(${timestamp})/TB,aresample=async=1:first_pts=0,apad,atrim=duration=${length}`,
+    ];
+    await ffmpeg(["-copyts", "-xerror", ...mapped, "-t", String(length), ...encoderArgs(encoder, target),
+      "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output], log);
+    const info = await probeVideo(output);
+    log("成品码率校验", { output, encoder, nvdec, attempt, targetKbps: target, bitrate: info.bitrate, minimum: minimumBitrate });
+    return info;
+  };
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await rm(output, { force: true });
-      await ffmpeg([...inputArgs, "-t", String(duration),
-        "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", `${trimVideo}setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p`,
-        "-c:v", "libx264", "-preset", "veryfast", "-b:v", `${target}k`, "-minrate", `${target}k`, "-maxrate", `${target}k`, "-bufsize", `${target}k`,
-        // VBR HRD is valid in MP4. Filler and a full initial buffer also cover single-frame/static clips.
-        "-x264-params", "nal-hrd=vbr:filler=1:vbv-init=1",
-        "-c:a", "aac", "-b:a", "128k", "-af", `atrim=start=${timestamp},asetpts=PTS-(${timestamp})/TB,aresample=async=1:first_pts=0,apad,atrim=duration=${duration}`,
-        "-movflags", "+faststart", output], log);
-      const info = await probeVideo(output);
-      log("成品码率校验", { output, attempt: attempt + 1, targetKbps: target, bitrate: info.bitrate, minimum: minimumBitrate });
-      if (info.bitrate >= minimumBitrate) {
-        return await verifyVideo(output, duration, log, { minimumBitrate, tolerance, requireAudio: source.hasAudio });
+    const encoder = await options.encoders?.choose(source, duration) ?? "libx264";
+    if (options.encoders && encoder !== "libx264") {
+      await options.onEncoder?.(encoder);
+      try {
+        let info: VideoInfo | undefined;
+        if (!options.filtered && encoder === "h264_nvenc" && options.encoders.canUseNvdec(source)) {
+          try { info = await encode(encoder, 4500, 1, true); }
+          catch (error) { options.encoders.disableNvdec(source, error); }
+        }
+        info ??= await encode(encoder, 4500, 1);
+        if (info.codec !== "h264" || info.pixelFormat !== "yuv420p") throw new Error("硬件输出格式不匹配");
+        if (!source.rotated && (info.width !== Math.ceil(source.width / 2) * 2 || info.height !== Math.ceil(source.height / 2) * 2))
+          throw new Error("硬件输出尺寸不匹配");
+        await verifyProbedVideo(output, info, duration, log, checks);
+        return { ...info, encoder };
+      } catch (error) {
+        options.encoders.fallback(source, encoder, error);
       }
-      if (attempt === 2) throw new Error(`自动调整 3 次后视频码率仍不足 4 Mbps（实测 ${(info.bitrate / 1_000_000).toFixed(3)} Mbps），未发布该文件`);
+    }
+    await options.onEncoder?.("libx264");
+    let target = 4500;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      let info: VideoInfo;
+      try {
+        info = await encode("libx264", target, attempt);
+        if (info.bitrate >= minimumBitrate) {
+          await verifyProbedVideo(output, info, duration, log, checks);
+          return { ...info, encoder: "libx264" as const };
+        }
+      } catch (error) {
+        if (options.concat && !(error instanceof Error && "code" in error && typeof error.code === "string"))
+          throw new DirectRenderError(String(error), { cause: error });
+        throw error;
+      }
+      if (attempt === 3) throw new Error(`自动调整 3 次后视频码率仍不足 4 Mbps（实测 ${(info.bitrate / 1_000_000).toFixed(3)} Mbps），未发布该文件`);
       target = Math.min(64_000, Math.ceil(target * Math.max(1.35, minimumBitrate / Math.max(info.bitrate, 100_000) * 1.15)));
       await onRetry();
     }
+    throw new Error("视频转码未完成");
   } catch (error) {
     await rm(output, { force: true });
     throw error;
   }
-  throw new Error("视频转码未完成");
 }
 

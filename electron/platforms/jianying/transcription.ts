@@ -1,3 +1,4 @@
+import { runPaths } from "@dramabridge/file-utils";
 import { app, clipboard, dialog, shell } from "electron";
 import path from "node:path";
 import { copyFile, readFile } from "node:fs/promises";
@@ -38,14 +39,14 @@ export function registerJianyingTranscription(getExecutable: () => string) {
   }
   function transcriptRoot() {
     const { runDataDir } = resolveGlobalPlatformDirectories("jianying", {
-      runDataDir: process.platform === "win32" ? "D:\\.drama-runs\\jianying" : path.join(app.getPath("userData"), ".drama-runs", "jianying"),
+      runDataDir: ".drama-runs/jianying",
       localMaterialRoot: app.getPath("downloads"),
     });
     const relativeToApp = path.relative(app.getAppPath(), runDataDir);
     if (!path.isAbsolute(runDataDir) || relativeToApp === "" || (!relativeToApp.startsWith(`..${path.sep}`) && relativeToApp !== ".." && !path.isAbsolute(relativeToApp))) {
       throw new Error("请在“全局配置 → 文件存储”中将运行数据目录设置到项目目录之外。");
     }
-    return path.join(runDataDir, "字幕");
+    return path.join(runPaths(runDataDir).outputDir, "subtitles");
   }
   function update(patch: Partial<TranscriptionState>) {
     state = { ...state, ...patch };

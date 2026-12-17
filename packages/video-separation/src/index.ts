@@ -1,9 +1,12 @@
 import { readdir, mkdir, stat, rename, writeFile, rm, copyFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { matchBaiduEpisodeIndex } from "../../baidu-netdisk-automation/src/workflows/episode-index.js";
+import { concatList, copySegment, planDirectSplit, referenceVideo } from "./direct-split.js";
+import { createEncoderSelector, encoderNames, type Encoder } from "./encoder.js";
 import {
-  encodeMinimumBitrate, ffmpeg, fileHash, frameTolerance, loadManifest, minimumBitrate,
+  DirectRenderError, encodeMinimumBitrate, ffmpeg, fileHash, frameTolerance, loadManifest, minimumBitrate,
   pipelineRevision, probeVideo, reuseVideo, saveManifest, verifyVideo,
   type Log, type Manifest, type VideoInfo,
 } from "./pipeline.js";
@@ -76,9 +79,30 @@ async function prepare(directory: string, seconds: number, mode: "split" | "bitr
     } };
 }
 
+function taskReport(log: Log) {
+  const started = Date.now();
+  const stats = { copied: 0, reused: 0, encoded: {} as Record<string, number> };
+  return {
+    stats,
+    // Count the encoder that passed verification, never a failed GPU attempt.
+    record(encoder: Encoder) {
+      const name = encoderNames[encoder];
+      stats.encoded[name] = (stats.encoded[name] ?? 0) + 1;
+    },
+    finish(message: string, output: string, count: number) {
+      const cpu = stats.encoded[encoderNames.libx264] ?? 0;
+      const hardware = count - stats.copied - stats.reused - cpu;
+      log(message, { output, count, ...stats, hardware, cpu, elapsedSeconds: (Date.now() - started) / 1000 });
+      return { output, count, stats };
+    },
+  };
+}
+
 async function optimizeEpisodeBitrates(directory: string, progress: Progress, log: Log) {
+  const report = taskReport(log);
   const task = await prepare(directory, 0, "bitrate", progress);
   const { files, infos, output, work, manifest } = task;
+  const encoders = createEncoderSelector(log);
   for (const [index, file] of files.entries()) {
     const info = infos[index];
     const compliant = info.bitrate >= minimumBitrate;
@@ -86,6 +110,7 @@ async function optimizeEpisodeBitrates(directory: string, progress: Progress, lo
     const target = path.join(output, name);
     const checks = { minimumBitrate, requireAudio: info.hasAudio };
     if (await reuseVideo(target, manifest.outputs![name], 0, info.duration, log, checks)) {
+      report.stats.reused++;
       await progress(`已核验并跳过 ${index + 1}/${files.length}`);
       continue;
     }
@@ -96,9 +121,14 @@ async function optimizeEpisodeBitrates(directory: string, progress: Progress, lo
       await copyFile(file.path, temporary);
       try { await verifyVideo(temporary, info.duration, log, checks); }
       catch (error) { await rm(temporary, { force: true }); throw error; }
+      report.stats.copied++;
     } else {
-      await encodeMinimumBitrate(file.path, temporary, 0, info.duration, log,
-        () => progress(`码率不足，正在自动调整 ${index + 1}/${files.length}`));
+      const rendered = await encodeMinimumBitrate(file.path, temporary, 0, info.duration, log,
+        () => progress(`码率不足，正在自动调整 ${index + 1}/${files.length}`), {
+          source: info, encoders,
+          onEncoder: encoder => progress(`${encoderNames[encoder]} 优化码率 ${index + 1}/${files.length}`),
+        });
+      report.record(rendered.encoder);
     }
     const hash = await fileHash(temporary);
     await rename(temporary, target);
@@ -106,19 +136,14 @@ async function optimizeEpisodeBitrates(directory: string, progress: Progress, lo
     await task.save();
   }
   await task.checkSources();
-  log("码率优化完成", { output, count: files.length });
-  return { output, count: files.length };
+  return report.finish("码率优化完成", output, files.length);
 }
 
-function canCopyMerge(infos: VideoInfo[]) {
-  return infos.every(info => info.signature === infos[0].signature
-    && Math.abs(info.start) <= frameTolerance(info.rate)
+function alignedTracks(infos: VideoInfo[]) {
+  return infos.every(info => Math.abs(info.start) <= frameTolerance(info.rate)
     && (!info.hasAudio || (Math.abs(info.audioDuration - info.duration) <= frameTolerance(info.rate)
       && Math.abs(info.audioStart) <= frameTolerance(info.rate))));
 }
-const concatList = (files: { path: string; duration: number }[]) => files.map(file =>
-  `file '${file.path.replace(/\\/g, "/").replace(/'/g, "'\\''")}'\nduration ${file.duration}`,
-).join("\n");
 
 async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: Progress, log: Log) {
   const { files, infos, work, manifest } = task;
@@ -126,36 +151,31 @@ async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: 
   const duration = infos.reduce((total, info) => total + info.duration, 0);
   const tolerance = Math.max(...infos.map(info => frameTolerance(info.rate)));
   const requireAudio = infos.some(info => info.hasAudio);
-  if (await reuseVideo(merged, manifest.merged, 0, duration, log, { tolerance, requireAudio })) {
+  const cached = await reuseVideo(merged, manifest.merged, 0, duration, log, { tolerance, requireAudio });
+  if (cached) {
     log("合并结果就绪", { duration, reused: true });
-    return { merged, duration };
+    return { file: merged, info: cached };
   }
   await progress("正在合并视频");
   const list = path.join(work, "inputs.txt"), temporary = path.join(work, "merged.partial.mp4");
   const concat = () => ffmpeg(["-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", list,
     "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", temporary], log);
   await rm(temporary, { force: true });
-  let copied = false;
-  if (canCopyMerge(infos)) {
+  let mergedInfo: VideoInfo | undefined;
+  if (alignedTracks(infos) && infos.every(info => info.signature === infos[0].signature)) {
     try {
       await writeFile(list, concatList(files.map((file, index) => ({ path: file.path, duration: infos[index].duration }))));
       await concat();
-      await verifyVideo(temporary, duration, log, { tolerance, requireAudio });
-      copied = true;
+      mergedInfo = await verifyVideo(temporary, duration, log, { tolerance, requireAudio });
     } catch (error) {
       log("无损合并校验失败，回退规范化合并", { error: String(error) });
       await rm(temporary, { force: true });
     }
   }
   const normalized: string[] = [];
-  if (!copied) {
+  if (!mergedInfo) {
     // One encoder and parameter set avoids incompatible H.264 headers.
-    const groups = new Map<string, { info: VideoInfo; count: number }>();
-    for (const info of infos) {
-      const key = `${info.width}x${info.height}@${info.rate}`;
-      groups.set(key, { info, count: (groups.get(key)?.count ?? 0) + 1 });
-    }
-    const reference = [...groups.values()].sort((a, b) => b.count - a.count)[0].info;
+    const reference = referenceVideo(infos);
     const width = Math.ceil(reference.width / 2) * 2, height = Math.ceil(reference.height / 2) * 2;
     for (const [index, file] of files.entries()) {
       const info = infos[index];
@@ -174,16 +194,18 @@ async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: 
     }
     await writeFile(list, concatList(normalized.map((file, index) => ({ path: file, duration: infos[index].duration }))));
     await concat();
-    await verifyVideo(temporary, duration, log, { requireAudio: true, tolerance });
+    mergedInfo = await verifyVideo(temporary, duration, log, { requireAudio: true, tolerance });
   }
   const hash = await fileHash(temporary);
   await rename(temporary, merged);
+  // A replacement for a damaged merge invalidates its dependent outputs.
+  // Certified direct cuts from this same job do not depend on the new merge.
+  if (manifest.merged) manifest.outputs = {};
   manifest.merged = { hash, start: 0, duration };
-  manifest.outputs = {};
   await task.save();
   for (const file of normalized) await rm(file, { force: true });
   log("合并结果就绪", { duration, reused: false });
-  return { merged, duration };
+  return { file: merged, info: mergedInfo };
 }
 
 const running = new Set<string>();
@@ -194,21 +216,55 @@ export async function separateVideos(directory: string, seconds: number, progres
   try {
     if (options.mergeAndSplit === false) return await optimizeEpisodeBitrates(directory, progress, log);
     segmentPlan(1, seconds);
+    const report = taskReport(log);
     const task = await prepare(directory, seconds, "split", progress);
-    const { merged, duration } = await mergeVideos(task, progress, log);
-    const mergedInfo = await probeVideo(merged);
-    const plan = segmentPlan(duration, seconds, mergedInfo.rate);
+    const duration = task.infos.reduce((total, info) => total + info.duration, 0);
+    const plan = segmentPlan(duration, seconds);
+    const encoders = createEncoderSelector(log);
+    // Finish existing merge-based jobs against their certified intermediate.
+    const useDirect = !task.manifest.merged && !existsSync(path.join(task.work, "merged.mp4"))
+      && alignedTracks(task.infos);
+    let direct = useDirect ? planDirectSplit(task.files, task.infos, plan, log) : undefined;
+    let input = direct
+      ? { file: path.join(task.work, "segment.txt"), info: direct.reference }
+      : await mergeVideos(task, progress, log);
+    log("分割方案", { direct: Boolean(direct), normalize: direct?.normalize, duration, count: plan.length });
     for (const [index, part] of plan.entries()) {
       const name = `第${index + 1}集.mp4`, target = path.join(task.output, name);
       if (await reuseVideo(target, task.manifest.outputs![name], part.start, part.duration, log,
-        { minimumBitrate, requireAudio: mergedInfo.hasAudio })) {
+        { minimumBitrate, requireAudio: input.info.hasAudio })) {
+        report.stats.reused++;
         await progress(`已核验并跳过 ${index + 1}/${plan.length}`);
         continue;
       }
-      await progress(`正在补充分离 ${index + 1}/${plan.length}`);
+      const position = `${index + 1}/${plan.length}`;
+      await progress(`正在补充分离 ${position}`);
       const temporary = path.join(task.work, `第${index + 1}集.partial.mp4`);
-      await encodeMinimumBitrate(merged, temporary, part.start, part.duration, log,
-        () => progress(`码率不足，正在自动调整 ${index + 1}/${plan.length}`));
+      const slice = await direct?.prepare(index, input.file);
+      let copied = false;
+      if (slice?.copy) {
+        await progress(`正在无损分割 ${position}`);
+        copied = await copySegment(input.file, temporary, part.duration, slice.frames, input.info.hasAudio, log);
+      }
+      if (copied) report.stats.copied++;
+      else {
+        const render = () => encodeMinimumBitrate(input.file, temporary, direct ? 0 : part.start, part.duration, log,
+          () => progress(`码率不足，正在自动调整 ${position}`), {
+            source: input.info, encoders, concat: Boolean(direct),
+            ...(direct && { filtered: slice?.filtered, expectedFrames: slice?.frames }),
+            onEncoder: encoder => progress(`${encoderNames[encoder]} 精确分割 ${position}`),
+          });
+        let rendered;
+        try { rendered = await render(); }
+        catch (error) {
+          if (!direct || !(error instanceof DirectRenderError)) throw error;
+          log("直接分割失败，改用兼容合并", { position, error: String(error) });
+          direct = undefined;
+          input = await mergeVideos(task, progress, log);
+          rendered = await render();
+        }
+        report.record(rendered.encoder);
+      }
       const hash = await fileHash(temporary);
       await rename(temporary, target);
       task.manifest.outputs![name] = { hash, start: part.start, duration: part.duration };
@@ -224,7 +280,6 @@ export async function separateVideos(directory: string, seconds: number, progres
       }
     }
     await task.save();
-    log("任务完成", { output: task.output, count: plan.length });
-    return { output: task.output, count: plan.length };
+    return report.finish("任务完成", task.output, plan.length);
   } finally { running.delete(key); }
 }

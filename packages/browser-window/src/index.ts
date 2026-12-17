@@ -1,11 +1,35 @@
 import type { chromium, BrowserContext, Page } from "playwright";
+import { openInstanceProfile, openLoginProfile, type AccountLogin } from "./profiles.js";
 
-type LaunchOptions = Parameters<typeof chromium.launchPersistentContext>[1];
+export { saveAccountCredentials, saveInstanceCredentials } from "./credentials.js";
+export { readLoginSignals } from "./login-state.js";
+export { accountBrowserPages, closeAccountLogins, renameAccountLogin } from "./profiles.js";
+export type { AccountLogin };
 
-/** Size platform windows to two thirds of the available width and three quarters of the height. */
+type LaunchOptions = NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>;
+
+/** Every platform instance and interactive login uses the same profile owner. */
 export async function launchPlatformBrowserContext(
   userDataDir: string,
-  options: LaunchOptions = {},
+  options: LaunchOptions & { credentialStatePath?: string; onCredentialWarning?: (message: string) => void } = {},
+): Promise<BrowserContext> {
+  const { credentialStatePath, onCredentialWarning, ...launchOptions } = options;
+  return openInstanceProfile(userDataDir, launchOptions.headless !== false, credentialStatePath,
+    () => launchBrowser(userDataDir, launchOptions), onCredentialWarning);
+}
+
+export function openAccountLogin(login: AccountLogin) {
+  return openLoginProfile(login, () => launchBrowser(login.userDataDir, {
+    ...login.browser,
+    headless: false,
+    acceptDownloads: true,
+  }));
+}
+
+/** Size platform windows to two thirds of the available width and three quarters of the height. */
+async function launchBrowser(
+  userDataDir: string,
+  options: LaunchOptions,
 ): Promise<BrowserContext> {
   // A shared desktop chunk can be loaded before a platform configures its browser root.
   // Playwright captures that root on import, so load it only at the runtime boundary.

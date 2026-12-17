@@ -1,6 +1,4 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import {
   TAOBAO_DRAMA_BATCH_PUBLISH_URL,
@@ -171,7 +169,7 @@ export async function launchTaobaoBrowserContext(
   try {
     const context = await launchPlatformBrowserContext(
       userDataDir,
-      taobaoBrowserLaunchOptions(options),
+      { ...taobaoBrowserLaunchOptions(options), credentialStatePath: options.credentialStatePath },
     );
     await installTaobaoStealth(context);
     log(
@@ -222,8 +220,7 @@ export async function saveTaobaoCredentialState(
   options: TaobaoDramaRuntimeOptions,
 ) {
   if (!options.credentialStatePath) return;
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
 }
 
 export async function waitForTaobaoPage(

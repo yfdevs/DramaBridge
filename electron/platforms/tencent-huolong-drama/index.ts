@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -21,10 +23,9 @@ import { cleanupBaiduNetdiskPlayletAfterTaskSuccess, ensureBaiduNetdiskShareDown
 import {
   directoryDefaultPath,
   ensureDirectories as ensureDirectoryPaths,
-  findLatestFile,
   normalizePlatformRunDataDir,
   openExistingPath,
-  openPathOrParent,
+  openStoragePath,
   playwrightBrowsersPath,
   resolveFromAppRoot,
   RuntimeController,
@@ -112,7 +113,7 @@ const defaults: TencentHuolongDramaConfig = {
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
   closeFailedTaskPages: "false",
-  runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\tencent-huolong-drama" : ".drama-runs/tencent-huolong-drama"),
+  runDataDir: ".drama-runs/tencent-huolong-drama",
   logRetentionDays: "3",
 };
 
@@ -167,26 +168,11 @@ function runDataDir(config = readConfig()) {
 }
 
 function storagePaths(config = readConfig(), accountId = config.accountProfileName): StoragePaths {
-  const encoded = encodeURIComponent(accountId.trim() || "default");
-  const accountDir = path.join(runDataDir(config), "auth", "accounts", encoded);
-  const logDir = path.join(runDataDir(config), "logs");
-  return {
-    runDataDir: runDataDir(config),
-    accountDir,
-    userDataDir: path.join(accountDir, "chromium-profile"),
-    credentialStatePath: path.join(accountDir, "storage-state.json"),
-    assetDownloadDir: path.join(runDataDir(config), "assets", encoded),
-    logDir,
-    logFilePath: path.join(logDir, `app-${new Date().toISOString().slice(0, 10)}.json`),
-  };
+  return accountRunPaths(runDataDir(config), accountId);
 }
 
 function ensureDirectories(paths: StoragePaths) {
   ensureDirectoryPaths([paths.runDataDir, paths.accountDir, paths.userDataDir, paths.assetDownloadDir, paths.logDir]);
-}
-
-function latestLog(paths = storagePaths()) {
-  return findLatestFile(paths.logDir, (fileName) => /\.(?:json|jsonl|log)$/i.test(fileName));
 }
 
 function platformLogger() {
@@ -194,7 +180,7 @@ function platformLogger() {
   return createElectronPlatformLogger({
     platform: "tencent-huolong-drama",
     scope: "runtime",
-    logDir: path.join(runDataDir(config), "logs"),
+    logDir: runPaths(runDataDir(config)).logDir,
     retentionDays: Number(config.logRetentionDays) || 3,
   });
 }
@@ -350,16 +336,17 @@ export function getTencentHuolongDramaPlatformRuntimeSummary() {
 }
 
 export function openTencentHuolongDramaLogDir() {
-  const paths = storagePaths();
-  ensureDirectories(paths);
-  return openExistingPath(paths.logDir);
+  const { logDir } = storagePaths();
+  ensureDirectoryPaths([logDir]);
+  return openExistingPath(logDir);
 }
 
 export function registerTencentHuolongDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("tencent-huolong-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({ platform: "tencent-huolong-drama", controller: controller, start: startRuntime, status });
   registerRuntimeAssetCleanupRoot({
     platform: "tencent-huolong-drama",
-    rootPath: path.join(storagePaths().runDataDir, "assets"),
+    rootPath: runPaths(storagePaths().runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1_000,
   });
@@ -391,12 +378,7 @@ export function registerTencentHuolongDramaPlatformHandlers() {
       properties: ["openDirectory", "createDirectory"],
     }));
   ipcMain.handle("tencent-huolong-drama:config:open-storage-path", (_event, key: keyof StoragePaths | "configFilePath" | "latestLog") => {
-    const paths = storagePaths();
-    ensureDirectories(paths);
-    if (key === "configFilePath") return openPathOrParent(configStore().path);
-    if (key === "latestLog") return openExistingPath(latestLog(paths));
-    if (key === "credentialStatePath" || key === "logFilePath") return openPathOrParent(paths[key]);
-    return openExistingPath(paths[key]);
+    return openStoragePath(storagePaths(), key, configStore().path);
   });
   ipcMain.handle("tencent-huolong-drama:service:status", async () => ({ ...await status(), serviceAction: controller.pendingAction }));
   ipcMain.handle("tencent-huolong-drama:accounts:list", async () => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -199,3 +199,28 @@ test(
     }
   },
 );
+
+test("offline setup only removes its own scratch directory and leaves resumable work intact", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "youtube-cache-"));
+  const runtime = new YoutubePythonRuntime();
+  try {
+    const cache = path.join(root, "cache");
+    const task = path.join(root, "work", "tasks", "retained");
+    await mkdir(task, { recursive: true });
+    await mkdir(path.join(cache, "other-install"), { recursive: true });
+    await writeFile(path.join(task, "progress"), "resume");
+    await assert.rejects(runtime.installDependencies({
+      sourceDirectory: root, workingDirectory: root, pythonExecutable: "", mediaDirectories: [],
+      settings: { proxy: "", paused: false }, netdisk: async () => null, saveSettings: () => {},
+      log: () => {},
+      download: async () => {
+        assert.ok((await readdir(cache)).some(name => name.startsWith("install-")));
+        throw new Error("offline fixture");
+      },
+    }), /offline fixture|不支持/);
+    assert.deepEqual(await readdir(cache), ["other-install"]);
+    assert.equal(await readFile(path.join(task, "progress"), "utf8"), "resume");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

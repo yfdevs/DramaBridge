@@ -1,4 +1,4 @@
-import { withAiFailureMaterials } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
 import { log } from "../shared/logger.js";
@@ -367,14 +367,15 @@ async function claimTask(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const failStage = classifyClaimedTaskFailStage(error);
     await reportBaiduDramaTask({
       ...options,
       taskId: payload.data.accountTaskId,
       workerId: payload.data.workerId,
       attemptCount: payload.data.attemptCount,
       success: false,
-      failStage: classifyClaimedTaskFailStage(error),
-      errorMessage: message,
+      failStage,
+      errorMessage: withTaskFailureDiagnostics(message, error, failStage),
       resultJson: {
         accountId: options.runtimeOptions?.baiduAccountId,
         accountName: options.runtimeOptions?.baiduAccountName,

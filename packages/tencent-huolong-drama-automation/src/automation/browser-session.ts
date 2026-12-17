@@ -1,6 +1,4 @@
-import { launchPlatformBrowserContext } from "@dramabridge/browser-window";
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { launchPlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
 import type { BrowserContext, Page } from "playwright";
 import { TENCENT_HUOLONG_DRAMA_LOGIN_URL } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -18,6 +16,7 @@ export async function launchTencentHuolongBrowserContext(
   options: TencentHuolongRuntimeOptions,
 ) {
   const context = await launchPlatformBrowserContext(userDataDir, {
+    credentialStatePath: options.credentialStatePath,
     args: ["--disable-blink-features=AutomationControlled"],
     extraHTTPHeaders: { "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" },
     headless: options.config?.browser?.headless ?? false,
@@ -33,8 +32,7 @@ export async function launchTencentHuolongBrowserContext(
 
 export async function saveCredentialState(context: BrowserContext, options: TencentHuolongRuntimeOptions) {
   if (!options.credentialStatePath) return;
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
 }
 
 export async function waitForLoginIfNeeded(

@@ -1,10 +1,10 @@
+import { dailyLogFile } from "@dramabridge/file-utils";
 import { app, shell } from "electron";
 import { mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   createAutomationLogger,
-  formatDateKey,
   type AutomationLogFields,
   type AutomationLogLevel,
 } from "@dramabridge/automation-logging";
@@ -25,7 +25,7 @@ export function getMainLogDir() {
 export function getMainLogFilePath() {
   const logDir = getMainLogDir();
   mkdirSync(logDir, { recursive: true });
-  return path.join(logDir, `app-${formatDateKey()}.json`);
+  return dailyLogFile(logDir);
 }
 
 export async function openMainLogDir() {

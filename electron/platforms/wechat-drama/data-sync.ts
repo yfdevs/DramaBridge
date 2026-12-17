@@ -1,3 +1,4 @@
+import { runPaths } from "@dramabridge/file-utils";
 import { app, shell } from "electron";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
@@ -14,6 +15,7 @@ import { playwrightBrowsersPath, selectDirectory } from "../shared";
 import { createElectronPlatformLogger } from "../../platform-logger";
 
 type Connection = {
+  runDataDir: string;
   dataSyncDownloadDirectory: string;
   dataSyncDryRun: string;
   dataSyncApiBaseUrl: string;
@@ -36,8 +38,8 @@ let lastConnection = "";
 let starting = false;
 let lastEvent: WeixinChannelsSyncEvent | undefined;
 const modes = ["assistant", "assistant-json", "promote-standard"] as const;
-function defaultDownloadDirectory() {
-  return path.join(app.getPath("downloads"), "微信视频号", "数据同步");
+function defaultDownloadDirectory(config: Connection) {
+  return path.join(runPaths(config.runDataDir).outputDir, "data-sync");
 }
 function publish(event: WeixinChannelsSyncEvent) {
   const stamped = { ...event, timestamp: event.timestamp ?? new Date().toISOString() };
@@ -59,15 +61,17 @@ function getRuntime(connection: Connection) {
     if (!dryRun && (!connection.dataSyncAdminUsername.trim() || !connection.dataSyncAdminPassword))
       throw new Error("请先在配置管理中填写数据同步管理员账号和密码");
     process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    const paths = runPaths(connection.runDataDir);
     const logger = createElectronPlatformLogger({
       platform: "wechat-drama",
       scope: "data-sync",
-      logDir: path.join(app.getPath("userData"), "logs", "wechat-drama"),
+      logDir: paths.logDir,
     });
     runtime = createWechatDataSyncRuntime({
-      defaultDownloadDirectory: defaultDownloadDirectory(),
+      defaultDownloadDirectory: defaultDownloadDirectory(connection),
       userDataDirectory: app.getPath("userData"),
-      profileRoot: path.join(app.getPath("userData"), "browser-profiles", "data-sync"),
+      profileRoot: paths.servicesDir,
+      legacyProfileRoot: path.join(app.getPath("userData"), "browser-profiles", "data-sync", "wechat-drama-data-sync"),
       browsersPath: playwrightBrowsersPath(),
       dryRun,
       closeFailedTaskPages: connection.closeFailedTaskPages === "true",
@@ -130,7 +134,7 @@ export function registerWechatDataSyncHandlers(readConfig: () => Connection) {
     if (runtime?.runningModes().length) throw new Error("请停止任务后再修改处理配置");
     // Normalize using the same runtime implementation, without requiring credentials.
     const validator = createWechatDataSyncRuntime({
-      defaultDownloadDirectory: defaultDownloadDirectory(),
+      defaultDownloadDirectory: defaultDownloadDirectory(readConfig()),
       userDataDirectory: app.getPath("userData"),
       profileRoot: "",
       browsersPath: "",
@@ -147,7 +151,7 @@ export function registerWechatDataSyncHandlers(readConfig: () => Connection) {
   trpcIpc.handle("wechat-drama:data-sync:open-directory", async () => {
     const directory = runtime?.runningModes().length
       ? runtime.downloadDirectory()
-      : readConfig().dataSyncDownloadDirectory.trim() || defaultDownloadDirectory();
+      : readConfig().dataSyncDownloadDirectory.trim() || defaultDownloadDirectory(readConfig());
     await mkdir(directory, { recursive: true });
     const error = await shell.openPath(directory);
     if (error) throw new Error(error);

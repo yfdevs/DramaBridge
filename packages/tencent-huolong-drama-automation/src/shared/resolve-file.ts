@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,8 +17,8 @@ export async function resolveFile(reference: string, options: TencentHuolongRunt
       "image/jpeg": ".jpg",
     } as Record<string, string>)[contentType ?? ""] || ".bin";
     const file = path.join(
-      options.assetDownloadDir,
-      "fixed-assets",
+      assetPaths(options.assetDownloadDir).downloads,
+      "fixed",
       `${createHash("sha1").update(reference).digest("hex").slice(0, 16)}${extension}`,
     );
     await mkdir(path.dirname(file), { recursive: true });
@@ -45,8 +46,8 @@ export async function resolveFile(reference: string, options: TencentHuolongRunt
     "image/jpeg": ".jpg",
   } as Record<string, string>)[contentType ?? ""] || ".bin";
   const file = path.join(
-    options.assetDownloadDir,
-    "task-files",
+    assetPaths(options.assetDownloadDir).downloads,
+    "tasks",
     `${createHash("sha1").update(reference).digest("hex").slice(0, 16)}${extension}`,
   );
   await mkdir(path.dirname(file), { recursive: true });

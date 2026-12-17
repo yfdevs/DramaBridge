@@ -452,7 +452,7 @@ export function AppTitlebarMemory() {
   const baiduCheckedAt = baiduQuota ? formatCheckedAt(baiduQuota.checkedAt) : null;
 
   return createPortal(
-    <div className="flex h-7 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1 text-[11px] leading-none text-muted-foreground">
+    <div className="flex h-7 translate-y-0.5 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1 text-[11px] leading-none text-muted-foreground">
       <div className="flex h-6 items-center gap-1">
         <TitlebarMetric
           ariaLabel={`系统内存：${memoryText}`}

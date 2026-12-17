@@ -23,6 +23,7 @@ export type WechatMiniProgramCatalogCoverStatus =
 
 export type WechatMiniProgramCatalogUploadTask = {
   id: string
+  miniAppId: string
   dramaId: number
   wxDramaId?: number
   dramaName: string

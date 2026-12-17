@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   cleanupEpisodeUploadFiles,
-  createRuntimeArtifactLease,
+  createEpisodeUploadDirectory,
   ensureVideoMinimumDimensions,
   findLocalEpisodeVideos,
   listLocalPosterImages,
@@ -59,13 +59,7 @@ export async function prepareTaobaoEpisodeVideos(
   await validateTaobaoEpisodeVideos(task, options);
   const sourceEpisodes = (await findTaobaoEpisodeVideos(task, options))
     .filter(episode => !options.collectionUploadPlan || options.collectionUploadPlan.missingEpisodeNumbers.includes(episode.index));
-  const uploadRootDir = path.join(
-    options.assetDownloadDir?.trim() || os.tmpdir(),
-    "taobao-video-preflight",
-  );
-  await mkdir(uploadRootDir, { recursive: true });
-  const uploadDir = await mkdtemp(path.join(uploadRootDir, "episode-upload-"));
-  await createRuntimeArtifactLease(uploadDir);
+  const uploadDir = await createEpisodeUploadDirectory(options.assetDownloadDir?.trim() || os.tmpdir());
   const prepared = { uploadDir, files: [] as string[] };
   const episodes = sourceEpisodes.map((episode) => ({ ...episode, sourceFile: episode.file }));
   log(options, `[taobao-drama] 视频文件校验完成：${episodes.length} 集，先上传原文件，仅在淘宝明确提示分辨率或码率不符合要求时转换对应剧集`);

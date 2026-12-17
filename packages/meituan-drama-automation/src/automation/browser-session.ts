@@ -1,5 +1,4 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
+import { saveInstanceCredentials } from "@dramabridge/browser-window";
 import {
   captureAutomationFailureDiagnostics,
   cleanupAutomationLogFiles,
@@ -279,7 +278,6 @@ export async function saveCredentialState(
     return;
   }
 
-  await mkdir(dirname(options.credentialStatePath), { recursive: true });
-  await context.storageState({ path: options.credentialStatePath });
+  await saveInstanceCredentials(context, options.credentialStatePath);
   log(options, `[meituan-drama] credential state saved: ${options.credentialStatePath}`);
 }

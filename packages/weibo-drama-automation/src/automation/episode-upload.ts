@@ -1,3 +1,4 @@
+import { assetPaths } from "@dramabridge/file-utils";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { ensureVideoMinimumDimensions } from "@dramabridge/media-assets";
@@ -123,8 +124,7 @@ export async function waitForWeiboEpisodeUploads(
         const result = await ensureVideoMinimumDimensions({
           inputFile: file,
           outputFile: path.join(
-            options.assetDownloadDir!,
-            "resolution-repair",
+            assetPaths(options.assetDownloadDir!).transcodes,
             path.basename(file),
           ),
           minimumWidth: 1080,

@@ -2,6 +2,7 @@ import { episodeSubmitDetails } from "../automation/episode-submit-trace.js";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import type { BrowserContext, Page } from "playwright";
 import {
+  withTaskFailureDiagnostics,
   captureAutomationFailureDiagnostics,
   formatAutomationErrorReport,
 } from "@dramabridge/automation-logging";
@@ -179,7 +180,7 @@ async function runTask(
       workerId: task.workerId,
       attemptCount: task.attemptCount,
       failStage: stage,
-      errorMessage: message,
+      errorMessage: withTaskFailureDiagnostics(message, error, stage),
       resultJson: { activeUrl: page.url(), accountId: task.accountId },
     }).catch((reportError) =>
       errorLog(options, `[tencent-huolong-drama] 失败回调异常：${errorMessage(reportError)}`),

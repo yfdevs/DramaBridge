@@ -1,22 +1,23 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import path from 'node:path';
 import {
   createAutomationLogger,
-  formatDateKey,
   type AutomationLogEntry,
   type AutomationLogger,
 } from '@dramabridge/automation-logging';
 import { z } from 'zod';
 
+const defaults = runPaths(path.resolve(".drama-runs", "tiktok-drama"));
 const configSchema = z.object({
-  logFile: z.string().min(1).default(path.resolve(`logs/app-${formatDateKey()}.json`)),
+  logFile: z.string().min(1).default(defaults.logFilePath),
   logLevel: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   loginUrl: z.string().url().default('https://www.tiktokdramacenter.com/login'),
   draftUrl: z.string().url().default('https://www.tiktokdramacenter.com/series/draft'),
-  userDataDir: z.string().min(1).default(path.resolve('.auth/tiktok')),
+  userDataDir: z.string().min(1).default(accountRunPaths(defaults.runDataDir).userDataDir),
   videoDir: z.string().min(1).default(path.resolve('videos')),
   schemeApi: z.string().url().optional(),
-  schemeFile: z.string().min(1).default('scheme.local.json'),
-  tempDir: z.string().min(1).default(path.resolve('.tmp')),
+  schemeFile: z.string().min(1).default(path.join(defaults.dataDir, "scheme.json")),
+  tempDir: z.string().min(1).default(defaults.workDir),
   postTaskWatchMs: z.number().nonnegative().default(5_000),
   submit: z.boolean().default(false),
   keepBrowserOpen: z.boolean().default(true),

@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
-import { formatAutomationErrorReport } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, formatAutomationErrorReport } from "@dramabridge/automation-logging";
 import {
   claimMeituanAccountTaskApi,
   fetchReadyMeituanAccountTasksApi,
@@ -237,7 +237,7 @@ export async function runMeituanAccountTaskWorker(options: {
             taskId: claimed.accountTaskId,
             success: false,
             failStage,
-            errorMessage: message,
+            errorMessage: withTaskFailureDiagnostics(message, error, failStage),
             resultJson: {
               activeUrl: taskPage?.url() ?? page.url(),
               accountId: account.accountId,

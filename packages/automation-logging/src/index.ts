@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
-import { writeJsonAtomic } from "@dramabridge/file-utils";
-import { readFile, mkdir, readdir, rm, stat, unlink } from "node:fs/promises";
+export { formatDateKey } from "@dramabridge/file-utils";
+import { formatDateKey, runPaths, writeJsonAtomic } from "@dramabridge/file-utils";
+import { readFile, mkdir, readdir, rm, rmdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import {
@@ -11,7 +12,9 @@ import {
 } from "winston";
 
 import { conciseLogMessageRules } from "./log-messages.js";
+import { ansiEscapePattern, appendTaskFailureDetails, splitTaskFailure } from "./task-failure.js";
 import { formatErrorMessageLayout, splitAiRequestDiagnostics } from "./error-layout.js";
+export { withTaskFailureDiagnostics } from "./task-failure.js";
 export { formatErrorMessageLayout, formatUserFacingError, formatGroupedFailureReport } from "./error-layout.js";
 
 export async function withAiFailureMaterials(
@@ -83,7 +86,7 @@ export function isBrowserClosedError(error: unknown): boolean {
             : typeof current === "number" || typeof current === "boolean"
               ? String(current)
               : "";
-    if (browserClosedErrorPattern.test(message)) return true;
+    if (browserClosedErrorPattern.test(splitTaskFailure(message).summary)) return true;
     current =
       typeof current === "object" && "cause" in current
         ? (current as { cause?: unknown }).cause
@@ -142,6 +145,9 @@ const errorCodeDescriptions: Readonly<Record<string, string>> = {
   KUAISHOU_DRAMA_IMAGE_CROP_CONFIRM_TIMEOUT: "快手封面裁剪确认超时",
   KUAISHOU_DRAMA_IMAGE_UPLOAD_NOT_CONFIRMED: "快手封面上传后未显示有效预览",
   KUAISHOU_DRAMA_COVER_IMAGES_FAILED: "快手用户版本封面读取失败",
+  KUAISHOU_DRAMA_EXISTING_REVENUE_UNKNOWN:
+    "快手查到同名短剧，但未返回有效的售卖方式，无法判断是否为同一版本。请核对该剧的付费或广告解锁设置",
+  DOUYIN_DRAMA_SERIES_DIALOG_NOT_OPENED: "未识别到抖音添加系列剧弹窗，请检查弹窗标题和页面提示",
   TENCENT_HUOLONG_DRAMA_AI_COVER_GENERATION_FAILED: "腾讯火龙 AI 封面生成失败",
   TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_UNCONFIRMED: "腾讯尚未返回专辑编号，请先在内容管理核对该剧是否已创建",
   TENCENT_HUOLONG_DRAMA_ALBUM_SUBMIT_FAILED: "腾讯未接受专辑创建请求",
@@ -211,7 +217,6 @@ const codeSuffixDescriptions: ReadonlyArray<readonly [RegExp, string]> = [
   [/API_BASE_URL_REQUIRED$/, "未配置任务接口地址"],
 ];
 
-const ansiEscapePattern = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, "g");
 const upperErrorCodePattern = /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+){2,}\b/g;
 const bracketErrorCodePattern = /^\[([a-z][a-z0-9_-]+)\]\s*/i;
 
@@ -224,7 +229,8 @@ export function formatAutomationErrorReport(
   error: unknown,
   options: AutomationErrorReportOptions = {},
 ): string {
-  const inputs = errorCauseMessages(error).map(splitAiRequestDiagnostics);
+  const callback = typeof error === "string" ? splitTaskFailure(error) : undefined;
+  const inputs = errorCauseMessages(callback?.summary ?? error).map(splitAiRequestDiagnostics);
   const diagnostics = unique(inputs.flatMap((input) => input.diagnostics));
   const rawMessages = inputs.map((input) => input.message).filter(Boolean);
   const codes = unique(rawMessages.flatMap((message) => extractErrorCodes(message)));
@@ -248,7 +254,8 @@ export function formatAutomationErrorReport(
     body.length > maximumBodyLength
       ? `${body.slice(0, Math.max(1, maximumBodyLength - 1)).trimEnd()}…`
       : body;
-  return [formatErrorMessageLayout(`${limitedBody}${codeSuffix}`), ...diagnostics].join("\n\n");
+  const summary = [formatErrorMessageLayout(`${limitedBody}${codeSuffix}`), ...diagnostics].join("\n\n");
+  return callback?.details ? appendTaskFailureDetails(summary, callback.details) : summary;
 }
 
 function errorCauseMessages(error: unknown): string[] {
@@ -745,7 +752,7 @@ export function createAutomationLogger(options: CreateAutomationLoggerOptions): 
       logFilePath: options.logFilePath,
     });
     scheduleAutomationFailureCleanup(
-      path.join(runDataDir, failureDirectoryName),
+      runPaths(runDataDir).failuresDir,
       defaultFailureRetentionDays,
     );
   }
@@ -851,7 +858,6 @@ export type AutomationFailureDiagnostic = {
   screenshotError?: string;
 };
 
-const failureDirectoryName = "failures";
 const defaultFailureRetentionDays = 7;
 const failureCleanupIntervalMs = 6 * 60 * 60 * 1_000;
 
@@ -866,7 +872,7 @@ export async function captureAutomationFailureDiagnostics(
   try {
     const runDataDir = resolveAutomationRunDataDir(options);
     const capturedAt = new Date();
-    const failureRoot = path.join(runDataDir, failureDirectoryName);
+    const failureRoot = runPaths(runDataDir).failuresDir;
     scheduleAutomationFailureCleanup(failureRoot, options.retentionDays);
     await cleanupAutomationFailureDirectory(failureRoot, options.retentionDays).catch(
       () => undefined,
@@ -927,7 +933,7 @@ export async function cleanupAutomationFailureDiagnostics(options: {
   logFilePath?: string;
   retentionDays?: number;
 }) {
-  const failureRoot = path.join(resolveAutomationRunDataDir(options), failureDirectoryName);
+  const failureRoot = runPaths(resolveAutomationRunDataDir(options)).failuresDir;
   scheduleAutomationFailureCleanup(failureRoot, options.retentionDays);
   await cleanupAutomationFailureDirectory(failureRoot, options.retentionDays);
 }
@@ -955,7 +961,6 @@ function scheduleAutomationFailureCleanup(failureRoot: string, retentionDays?: n
 
 async function cleanupAutomationFailureDirectory(failureRoot: string, retentionDays?: number) {
   const resolvedRoot = path.resolve(failureRoot);
-  await mkdir(resolvedRoot, { recursive: true });
   const cutoff = Date.now() - Math.max(1, retentionDays ?? defaultFailureRetentionDays) * 86_400_000;
   for (const dateEntry of await readdir(resolvedRoot, { withFileTypes: true }).catch(() => [])) {
     if (!dateEntry.isDirectory() || !/^\d{4}-\d{2}-\d{2}$/.test(dateEntry.name)) continue;
@@ -970,8 +975,8 @@ async function cleanupAutomationFailureDirectory(failureRoot: string, retentionD
         await rm(failureDirectory, { recursive: true, force: true }).catch(() => undefined);
       }
     }
-    const remaining = await readdir(dateDirectory).catch(() => ["unavailable"]);
-    if (remaining.length === 0) await rm(dateDirectory, { recursive: false }).catch(() => undefined);
+    // rmdir only succeeds if the folder is still empty, even with concurrent writers.
+    await rmdir(dateDirectory).catch(() => undefined);
   }
 }
 
@@ -1089,14 +1094,6 @@ function formatIdentifier(value: string) {
       .replace(/^_+|_+$/g, "")
       .toUpperCase() || "UNKNOWN"
   );
-}
-
-export function formatDateKey(date = new Date()) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0"),
-  ].join("-");
 }
 
 function resolveLogArguments(
@@ -1465,10 +1462,7 @@ export async function cleanupAutomationLogFiles(configuredPath: string, retentio
         const fileStat = await stat(filePath).catch(() => undefined);
         if (fileStat && fileStat.mtimeMs < cutoff) await unlink(filePath).catch(() => undefined);
       }
-      if (index > 0) {
-        const remaining = await readdir(dir).catch(() => ["unavailable"]);
-        if (remaining.length === 0) await rm(dir, { recursive: false }).catch(() => undefined);
-      }
+      if (index > 0) await rmdir(dir).catch(() => undefined);
     }),
   );
 }

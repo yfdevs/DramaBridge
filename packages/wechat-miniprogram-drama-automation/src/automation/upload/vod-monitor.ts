@@ -1,4 +1,5 @@
-import { writeJsonAtomic } from "@dramabridge/file-utils";
+import path from "node:path";
+import { runPaths, writeJsonAtomic } from "@dramabridge/file-utils";
 import type { Page, Request, Response } from "playwright";
 import { resolveRunDataPath } from "../../shared/config.js";
 import { minutesToMs } from "../../shared/settings-value.js";
@@ -149,7 +150,7 @@ async function readVodFinishedResponse(
 }
 
 async function writeVodUploadReport(report: VodUploadReport): Promise<void> {
-  const reportPath = resolveRunDataPath("episode-vod-upload-report.json");
+  const reportPath = path.join(runPaths(resolveRunDataPath()).outputDir, "episode-vod-upload-report.json");
   await writeJsonAtomic(reportPath, report);
   vodLogger.info("上传诊断报告已保存", { path: reportPath });
 }

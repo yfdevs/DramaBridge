@@ -37,6 +37,18 @@ import {
 } from "@/platforms/wechat-miniprogram-drama/catalog-upload-service";
 import { wechatMiniProgramService } from "@/platforms/wechat-miniprogram-drama/service";
 
+const miniAppNames: Record<string, string> = {
+  wx562af8b2d0dfbd58: "云雨剧场",
+  wxd1462c021bc8f5f4: "潼影大剧院",
+  wx0d95b5c89b577b1b: "宸光小剧院",
+  wx5d09f00083f3c14f: "红薯剧院",
+  wx9b744ca1135fc609: "荞豆剧场",
+};
+
+function miniAppLabel(miniApp: { appId: string; hosts: string[] }) {
+  return miniAppNames[miniApp.appId] ?? miniApp.appId;
+}
+
 const stateLabels: Record<WechatMiniProgramCatalogUploadState, string> = {
   discovered: "等待处理",
   "missing-source": "缺少网盘链接",
@@ -217,8 +229,9 @@ export function WechatMiniProgramCatalogUploadWindow() {
   const refresh = useCallback(async () => {
     try {
       setWorkspace(await wechatMiniProgramCatalogUploadService.workspace());
+      setWorkspace(await wechatMiniProgramCatalogUploadService.loadMiniApps());
     } catch (error) {
-      toast.error("无法读取前四集与封面入库记录", {
+      toast.error("无法登录或读取小程序列表", {
         description: error instanceof Error ? error.message : String(error),
       });
     } finally {
@@ -254,7 +267,13 @@ export function WechatMiniProgramCatalogUploadWindow() {
   }, []);
 
   useEffect(() => {
-    if (autoSyncSeconds === 0 || workspace?.queue.running || workspace?.sync.running) return;
+    if (
+      autoSyncSeconds === 0 ||
+      !workspace?.selectedMiniAppId ||
+      workspace.auth.state !== "authenticated" ||
+      workspace.queue.running ||
+      workspace.sync.running
+    ) return;
 
     const syncCatalog = async () => {
       if (autoSyncInFlight.current) return;
@@ -271,7 +290,13 @@ export function WechatMiniProgramCatalogUploadWindow() {
 
     const interval = window.setInterval(() => void syncCatalog(), autoSyncSeconds * 1000);
     return () => window.clearInterval(interval);
-  }, [autoSyncSeconds, workspace?.queue.running, workspace?.sync.running]);
+  }, [
+    autoSyncSeconds,
+    workspace?.auth.state,
+    workspace?.queue.running,
+    workspace?.selectedMiniAppId,
+    workspace?.sync.running,
+  ]);
 
   const counts = useMemo(() => {
     const tasks = workspace?.tasks ?? [];
@@ -282,6 +307,10 @@ export function WechatMiniProgramCatalogUploadWindow() {
       missing: tasks.filter((task) => !task.baiduNetdiskUrl?.trim()).length,
     };
   }, [workspace]);
+
+  const selectedMiniApp = workspace?.miniApps.find(
+    (miniApp) => miniApp.appId === workspace.selectedMiniAppId,
+  );
 
   const retryableTasks = useMemo(
     () =>
@@ -372,7 +401,12 @@ export function WechatMiniProgramCatalogUploadWindow() {
             <Button
               size="sm" className="h-7 px-3 text-xs" aria-label="获取全部剧目" title="获取全部剧目"
               variant="outline"
-              disabled={initialLoading || pendingAction !== null || Boolean(workspace?.queue.running)}
+              disabled={
+                initialLoading ||
+                pendingAction !== null ||
+                !workspace?.selectedMiniAppId ||
+                Boolean(workspace?.queue.running)
+              }
               onClick={() =>
                 void runAction(
                   "sync",
@@ -408,7 +442,12 @@ export function WechatMiniProgramCatalogUploadWindow() {
             <Button
               size="sm" className="h-7 px-3 text-xs" aria-label={workspace?.queue.running ? "暂停接续" : "开始处理"} title={workspace?.queue.running ? "暂停接续" : "开始处理"}
               variant={workspace?.queue.running ? "outline" : "default"}
-              disabled={initialLoading || pendingAction !== null || Boolean(workspace?.sync.running)}
+              disabled={
+                initialLoading ||
+                pendingAction !== null ||
+                !workspace?.selectedMiniAppId ||
+                Boolean(workspace?.sync.running)
+              }
               onClick={() =>
                 void runAction(
                   "queue",
@@ -439,6 +478,52 @@ export function WechatMiniProgramCatalogUploadWindow() {
           <ManagementStatusSkeleton label="正在读取入库记录" />
         ) : (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+            <span className="inline-flex items-center gap-2">
+              <span className="text-muted-foreground">小程序</span>
+              <Select
+                value={workspace?.selectedMiniAppId || undefined}
+                disabled={
+                  pendingAction !== null ||
+                  Boolean(workspace?.queue.running) ||
+                  Boolean(workspace?.sync.running) ||
+                  !workspace?.miniApps.length
+                }
+                onValueChange={(miniAppId) => {
+                  if (!miniAppId) return;
+                  void runAction(
+                    "mini-app",
+                    () => wechatMiniProgramCatalogUploadService.selectMiniApp(miniAppId),
+                    "已切换小程序，剧目列表按新账号重新加载",
+                  );
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="h-7 w-40 text-xs"
+                  aria-label="选择要入库的小程序"
+                >
+                  <SelectValue placeholder="请选择要管理的小程序">
+                    {selectedMiniApp ? miniAppLabel(selectedMiniApp) : undefined}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent
+                  side="bottom"
+                  align="start"
+                  sideOffset={4}
+                  alignItemWithTrigger={false}
+                  positionerClassName="z-[100]"
+                >
+                  <SelectGroup>
+                    {(workspace?.miniApps ?? []).map((miniApp) => (
+                      <SelectItem key={miniApp.appId} value={miniApp.appId}>
+                        {miniAppLabel(miniApp)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </span>
+            {pendingAction === "mini-app" ? <Spinner className="size-3" /> : null}
             <span className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
@@ -446,11 +531,15 @@ export function WechatMiniProgramCatalogUploadWindow() {
               />
               {workspace?.queue.running ? "队列运行中" : "队列已暂停"}
             </span>
-            <span className="text-muted-foreground">
-              {workspace?.sync.running
-                ? `同步第 ${Math.min((workspace.sync.currentPage ?? 0) + 1, workspace.sync.totalPages ?? 1)}/${workspace.sync.totalPages ?? "—"} 页，已读取 ${workspace.sync.syncedCount} 部`
-                : `剧目 ${workspace?.tasks.length ?? 0} 部${workspace?.sync.lastSyncedAt ? `，更新于 ${formatDateTime(workspace.sync.lastSyncedAt)}` : ""}`}
-            </span>
+            {workspace?.sync.running ? (
+              <span className="text-muted-foreground">
+                同步第 {Math.min((workspace.sync.currentPage ?? 0) + 1, workspace.sync.totalPages ?? 1)}/{workspace.sync.totalPages ?? "—"} 页，已读取 {workspace.sync.syncedCount} 部
+              </span>
+            ) : workspace?.sync.lastSyncedAt ? (
+              <span className="text-muted-foreground">
+                更新于 {formatDateTime(workspace.sync.lastSyncedAt)}
+              </span>
+            ) : null}
             {workspace?.queue.totalCount ? (
               <span className="text-muted-foreground">
                 处理进度 {workspace.queue.processedCount}/{workspace.queue.totalCount}

@@ -76,6 +76,12 @@ export async function publishRepairEdit(run: string, output: string) {
 
 export async function checkedRepairRun(outputRoot: string, key: string, raw: string) {
   const run = await realpath(raw);
+  // Stored reports contain absolute paths. Validate legacy entries against the original library.
+  if (path.basename(outputRoot) === "script-ai" && path.basename(path.dirname(outputRoot)) === "output") {
+    const legacy = path.resolve(outputRoot, "../..", "script-ai-output");
+    const relative = path.relative(legacy, run);
+    if (!relative.startsWith("..") && !path.isAbsolute(relative)) outputRoot = legacy;
+  }
   if (path.basename(run) !== processFolder && !/^video-review-[a-f0-9-]{36}$/.test(path.basename(run))) throw new Error("分析目录名称无效");
   const version = assetVersion(run);
   if (version) {

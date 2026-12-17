@@ -1,3 +1,4 @@
+import { preparePlatformRunDirectory } from "./platforms/shared/run-migration";
 import { imageConnectionTestPrompt } from "@dramabridge/platform-prompts";
 import {
   createOpenAiCompatibleClient,
@@ -202,7 +203,8 @@ function normalizeGlobalAppConfig(config: Partial<GlobalAppConfig>): GlobalAppCo
 }
 
 export function readGlobalAppConfig(): GlobalAppConfig {
-  let config = getStore().get("config");
+  // Older profiles can have a partial config object. Preserve explicit false values.
+  let config = { ...defaultStoredConfig, ...getStore().get("config") };
   if (
     !config.aiApiKeyCiphertext &&
     !config.aiModel.trim() &&
@@ -322,10 +324,12 @@ export function resolveGlobalPlatformDirectories(
   const runDataRoot = config.runDataRoot?.trim();
   const localMaterialRoot = config.localMaterialRoot?.trim();
 
+  const runDataDir = runDataRoot
+    ? path.join(configuredDirectory(runDataRoot), platformDirectoryName)
+    : resolveFromAppRoot(portableDirectory(fallback.runDataDir, path.join(app.getPath("userData"), ".drama-runs", platformDirectoryName)));
+  preparePlatformRunDirectory(platformDirectoryName, runDataDir);
   return {
-    runDataDir: runDataRoot
-      ? path.join(configuredDirectory(runDataRoot), platformDirectoryName)
-      : resolveFromAppRoot(portableDirectory(fallback.runDataDir, path.join(app.getPath("userData"), ".drama-runs", platformDirectoryName))),
+    runDataDir,
     localMaterialRoot: localMaterialRoot ? configuredDirectory(localMaterialRoot) : portableDirectory(fallback.localMaterialRoot, path.join(app.getPath("downloads"), "DramaBridge")),
   };
 }
@@ -460,7 +464,7 @@ export function registerGlobalAppConfigHandlers(
   });
   ipcMain.handle("app:config:save", (_event, config: Partial<GlobalAppConfig>) => {
     const previous = readGlobalAppConfig();
-    const saved = saveGlobalAppConfig(config);
+    const saved = saveGlobalAppConfig({ ...previous, ...config });
     if (previous.theme !== saved.theme) applyAppTheme(saved.theme);
     const directoryChanged =
       previous.runDataRoot !== saved.runDataRoot ||

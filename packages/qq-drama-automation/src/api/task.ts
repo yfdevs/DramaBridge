@@ -1,5 +1,5 @@
 import { qqSummaryInstructions } from "@dramabridge/platform-prompts";
-import { withAiFailureMaterials } from "@dramabridge/automation-logging";
+import { withTaskFailureDiagnostics, withAiFailureMaterials } from "@dramabridge/automation-logging";
 import { z } from "zod";
 import { optimizeTextLength } from "@dramabridge/ai";
 import { formatAutomationErrorReport, isBrowserClosedError } from "@dramabridge/automation-logging";
@@ -310,7 +310,7 @@ async function claimTask(
       taskId: payload.data.accountTaskId,
       success: false,
       failStage,
-      errorMessage: message,
+      errorMessage: withTaskFailureDiagnostics(message, error, failStage),
       resultJson: {
         accountId: options.runtimeOptions?.qqAccountId,
         accountName: options.runtimeOptions?.qqAccountName,

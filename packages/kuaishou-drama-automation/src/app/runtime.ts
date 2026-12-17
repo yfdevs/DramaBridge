@@ -39,7 +39,7 @@ import {
 } from "../shared/local-episode-videos.js";
 import { prepareKuaishouDramaTaskMaterials } from "../shared/poster-materials.js";
 import { isKuaishouDailyUploadLimitError } from "../automation/warning-guard.js";
-import { KuaishouDramaVariantFailures } from "../automation/variant-results.js";
+import { KuaishouDramaVariantFailures, kuaishouFailureReport } from "../automation/variant-results.js";
 
 const baiduNetdiskRetryDelayMs = 5_000;
 
@@ -542,7 +542,7 @@ export async function startKuaishouDramaRuntime(
                 attemptCount: failedTask.attemptCount,
                 success: false,
                 failStage: stage,
-                errorMessage: message,
+                errorMessage: kuaishouFailureReport(message, error, stage),
               });
               await flushReports();
             }

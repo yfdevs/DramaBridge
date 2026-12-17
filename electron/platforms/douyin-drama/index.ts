@@ -1,3 +1,5 @@
+import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -5,7 +7,6 @@ import { trpcIpc as ipcMain } from "../../ipc";
 import Store from "electron-store";
 import { createValidatedStore } from "../../core/config-store";
 import { existsSync, statSync } from "node:fs";
-import path from "node:path";
 import {
   directoryDefaultPath,
   ensureDirectories,
@@ -112,7 +113,7 @@ const defaultConfig: DouyinDramaConfig = {
   headless: "false",
   operationDelaySeconds: "0",
   taskPollIntervalSeconds: "10",
-  runDataDir: (process.platform === "win32" ? "D:\\.drama-runs\\douyin-drama" : ".drama-runs/douyin-drama"),
+  runDataDir: ".drama-runs/douyin-drama",
   logRetentionDays: "3",
   closeFailedTaskPages: "false",
 };
@@ -198,35 +199,13 @@ function storagePaths(
   config = readConfig(),
   profile = "default",
 ): DouyinDramaStoragePaths {
-  const runDataDir = resolveFromAppRoot(config.runDataDir);
-  const accountDir = path.join(
-    runDataDir,
-    "auth",
-    "accounts",
-    encodeURIComponent(profile),
-  );
-  const logDir = path.join(runDataDir, "logs");
-  const now = new Date();
-  const dateKey = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-  ].join("-");
-  return {
-    runDataDir,
-    accountDir,
-    userDataDir: path.join(accountDir, "chromium-profile"),
-    credentialStatePath: path.join(accountDir, "storage-state.json"),
-    assetDownloadDir: path.join(runDataDir, "assets", encodeURIComponent(profile)),
-    logDir,
-    logFilePath: path.join(logDir, `app-${dateKey}.json`),
-  };
+  return accountRunPaths(resolveFromAppRoot(config.runDataDir), profile);
 }
 
 function registerDouyinRuntimeAssetCleanup(config = readConfig()) {
   registerRuntimeAssetCleanupRoot({
     platform: "douyin-drama",
-    rootPath: path.join(storagePaths(config).runDataDir, "assets"),
+    rootPath: runPaths(storagePaths(config).runDataDir).assetsDir,
     maxDepth: 2,
     retentionMs: 3 * 60 * 60 * 1000,
   });
@@ -401,6 +380,7 @@ export function openDouyinDramaLogDir() {
 }
 
 export function registerDouyinDramaPlatformHandlers() {
+  registerCollectionAccountHandlers("douyin-drama", id => storagePaths(readConfig(), id));
   registerAccountControl({ platform: "douyin-drama", controller: runtimeController, start: startRuntime, status });
   registerDouyinRuntimeAssetCleanup();
   ipcMain.handle("douyin-drama:config:get", () => ({
