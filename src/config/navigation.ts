@@ -25,6 +25,7 @@ export type AppRoute =
   | "tools/video-separation"
   | SharedPlatformRoute
   | "app/updates"
+  | "app/mcp"
   | "app/config"
   | "wechat-drama/data-sync"
   | "wechat-drama/publish"
@@ -82,6 +83,7 @@ const appRoutes = [
   "youtube-drama/logs",
   "tools/video-separation",
   "app/updates",
+  "app/mcp",
   "app/config",
   "wechat-drama/data-sync",
   "wechat-drama/publish",
@@ -309,7 +311,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "微信视频号",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "wechat-drama/service",
         icon: Terminal,
       },
@@ -326,7 +328,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "微信小程序",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "wechat-miniprogram-drama/service",
         icon: Terminal,
       },
@@ -351,7 +353,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "美团",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "meituan-drama/service",
         icon: Terminal,
       },
@@ -366,7 +368,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "淘宝",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "taobao-drama/service",
         icon: Terminal,
       },
@@ -381,7 +383,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "快手",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "kuaishou-drama/service",
         icon: Terminal,
       },
@@ -402,7 +404,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "QQ",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "qq-drama/service",
         icon: Terminal,
       },
@@ -417,7 +419,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "微博",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "weibo-drama/service",
         icon: Terminal,
       },
@@ -432,7 +434,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "火龙漫剧",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "tencent-huolong-drama/service",
         icon: Terminal,
       },
@@ -447,7 +449,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "爱奇艺",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "iqiyi-drama/service",
         icon: Terminal,
       },
@@ -462,7 +464,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "百度",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "baidu-drama/service",
         icon: Terminal,
       },
@@ -477,7 +479,7 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "抖音",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "douyin-drama/service",
         icon: Terminal,
       },
@@ -492,11 +494,11 @@ const platformNavigationGroups: NavigationGroup[] = [
     title: "TikTok",
     items: [
       {
-        title: "实例",
+        title: "传剧",
         route: "tiktok-drama/service",
         icon: Terminal,
       },
-      { title: "转存网盘", route: "tiktok-drama/netdisk", icon: CloudUpload },
+      { title: "二创", route: "tiktok-drama/netdisk", icon: CloudUpload },
       {
         title: "配置管理",
         route: "tiktok-drama/config",
@@ -510,7 +512,7 @@ const platformNavigationGroups: NavigationGroup[] = [
       { title: "改剧", route: "pinduoduo-drama/repair", icon: List },
         { title: "视频分析", route: "pinduoduo-drama/script-ai", icon: FineTune },
       {
-        title: "实例",
+        title: "传剧",
         route: "pinduoduo-drama/service",
         icon: Terminal,
       },

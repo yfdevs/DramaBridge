@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { startMcpServer } from "@dramabridge/mcp-server";
+import { createBaiduTools } from "../../electron/platforms/baidu-netdisk/mcp";
 import { createServer, type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
@@ -41,6 +43,81 @@ class MemoryTasks implements ExternalDownloadTaskStore {
     this.tasks.set(task.taskId, structuredClone(task));
   }
 }
+
+test("LAN MCP discovers, deduplicates, controls and tracks Baidu downloads without exposing other tasks", async t => {
+  const store = new MemoryTasks();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const actions: string[] = [];
+  let attempts = 0;
+  const queue = new ExternalDownloads(store, async input => {
+    attempts++;
+    started.resolve();
+    await finish.promise;
+    if (attempts === 1) throw Error("网络中断");
+    return { localPath: "/materials/" + input.resourceName, episodeCount: 3 };
+  });
+  const register = createBaiduTools({
+    manager: () => queue,
+    status: async () => ({
+      platform: "baidu-netdisk", isWindows: true, os: "win32", port: 1234, targetCount: 1,
+      supported: true, ready: true, appRunning: true, cdpRunning: true, checkedAt: "", message: "就绪",
+    }),
+    progress: () => ({ percent: 35, transferredBytes: 35, totalBytes: 100, speedText: "1MB/s",
+      nativeStatus: "下载中", localActivityAt: undefined, message: undefined }),
+    control: async (_, action, check) => { check(); actions.push(action); },
+  });
+  // Same-machine requests to a LAN address would otherwise still be marked local.
+  const server = await startMcpServer([s => register(s, { local: false })], 0);
+  const endpoint = server.urls()[1] ?? server.urls()[0];
+  t.after(async () => { finish.resolve(); queue.close(); await server.close(); });
+  const call = async (name: string, args = {}) => {
+    const response = await fetch(endpoint, {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: name ? "tools/call" : "tools/list",
+        params: name ? { name, arguments: args } : {} }),
+    });
+    const reply = await response.json();
+    assert.ok(reply.result, JSON.stringify(reply.error));
+    return reply.result;
+  };
+  assert.equal((await call("")).tools.length, 5);
+  assert.equal((await call("baidu_netdisk_status")).structuredContent.ready, true);
+  const input = { resourceName: "测试剧", shareText: "链接：https://pan.baidu.com/s/test 提取码：Ab12" };
+  for (const bad of [{ resourceName: "../test" }, { shareText: "https://pan.baidu.com/s/test" },
+    { callbackUrl: "http://example.org" }, { shareText: input.shareText.repeat(2) }]) {
+    assert.equal((await call("baidu_download", { ...input, ...bad })).isError, true);
+  }
+  assert.equal(store.list().length, 0);
+  const submission = await call("baidu_download", input);
+  assert.doesNotMatch(JSON.stringify(submission), /Ab12|pan\.baidu/);
+  const { taskId } = submission.structuredContent;
+  await started.promise;
+  assert.equal(queue.get(taskId).request.inferEpisodeCount, true);
+  const repeat = await call("baidu_download", { ...input, shareText: "https://pan.baidu.com/s/test?pwd=Ab12" });
+  assert.equal(repeat.structuredContent.taskId, taskId);
+  assert.equal(repeat.structuredContent.created, false);
+  const status = async () => (await call("baidu_download_status", { taskId })).structuredContent;
+  assert.equal((await status()).progress.percent, 35);
+  for (const action of ["pause", "resume"]) await call("baidu_download_control", { taskId, action });
+  assert.deepEqual(actions, ["pause", "resume"]);
+  finish.resolve();
+  assert.equal((await queue.wait(taskId)).status, "failed");
+  assert.equal((await call("baidu_download_control", { taskId, action: "retry" })).structuredContent.attempt, 2);
+  assert.equal((await queue.wait(taskId)).status, "completed");
+  assert.equal((await status()).result.localPath, "/materials/测试剧");
+  const other = queue.submit({ ...request, requestId: "mcp:baidu:fake" }).task;
+  assert.equal((await call("baidu_download_status", { taskId: other.taskId })).isError, true);
+  assert.equal((await call("baidu_download_list")).structuredContent.tasks.length, 1);
+  const local = await startMcpServer([register], 0);
+  t.after(() => local.close());
+  const response = await fetch(local.urls()[0], {
+    method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+  });
+  const reply = await response.json();
+  assert.equal(reply.result.tools.length, 5);
+});
 
 test("cleaned completed downloads automatically requeue once and keep their original task identity", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "redownload-cache-"));

@@ -1,6 +1,6 @@
 {
   "name": "dramabridge",
-  "version": "0.2.208",
+  "version": "0.2.211",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -41,6 +41,7 @@
     "@dramabridge/feishu": "workspace:*",
     "@dramabridge/file-utils": "workspace:*",
     "@dramabridge/folio": "workspace:*",
+    "@dramabridge/mcp-server": "workspace:*",
     "@dramabridge/iqiyi-drama-automation": "workspace:*",
     "@dramabridge/jianying": "workspace:*",
     "@dramabridge/kuaishou-drama-automation": "workspace:*",

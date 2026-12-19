@@ -35,6 +35,8 @@ function readTask(row: WechatMiniProgramDirectUploadTaskRow): WechatMiniProgramD
     shareKey: row.shareKey,
     miniProgramId: row.miniProgramId ?? undefined,
     miniProgramName: row.miniProgramName ?? undefined,
+    videoProcessing: row.videoProcessing ?? undefined,
+    splitSeconds: row.splitSeconds ?? undefined,
     state: row.state,
     inferredEpisodeCount: row.inferredEpisodeCount ?? undefined,
     episodeIndexes,
@@ -54,6 +56,8 @@ function readTask(row: WechatMiniProgramDirectUploadTaskRow): WechatMiniProgramD
 function writeParams(task: WechatMiniProgramDirectUploadTask) {
   return {
     ...task,
+    videoProcessing: task.videoProcessing ?? null,
+    splitSeconds: task.splitSeconds ?? null,
     miniProgramId: task.miniProgramId ?? null,
     miniProgramName: task.miniProgramName ?? null,
     inferredEpisodeCount: task.inferredEpisodeCount ?? null,
@@ -107,6 +111,8 @@ export class WechatMiniProgramDirectUploadTaskRepository {
   }
 
   create(input: {
+    videoProcessing?: "bitrate" | "split"
+    splitSeconds?: number
     dramaName: string
     shareText: string
     shareKey: string
@@ -122,6 +128,8 @@ export class WechatMiniProgramDirectUploadTaskRepository {
     const task: WechatMiniProgramDirectUploadTask = {
       id: randomUUID(),
       queueOrder,
+      videoProcessing: input.videoProcessing,
+      splitSeconds: input.splitSeconds,
       dramaName: input.dramaName,
       shareText: input.shareText,
       shareKey: input.shareKey,
@@ -170,6 +178,7 @@ export class WechatMiniProgramDirectUploadTaskRepository {
       error: undefined,
       retryCount: current.retryCount + 1,
       uploadCompletedCount: 0,
+      uploadTotalCount: 0,
       finishedAt: undefined,
       startedAt: undefined,
     })
@@ -189,7 +198,7 @@ export class WechatMiniProgramDirectUploadTaskRepository {
           error='应用上次退出时任务尚未完成，请确认后重试',
           updated_at=@now,
           finished_at=@now
-      WHERE state IN ('inspecting', 'downloading', 'waiting-login', 'uploading')
+      WHERE state IN ('inspecting', 'downloading', 'processing', 'waiting-login', 'uploading')
     `).run({ now })
     return result.changes
   }
@@ -198,12 +207,12 @@ export class WechatMiniProgramDirectUploadTaskRepository {
     this.database.prepare(`
       INSERT INTO wechat_miniprogram_direct_upload_tasks (
         id, queue_order, drama_name, share_text, share_key, state, mini_program_id, mini_program_name,
-        inferred_episode_count, episode_indexes_json, local_path,
+        video_processing, split_seconds, inferred_episode_count, episode_indexes_json, local_path,
         upload_completed_count, upload_total_count, upload_account_label,
         error, retry_count, created_at, updated_at, started_at, finished_at
       ) VALUES (
         @id, @queueOrder, @dramaName, @shareText, @shareKey, @state, @miniProgramId, @miniProgramName,
-        @inferredEpisodeCount, @episodeIndexesJson, @localPath,
+        @videoProcessing, @splitSeconds, @inferredEpisodeCount, @episodeIndexesJson, @localPath,
         @uploadCompletedCount, @uploadTotalCount, @uploadAccountLabel,
         @error, @retryCount, @createdAt, @updatedAt, @startedAt, @finishedAt
       )

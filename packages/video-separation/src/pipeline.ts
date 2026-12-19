@@ -17,7 +17,8 @@ export type Manifest = {
   revision?: number;
   seconds?: number;
   mode?: "split" | "bitrate";
-  merged?: Receipt;
+  preserve?: boolean;
+  merges?: Record<string, Receipt>;
   outputs?: Record<string, Receipt>;
 };
 

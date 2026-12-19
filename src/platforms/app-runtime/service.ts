@@ -102,6 +102,13 @@ function requireIpcRenderer(action: string) {
   return window.ipcRenderer;
 }
 
+export function getMcpStatus() {
+  return requireIpcRenderer("MCP 服务").invoke("app:mcp:status") as Promise<{
+    urls: string[];
+    error?: string;
+  }>;
+}
+
 export function getAppPlatformRuntime(platformId: PlatformId) {
   return requireIpcRenderer("平台运行状态").invoke(
     "app:platform:runtime",

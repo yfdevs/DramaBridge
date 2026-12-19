@@ -1,40 +1,61 @@
-import type { Page, Response } from "playwright";
+import type { Page, Request, Response, Route } from "playwright";
+import { PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
+
+import { PinduoduoSubmissionRejected } from "../shared/submission.js";
 
 const PUBLISH_PATH = "/mms/backbone/mcn/video/publish";
 
 /** Publishing is accepted only when the platform acknowledges every video. */
-export function verifyPinduoduoPublishResponse(payload: unknown, expectedCount: number): void {
-  const body = payload as { success?: boolean; errorMsg?: string; error_msg?: string; result?: { feedIds?: unknown[]; warnCode?: number; warnMsg?: string } } | null;
+export function verifyPinduoduoPublishResponse(payload: unknown, expectedCount: number): string[] {
+  const body = payload as {
+    success?: boolean; errorMsg?: string; error_msg?: string;
+    result?: { feedIds?: unknown[]; warnCode?: number; warnMsg?: string; warn_code?: number; warn_msg?: string };
+  } | null;
   if (body?.success !== true) {
-    throw new Error(`PINDUODUO_PUBLISH_REJECTED: ${body?.errorMsg || body?.error_msg || "平台未确认发布成功"}`);
+    const message = `PINDUODUO_PUBLISH_REJECTED: ${body?.errorMsg || body?.error_msg || "平台未确认发布成功"}`;
+    if (body?.success === false && body.result == null) throw new PinduoduoSubmissionRejected(message);
+    throw new Error(message);
   }
   const result = body.result;
-  if (result?.warnCode) throw new Error(`PINDUODUO_PUBLISH_WARNING: ${result.warnMsg || `平台警告 ${result.warnCode}`}，请核对发布及短剧绑定结果`);
+  const warning = result?.warnCode || result?.warn_code;
+  if (warning) throw new Error(`PINDUODUO_PUBLISH_WARNING: ${result?.warnMsg || result?.warn_msg || `平台警告 ${warning}`}，请核对发布及短剧绑定结果`);
   const ids = result?.feedIds;
-  if (!ids || ids.length !== expectedCount || new Set(ids.map(String)).size !== expectedCount ||
-      ids.some(id => !/^[1-9]\d*$/.test(String(id)))) {
+  if (!Array.isArray(ids) || ids.length !== expectedCount || new Set(ids.map(String)).size !== expectedCount ||
+      ids.some(id => (typeof id !== "string" && !Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(String(id)))) {
     throw new Error(`PINDUODUO_PUBLISH_RESULT_INCOMPLETE: 期望 ${expectedCount} 条视频，平台返回 ${ids?.length ?? 0} 个视频ID，请核对发布结果`);
   }
+  return ids.map(String);
+}
+
+export function videoDescription(fileName: string): string {
+  const description = fileName.replace(/\.[^.]+$/, "").trim();
+  if (!description) throw Error(`视频文件名缺少描述：${fileName}`);
+  return description;
 }
 
 export async function publishAllUploadedVideos(
   page: Page,
   onFinalSubmit?: () => void,
-  options: { timeoutMs?: number } = {},
-): Promise<void> {
-  const expectedCount = await page.locator("p", { hasText: /^\s*文件名：/ }).count();
+  options: { timeoutMs?: number; beforeSend?: (body: unknown) => Promise<void> } = {},
+): Promise<string[]> {
+  const labels = await page.locator("p", { hasText: /^\s*文件名：/ }).allTextContents();
+  const descriptions = labels.map(label => videoDescription(label.replace(/^\s*文件名：/, "").trim()));
+  const expectedCount = descriptions.length;
   const expectedUid = new URL(page.url()).searchParams.get("uid");
   if (!expectedCount) throw new Error("PINDUODUO_PUBLISH_EMPTY: 没有待发布的视频卡片");
   const publishButton = page.getByRole("button", { name: "一键发布", exact: true }).filter({ visible: true }).last();
   await publishButton.waitFor({ state: "visible", timeout: 60_000 });
 
-  let acknowledged = false;
+  let acknowledged: string[] | undefined;
   let agreementClicked = false;
   let responseError: Error | undefined;
   let requestObserved = false;
+  const matchesPublish = (url: URL) => url.origin === PINDUODUO_MCN_ORIGIN && url.pathname === PUBLISH_PATH;
+  let guardedRequest: Request | undefined;
+  let active = true;
   const onResponse = (response: Response) => {
-    const url = new URL(response.url());
-    if (url.origin !== "https://mcn.pinduoduo.com" || url.pathname !== PUBLISH_PATH || response.request().method() !== "POST") return;
+    if (!matchesPublish(new URL(response.url())) || response.request().method() !== "POST") return;
+    if (response.request() !== guardedRequest) return;
     requestObserved = true;
     void (async () => {
       const request = response.request().postDataJSON() as { feeds?: unknown[]; uid?: string };
@@ -42,10 +63,40 @@ export async function publishAllUploadedVideos(
         throw new Error("PINDUODUO_PUBLISH_REQUEST_MISMATCH: 发布请求的账号或视频数量与当前批次不一致");
       }
       if (!response.ok()) throw new Error(`PINDUODUO_PUBLISH_HTTP_ERROR: HTTP ${response.status()}，请核对发布结果`);
-      verifyPinduoduoPublishResponse(await response.json(), expectedCount);
-      acknowledged = true;
+      acknowledged = verifyPinduoduoPublishResponse(await response.json(), expectedCount);
     })().catch(error => { responseError = error instanceof Error ? error : new Error(String(error)); });
   };
+  const onRequestFailed = (request: Request) => {
+    if (request === guardedRequest && !responseError) {
+      responseError = new Error("PINDUODUO_PUBLISH_UNCONFIRMED: 发布请求中断，请核对平台结果，禁止自动重复发布");
+    }
+  };
+  const guard = async (route: Route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (!active || guardedRequest) return route.abort();
+    guardedRequest = route.request();
+    try {
+      const body = guardedRequest.postDataJSON() as { uid?: unknown; feeds?: { desc?: unknown }[] };
+      if (!expectedUid || String(body?.uid) !== expectedUid || !Array.isArray(body.feeds) || body.feeds.length !== expectedCount) {
+        throw Error("发布账号或视频数量与当前批次不一致，已拦截");
+      }
+      // Sabo can display text before it reaches the publish model.
+      for (const [index, expected] of descriptions.entries()) {
+        const desc = body.feeds[index]?.desc;
+        if (typeof desc !== "string" || desc.trim() !== expected) {
+          throw Error(`第 ${index + 1} 条视频描述为空或与文件名不符，已拦截：${expected}`);
+        }
+      }
+      await options.beforeSend?.(body);
+      if (!active) return route.abort();
+      await route.fallback();
+    } catch (error) {
+      responseError = error instanceof Error ? error : new Error(String(error));
+      await route.abort().catch(() => undefined);
+    }
+  };
+  await page.route(matchesPublish, guard);
+  page.on("requestfailed", onRequestFailed);
   page.on("response", onResponse);
   try {
     await publishButton.click({ timeout: 60_000 });
@@ -53,7 +104,11 @@ export async function publishAllUploadedVideos(
     const deadline = Date.now() + (options.timeoutMs ?? 120_000);
     while (Date.now() < deadline) {
       if (responseError) throw responseError;
-      if (acknowledged) return;
+      if (acknowledged) return acknowledged;
+      if (guardedRequest) {
+        await page.waitForTimeout(250);
+        continue;
+      }
       const incomplete = page.getByText(/你有未上传完成的作品.*立即发布将会丢失.*继续发布吗？/).filter({ visible: true }).last();
       if (await incomplete.isVisible().catch(() => false)) {
         await incomplete.locator("xpath=ancestor::*[.//button][1]").getByRole("button", { name: /^(取消|返回|继续等待|暂不发布)$/ }).first().click();
@@ -92,6 +147,9 @@ export async function publishAllUploadedVideos(
       ? "PINDUODUO_PUBLISH_UNCONFIRMED: 已收到发布响应，但未确认本批全部视频，请核对平台结果"
       : "PINDUODUO_PUBLISH_UNCONFIRMED: 未收到发布接口响应，请检查页面提示及网络，禁止自动重复发布");
   } finally {
+    // A guarded page is dedicated to one batch. Keep blocking retries even on retained failure pages.
+    active = false;
     page.off("response", onResponse);
+    page.off("requestfailed", onRequestFailed);
   }
 }

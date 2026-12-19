@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import type { BrowserContext, Page, Request } from "playwright";
+import type { chromium, BrowserContext, Page, Request } from "playwright";
 import { labelLoginTab } from "./account-title.js";
 import { restoreAccountCredentials, saveAccountCredentials } from "./credentials.js";
 
@@ -11,7 +11,9 @@ export type AccountLogin = {
   url: string;
   userDataDir: string;
   credentialStatePath?: string;
-  browser?: { executablePath?: string; channel?: string; proxy?: { server: string } };
+  browser?: Pick<NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>,
+    "executablePath" | "channel" | "proxy" | "args" | "ignoreDefaultArgs" | "extraHTTPHeaders" |
+    "locale" | "slowMo" | "timezoneId" | "viewport">;
   onWarning?: (message: string) => void;
 };
 
@@ -117,6 +119,7 @@ async function releaseLogin(profile: Profile) {
 export function openInstanceProfile(
   directory: string, headless: boolean, stateFile: string | undefined, launch: Launch,
   onWarning?: (message: string) => void,
+  reuseLogin = false,
 ) {
   if (!directory) return launch();
   const key = profileKey(directory);
@@ -124,11 +127,28 @@ export function openInstanceProfile(
     const existing = profiles.get(key);
     if (existing) {
       if (!existing.loginOnly) throw new Error("此账号的浏览器已在运行");
+      if (reuseLogin && !headless && !existing.headless) {
+        existing.loginOnly = false;
+        return existing.context;
+      }
       // Only the interactive window can yield its profile. The instance needs
       // its own launch options and an untouched first tab for the task worker.
       await releaseLogin(existing);
     }
     return (await startProfile(key, launch, false, headless, stateFile, onWarning)).context;
+  });
+}
+
+/** Return the browser to an open login window after the last task releases it. */
+export function releasePlatformBrowserContext(directory: string, context: BrowserContext) {
+  const key = profileKey(directory);
+  return withProfile(key, async () => {
+    const profile = profiles.get(key);
+    if (profile?.context === context && profile.login && !profile.login.page.isClosed()) {
+      profile.loginOnly = true;
+      return;
+    }
+    await context.close();
   });
 }
 

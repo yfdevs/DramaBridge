@@ -2,7 +2,7 @@ import type { Page } from "playwright";
 
 /** Invoke the site's own signed read client, without exporting cookies or signing headers. */
 export async function requestPinduoduoPageApi(page: Page, endpoint: string, body: Record<string, unknown>) {
-  if (!["/mms/backbone/mcn/video/query", "/mms/gaia/topic/list", "/mms/gaia/topic/query/detail"].includes(endpoint)) throw new Error("不支持的采集接口");
+  if (!["/mms/backbone/mcn/video/query", "/mms/backbone/mcn/video/detail", "/mms/gaia/topic/list", "/mms/gaia/topic/query/detail"].includes(endpoint)) throw new Error("不支持的采集接口");
   return page.evaluate(async ({ endpoint, body }) => {
     type Post = (url: string, body: Record<string, unknown>, options: { signal: AbortSignal }) => Promise<unknown>;
     type Require = ((id: string) => Record<string, unknown>) & { m: Record<string, unknown> };

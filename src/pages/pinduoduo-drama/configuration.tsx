@@ -44,13 +44,13 @@ const sections: ConfigSectionDefinition<PinduoduoDramaConfig>[] = [
       {
         key: "browserExecutablePath",
         label: "浏览器路径",
-        description: "留空使用系统 Chrome",
+        description: "实例、采集和改剧共用，留空使用本机 Google Chrome",
       },
       {
         kind: "switch",
         key: "headless",
         label: "隐藏浏览器窗口",
-        description: "登录账号时请关闭",
+        description: "适用于传剧和改剧自动化，手动登录时显示窗口",
         activeLabel: "已隐藏",
         inactiveLabel: "显示窗口",
       },

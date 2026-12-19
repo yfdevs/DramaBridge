@@ -10,6 +10,10 @@ import { segmentPlan, separateVideos } from "../src/index.js";
 import { encodeMinimumBitrate, probeVideo, verifyVideo } from "../src/pipeline.js";
 import { createEncoderSelector, type EncoderSelector } from "../src/encoder.js";
 
+// Exercise arbitrary timeline cuts independently of the episode preservation policy.
+const splitTimeline: typeof separateVideos = (dir, seconds, progress, log, options) =>
+  separateVideos(dir, seconds, progress, log, { ...options, preserveEpisodes: false });
+
 const quiet = () => {};
 function ffmpeg(args: string[]) {
   return execFileSync(resolveFfmpegExecutablePath(), ["-hide_banner", "-v", "error", "-nostdin", ...args], { windowsHide: true, timeout: 60_000 });
@@ -52,6 +56,23 @@ function tone(file: string, start: number) {
   return rises / 0.2;
 }
 
+test("preserve complete episodes and isolated shorts, cut only adjacent shorts in order", async t => {
+  const { source, root } = await fixture(t);
+  highBitrate(episode(source), "testsrc2=s=160x240:r=25:d=5", 5, 25);
+  for (const [i, d] of [1.6, 1.6, 1.6, 2, 1, 3, 0.6, 0.6].entries()) color(episode(source, i + 2), d);
+  const result = await separateVideos(source, 2, quiet, quiet);
+  assert.equal(result.count, 7);
+  assert.deepEqual(await readFile(episode(result.output)), await readFile(episode(source)));
+  for (const [i, d] of [5, 2, 2.8, 2, 1, 3, 1.2].entries())
+    await verifyVideo(episode(result.output, i + 1), d, quiet, { minimumBitrate: 4_000_000 });
+  assert.equal((await separateVideos(source, 2, quiet, quiet)).stats.reused, 7);
+  const upload = { cacheRoot: path.join(root, "cache"), episodes: [1, 2, 3].map(index => ({ index, file: episode(source, index) })) };
+  const processed = await separateVideos(source, 2, quiet, quiet, { upload });
+  assert.equal(processed.count, 2);
+  await verifyVideo(episode(processed.output, 2), 3.2, quiet);
+  assert.equal((await separateVideos(source, 2, quiet, quiet, { upload })).stats.reused, 2);
+})
+
 test("aligned high-bitrate cuts preserve every B-frame across joins and fold in the tail without a merged file", async t => {
   const { root } = await fixture(t);
   const source = path.join(root, "片源 ' A");
@@ -59,7 +80,7 @@ test("aligned high-bitrate cuts preserve every B-frame across joins and fold in 
   highBitrate(episode(source), "testsrc2=s=160x240:r=25:d=3", 3, 25);
   highBitrate(episode(source, 2), "testsrc2=s=160x240:r=25:d=4,hflip", 4, 25, 880);
   const logs: string[] = [];
-  const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  const result = await splitTimeline(source, 2, quiet, message => { logs.push(message); });
   assert.equal(result.count, 3);
   assert.deepEqual(result.stats, { copied: 3, reused: 0, encoded: {} });
   assert.equal(logs.filter(message => message === "关键帧直切完成").length, 3, logs.join(", "));
@@ -76,7 +97,7 @@ test("an intact partial GOP may end a copy but cannot start the next one", async
   const { source } = await fixture(t);
   highBitrate(episode(source), "testsrc2=s=160x240:r=25:d=4", 4, 100, 440, 0);
   const copied: string[] = [], encoded: string[] = [];
-  const { output, stats } = await separateVideos(source, 2, quiet, (message, data) => {
+  const { output, stats } = await splitTimeline(source, 2, quiet, (message, data) => {
     if (message === "关键帧直切完成") copied.push(path.basename(String(data?.output)));
     if (message === "成品码率校验") encoded.push(path.basename(String(data?.output)));
   });
@@ -92,7 +113,7 @@ test("a high average bitrate never lets a low-bitrate static segment bypass the 
     "-c:v", "libx264", "-crf", "1", "-preset", "ultrafast", "-g", "50", "-sc_threshold", "0", episode(source)]);
   assert.ok((await probeVideo(episode(source))).bitrate >= 4_000_000);
   const logs: string[] = [];
-  const { output } = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  const { output } = await splitTimeline(source, 2, quiet, message => { logs.push(message); });
   assert.ok(logs.includes("关键帧直切完成"));
   assert.ok(logs.includes("直切校验未通过，改用精确转码"));
   assert.equal(logs.filter(message => message === "成品码率校验").length, 1);
@@ -103,7 +124,7 @@ test("a cut between keyframes keeps the requested first picture and does not inc
   const { source } = await fixture(t);
   highBitrate(episode(source), "color=c=red:s=160x240:r=25:d=2[r];color=c=blue:s=160x240:r=25:d=3[b];[r][b]concat=n=2:v=1:a=0", 5, 250);
   const logs: string[] = [];
-  const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+  const result = await splitTimeline(source, 2, quiet, message => { logs.push(message); });
   assert.equal(result.count, 2);
   assert.ok(!logs.includes("关键帧直切完成"));
   assert.ok(!logs.includes("合并结果就绪"));
@@ -118,7 +139,7 @@ test("fractional frame cuts round on the whole timeline and preserve the exact t
   for (let i = 1; i <= 2; i++) color(episode(source, i), 13, i === 1 ? "red" : "blue", "160x240", 30000 / 1001, 13);
   const inputFrames = (await probeVideo(episode(source))).frames * 2;
   const messages: string[] = [];
-  const { count, output } = await separateVideos(source, 5, quiet, message => { messages.push(message); });
+  const { count, output } = await splitTimeline(source, 5, quiet, message => { messages.push(message); });
   assert.equal(count, 5);
   assert.ok(!messages.includes("合并结果就绪"));
   let frames = 0;
@@ -168,7 +189,7 @@ test("AAC priming on a single long source is scanned once and offset-aware keyfr
   syncBuiltinESMExports();
   try {
     const logs: string[] = [];
-    const result = await separateVideos(source, 2, quiet, message => { logs.push(message); });
+    const result = await splitTimeline(source, 2, quiet, message => { logs.push(message); });
     assert.equal(scans, 1);
     assert.ok(!logs.includes("合并结果就绪"));
     assert.equal(logs.filter(message => message === "关键帧直切完成").length, 3);
@@ -280,19 +301,19 @@ test("segment plans merge short tails into the previous episode, cover every sec
 test("single-frame, static and short tail outputs all meet 4 Mbps without extending the video", async t => {
   const { source } = await fixture(t);
   for (const [index, duration] of [0.04, 0.2, 0.5].entries()) color(episode(source, index + 1), duration);
-  const optimized = await separateVideos(source, NaN, quiet, quiet, { mergeAndSplit: false });
+  const optimized = await splitTimeline(source, NaN, quiet, quiet, { mergeAndSplit: false });
   for (const [index, duration] of [0.04, 0.2, 0.5].entries()) {
     const info = await verifyVideo(episode(optimized.output, index + 1), duration, quiet, { minimumBitrate: 4_000_000 });
     assert.ok(info.bitrate >= 4_000_000);
   }
   const tailSource = path.join(path.dirname(source), "短尾段");
   await mkdir(tailSource); color(episode(tailSource), 2.2);
-  const split = await separateVideos(tailSource, 1, quiet, quiet);
+  const split = await splitTimeline(tailSource, 1, quiet, quiet);
   assert.equal(split.count, 2);
   await verifyVideo(episode(split.output, 2), 1.2, quiet, { minimumBitrate: 4_000_000 });
   // Simulate an old run that left a standalone short tail.
   await copyFile(episode(split.output), episode(split.output, 3));
-  await separateVideos(tailSource, 1, quiet, quiet);
+  await splitTimeline(tailSource, 1, quiet, quiet);
   await assert.rejects(access(episode(split.output, 3)));
 
 });
@@ -301,7 +322,7 @@ test("short/missing audio preserves all video, fills silence and keeps the corre
   const { source } = await fixture(t);
   color(episode(source), 3, "red", "160x240", 25, 0.5);
   color(episode(source, 2), 3, "blue");
-  const result = await separateVideos(source, 2, quiet, quiet);
+  const result = await splitTimeline(source, 2, quiet, quiet);
   assert.equal(result.count, 3);
   const merged = path.join(result.output, ".video-separation-cache", "merged.mp4");
   const info = await verifyVideo(merged, 6, quiet, { requireAudio: true });
@@ -317,7 +338,7 @@ test("different dimensions and frame rates normalize safely; longer audio does n
   const { source } = await fixture(t);
   color(episode(source), 1, "red", "160x240", 25, 3);
   color(episode(source, 2), 1, "blue", "240x160", 30);
-  const result = await separateVideos(source, 1, quiet, quiet);
+  const result = await splitTimeline(source, 1, quiet, quiet);
   assert.equal(result.count, 2);
   for (let index = 1; index <= 2; index++) await verifyVideo(episode(result.output, index), 1, quiet, { minimumBitrate: 4_000_000 });
 });
@@ -328,7 +349,7 @@ test("mixed sizes and sample rates at the same frame rate normalize during the f
   ffmpeg(["-f", "lavfi", "-i", "color=c=blue:s=320x480:r=25:d=5",
     "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100:d=5", "-c:v", "libx264", "-c:a", "aac", episode(source, 2)]);
   const messages: string[] = [];
-  const result = await separateVideos(source, 3, quiet, message => { messages.push(message); });
+  const result = await splitTimeline(source, 3, quiet, message => { messages.push(message); });
   assert.equal(result.count, 3);
   assert.ok(!messages.includes("合并结果就绪"));
   assert.equal(messages.filter(m => m === "成品码率校验").length, 3);
@@ -349,7 +370,7 @@ test("delayed audio and nonzero video timestamps keep silence and sound in sync 
     "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=duration=2:sample_rate=48000",
     "-c:v", "libx264", "-c:a", "aac", "-output_ts_offset", "5", episode(source)]);
   for (const mergeAndSplit of [true, false]) {
-    const result = await separateVideos(source, 3, quiet, quiet, { mergeAndSplit });
+    const result = await splitTimeline(source, 3, quiet, quiet, { mergeAndSplit });
     const file = episode(result.output);
     await verifyVideo(file, 3, quiet, { minimumBitrate: 4_000_000, requireAudio: true });
     const rms = (start: number) => {
@@ -362,7 +383,7 @@ test("delayed audio and nonzero video timestamps keep silence and sound in sync 
     assert.ok(rms(0) < 0.001, "the original leading silence must remain");
     assert.ok(rms(0.75) > 0.03, "the delayed tone must not be discarded");
   }
-  const split = await separateVideos(source, 1, quiet, quiet);
+  const split = await splitTimeline(source, 1, quiet, quiet);
   const pcm = ffmpeg(["-ss", "0.1", "-i", episode(split.output, 2), "-t", "0.2", "-vn", "-ac", "1", "-f", "f32le", "pipe:1"]);
   let energy = 0;
   for (let index = 0; index < pcm.length; index += 4) energy += pcm.readFloatLE(index) ** 2;
@@ -372,7 +393,7 @@ test("delayed audio and nonzero video timestamps keep silence and sound in sync 
 test("fractional frame rates do not create empty sub-frame tail files", async t => {
   const { source } = await fixture(t);
   color(episode(source), 3, "red", "160x240", 30000 / 1001);
-  const result = await separateVideos(source, 1, quiet, quiet);
+  const result = await splitTimeline(source, 1, quiet, quiet);
   assert.equal(result.count, 3);
   const expected = (await probeVideo(episode(source))).duration;
   let total = 0;
@@ -399,17 +420,17 @@ test("full decoding rejects corrupt pictures even when duration and bitrate meta
 test("interrupted runs resume certified segments and regenerate a swapped same-duration, same-bitrate file", async t => {
   const { source } = await fixture(t);
   color(episode(source), 1, "red"); color(episode(source, 2), 1, "blue");
-  await assert.rejects(separateVideos(source, 1, message => {
+  await assert.rejects(splitTimeline(source, 1, message => {
     if (message.includes("补充分离 2/2")) throw new Error("模拟中断");
   }, quiet), /模拟中断/);
   const messages: string[] = [];
-  const result = await separateVideos(source, 1, message => { messages.push(message); }, quiet);
+  const result = await splitTimeline(source, 1, message => { messages.push(message); }, quiet);
   assert.ok(messages.some(message => message.includes("跳过 1/2")));
   assert.deepEqual(result.stats, { copied: 0, reused: 1, encoded: { CPU: 1 } });
   const correct = await readFile(episode(result.output));
   await copyFile(episode(result.output, 2), episode(result.output));
   messages.length = 0;
-  await separateVideos(source, 1, message => { messages.push(message); }, quiet);
+  await splitTimeline(source, 1, message => { messages.push(message); }, quiet);
   assert.ok(messages.some(message => message.includes("补充分离 1/2")));
   assert.ok(messages.some(message => message.includes("跳过 2/2")));
   assert.deepEqual(await readFile(episode(result.output)), correct);
@@ -419,7 +440,7 @@ test("interrupted runs resume certified segments and regenerate a swapped same-d
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   await copyFile(episode(result.output), path.join(cache, "merged.mp4"));
   await writeFile(manifestPath, JSON.stringify({ fingerprint: manifest.fingerprint, seconds: 1, duration: 1 }));
-  await separateVideos(source, 1, quiet, quiet);
+  await splitTimeline(source, 1, quiet, quiet);
   await verifyVideo(path.join(cache, "merged.mp4"), 2, quiet);
 });
 
@@ -436,14 +457,14 @@ test("a failed direct render retries via a verified merge and preserves earlier 
   syncBuiltinESMExports();
   try {
     const events: string[] = [];
-    const { output } = await separateVideos(source, 1, quiet, message => { events.push(message); });
+    const { output } = await splitTimeline(source, 1, quiet, message => { events.push(message); });
     assert.equal(renders, 2);
     assert.ok(events.includes("直接分割失败，改用兼容合并"));
     assert.ok(events.includes("合并结果就绪"));
     const manifest = JSON.parse(await readFile(path.join(output, ".video-separation-cache", "manifest.json"), "utf8"));
     assert.equal(Object.keys(manifest.outputs).length, 3);
     const progress: string[] = [];
-    await separateVideos(source, 1, m => { progress.push(m); }, quiet);
+    await splitTimeline(source, 1, m => { progress.push(m); }, quiet);
     assert.equal(progress.filter(m => m.includes("跳过")).length, 3);
   } finally { mock.mock.restore(); syncBuiltinESMExports(); }
 });
@@ -452,7 +473,7 @@ test("interrupting encoder progress does not start a compatibility merge", async
   const { source } = await fixture(t);
   color(episode(source), 2);
   const messages: string[] = [];
-  await assert.rejects(separateVideos(source, 1, message => {
+  await assert.rejects(splitTimeline(source, 1, message => {
     if (message.includes("精确分割")) throw new Error("停止处理");
   }, message => { messages.push(message); }), /停止处理/);
   assert.ok(!messages.includes("FFmpeg 开始"));
@@ -490,7 +511,7 @@ test("source changes during processing cannot be reported as a completed task", 
   const { source } = await fixture(t);
   const input = episode(source); color(input, 1);
   let changed = false;
-  await assert.rejects(separateVideos(source, 1, async message => {
+  await assert.rejects(splitTimeline(source, 1, async message => {
     if (message.includes("补充分离") && !changed) {
       changed = true;
       await writeFile(input, Buffer.concat([await readFile(input), Buffer.from("changed")]));

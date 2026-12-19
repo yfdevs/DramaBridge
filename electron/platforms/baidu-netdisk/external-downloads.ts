@@ -69,6 +69,7 @@ export const externalDownloadSchema = z
 
 export type ExternalDownloadRequest = z.infer<typeof externalDownloadSchema>;
 export type ExternalDownloadTask = {
+  submittedViaMcp?: true;
   requesterPlatform?: "youtube-drama";
   taskId: string;
   attempt: number;
@@ -137,7 +138,7 @@ export class ExternalDownloads {
       void this.deliver(task.taskId);
   }
 
-  submit(value: unknown, requesterPlatform?: "youtube-drama") {
+  submit(value: unknown, requesterPlatform?: "youtube-drama" | "mcp") {
     if (this.closed) throw new ExternalApiError(503, "SERVICE_STOPPED", "服务已停止");
     const parsed = externalDownloadSchema.safeParse(value);
     if (!parsed.success)
@@ -150,14 +151,14 @@ export class ExternalDownloads {
     const fingerprint = createHash("sha256").update(JSON.stringify(request)).digest("hex");
     const existing = this.store.findRequest(request.requestId);
     if (existing) {
-      if (existing.fingerprint !== fingerprint || existing.requesterPlatform !== requesterPlatform)
+      if (existing.fingerprint !== fingerprint || (existing.submittedViaMcp ? "mcp" : existing.requesterPlatform) !== requesterPlatform)
         throw new ExternalApiError(409, "REQUEST_ID_CONFLICT", "相同 requestId 的请求参数不一致");
       return { task: this.getAvailable(existing.taskId), created: false };
     }
     const now = Date.now();
     const task: ExternalDownloadTask = {
       taskId: randomUUID(),
-      requesterPlatform,
+      ...(requesterPlatform === "mcp" ? { submittedViaMcp: true } : { requesterPlatform }),
       attempt: 1,
       request,
       fingerprint,

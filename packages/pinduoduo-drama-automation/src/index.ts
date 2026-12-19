@@ -8,10 +8,20 @@ export * from "./shared/logger.js";
 export * from "./shared/types.js";
 export type { PinduoduoUploadStore } from "./storage/upload-store.js";
 export * from "./storage/upload-checkpoint.js";
-export type { PinduoduoUploadRecord, PinduoduoUploadRecordStage } from "./storage/pinduoduo-upload-records-types.js";
+export type {
+  PinduoduoUploadRecord,
+  PinduoduoUploadRecordStage,
+} from "./storage/pinduoduo-upload-records-types.js";
 
 export * from "./video-review/index.js";
 export * from "./repair/records.js";
+export {
+  runEpisodeCommand,
+  listEpisodeHistory,
+  handoffEpisode,
+  processRepairQueue,
+} from "./repair/episode-workflow.js";
+export { deleteRepairTask, recordEditPlan } from "./repair/episode-journal.js";
 export * from "./repair/collector.js";
 export * from "./repair/drama-issues.js";
 export * from "./repair/video-editor.js";

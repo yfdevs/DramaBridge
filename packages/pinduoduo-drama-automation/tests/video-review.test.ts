@@ -17,6 +17,120 @@ test("video downloads validate redirects and reject oversized content before wri
   await assert.rejects(downloadReviewVideo("https://example.test/video","unused",AbortSignal.timeout(3000),async()=>new Response(null,{status:302,headers:{location:"file:///private"}})),/HTTP/);
 });
 
+test("a long transfer keeps verified bytes through more than three disconnections", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdd-progress-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, "verified.mp4");
+  const part = 128 * 1024;
+  const bytes = Buffer.concat(Array.from({ length: 7 }, (_, i) => Buffer.alloc(part, i)));
+  const etag = '"stable"';
+  const offsets: number[] = [];
+  const received = await downloadReviewVideo(
+    "https://example.test/movie", dest, AbortSignal.timeout(5000),
+    async () => new Response(bytes.subarray(0, part), {
+      headers: { etag, "content-length": String(bytes.length) },
+    }),
+    {
+      progress() {},
+      resume: async (offset, value) => {
+        offsets.push(offset);
+        assert.equal(value, etag);
+        return new Response(bytes.subarray(offset, offset + part), {
+          status: 206,
+          headers: {
+            etag,
+            "content-length": String(bytes.length - offset),
+            "content-range": "bytes " + offset + "-" + (bytes.length - 1) + "/" + bytes.length,
+          },
+        });
+      },
+    },
+  );
+  assert.equal(received, bytes.length);
+  assert.deepEqual(offsets, [1, 2, 3, 4, 5, 6].map((i) => i * part));
+  assert.deepEqual(await readFile(dest), bytes);
+});
+
+test("repeated tiny transfers cannot create an endless range loop", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdd-limited-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, "partial.mp4");
+  const etag = '"v1"';
+  let calls = 0;
+  await assert.rejects(downloadReviewVideo(
+    "https://example.test/movie", dest, AbortSignal.timeout(3000),
+    async () => new Response("a", { headers: { etag, "content-length": "99" } }),
+    {
+      progress() {},
+      resume: async (offset) => {
+        calls++;
+        return new Response("b", {
+          status: 206, headers: { etag, "content-range": "bytes " + offset + "-98/99" },
+        });
+      },
+    },
+  ), /不完整/);
+  assert.equal(calls, 2);
+  await assert.rejects(readFile(dest), { code: "ENOENT" });
+});
+
+test("a dated range needs a stable modification timestamp and no weak ETag", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdd-date-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const destination = path.join(dir, "copy.mp4");
+  const modified = "Tue, 15 Dec 2026 11:00:00 GMT";
+  const date = "Tue, 15 Dec 2026 11:01:00 GMT";
+  let requests = 0;
+  const download = (extra: Record<string, string>) => downloadReviewVideo(
+    "https://example.test/movie", destination, AbortSignal.timeout(3000),
+    async () => new Response("abc", { headers: { "content-length": "6", "last-modified": modified, date, ...extra } }),
+    {
+      progress() {},
+      resume: async (offset, value) => {
+        requests++;
+        assert.equal(offset, 3);
+        assert.equal(value, modified);
+        return new Response("def", {
+          status: 206, headers: { "last-modified": modified, "content-range": "bytes 3-5/6" },
+        });
+      },
+    },
+  );
+  await assert.rejects(download({ date: modified }), /不完整/);
+  await assert.rejects(download({ etag: 'W/"weak"' }), /不完整/);
+  assert.equal(requests, 0);
+  assert.equal(await download({}), 6);
+  assert.equal(requests, 1);
+  assert.equal(await readFile(destination, "utf8"), "abcdef");
+});
+
+test("a partial transfer never appends a changed, overlapping or full replacement", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdd-range-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, "result.mp4");
+  const etag = '"v1"';
+  for (const [status, version, range] of [
+    [200, etag, "bytes 3-5/6"],
+    [206, '"v2"', "bytes 3-5/6"],
+    [206, etag, "bytes 2-5/6"],
+    [206, etag, "bytes 3-5/7"],
+  ] as const) {
+    await assert.rejects(downloadReviewVideo(
+      "https://example.test/movie", dest, AbortSignal.timeout(3000),
+      async () => new Response("abc", { headers: { etag, "content-length": "6" } }),
+      {
+        progress() {},
+        resume: async (offset, expected) => {
+          assert.equal(offset, 3);
+          assert.equal(expected, etag);
+          return new Response("def", { status, headers: { etag: version, "content-range": range } });
+        },
+      },
+    ), /续传位置/);
+    await assert.rejects(readFile(dest), { code: "ENOENT" });
+  }
+});
+
 test("templates accept caller content and explicit missing-audio coverage",()=>{
   const prompt=renderPinduoduoReviewPrompt("请分析 {{video_url}}",{url:"https://example.test/video",metadata:"取样4帧",transcript:"",observations:"蓝色画面"});
   assert.match(prompt,/https:\/\/example.test\/video/);assert.match(prompt,/音频未完成检查/);assert.match(prompt,/蓝色画面/);

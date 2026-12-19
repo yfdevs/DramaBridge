@@ -394,7 +394,7 @@ test("publishes every uploaded video with the global one-click action", async ()
         document.querySelector('.publish-all').addEventListener('click', (event) => {
           event.currentTarget.disabled = true;
           document.body.insertAdjacentHTML('beforeend', '<div>发布成功</div>');
-          fetch('/mms/backbone/mcn/video/publish', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({uid:'123',feeds:[{vid:'1'},{vid:'2'}]})});
+          fetch('/mms/backbone/mcn/video/publish', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({uid:'123',feeds:[{vid:'1',desc:'果园的天平 - 第1集'},{vid:'2',desc:'果园的天平 - 第2集'}]})});
         });
       </script>
     `);

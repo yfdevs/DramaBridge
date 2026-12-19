@@ -64,8 +64,9 @@ function isCreatorListResponse(response: Response): boolean {
 export async function resolvePinduoduoCreator(
   context: BrowserContext,
   options: PinduoduoDramaRuntimeOptions,
+  taskPage?: Page,
 ): Promise<PinduoduoCreatorAccount> {
-  const page = await context.newPage();
+  const page = taskPage ?? await context.newPage();
   try {
     options.signal?.throwIfAborted();
     const creators = new Map<string, PinduoduoCreatorAccount>();
@@ -140,7 +141,7 @@ export async function resolvePinduoduoCreator(
     });
     return creator;
   } finally {
-    await page.close().catch(() => undefined);
+    if (!taskPage) await page.close().catch(() => undefined);
   }
 }
 

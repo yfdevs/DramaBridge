@@ -1,0 +1,537 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  appendEntries,
+  checkBatch,
+  deleteRepairTask,
+  episodeStatus,
+  recordEditPlan,
+  episodeRecords,
+  handoffEpisode,
+  listEpisodeHistory,
+  processRepairQueue,
+  queuedBatch,
+  type Entry,
+} from "../src/repair/episode-journal.js";
+import {
+  expectedOrder,
+  uploadDramaBatch,
+  verifyBatch,
+  matchPublishedBatch,
+  matchReturnedBatch,
+} from "../src/repair/episode-batch.js";
+import { episodeFileName } from "../src/repair/episode-media.js";
+import { renderedPlan } from "../src/repair/edit-plan.js";
+import { readRebuild, saveRebuild } from "../src/repair/rebuild-log.js";
+import { resolveEpisodes } from "../src/repair/episode-works.js";
+
+const accountKey = "a".repeat(64),
+  uid = "123",
+  topic = "555",
+  title = "甲剧";
+const sha = createHash("sha256").update("ok").digest("hex");
+const order = ["1001", "1003"];
+const d = resolveEpisodes(
+  {
+    topic_id: topic,
+    topic_title: title,
+    status: 1,
+    feeds_count: 2,
+    order,
+    feed_list: order.map((feed_id, i) => ({
+      feed_id,
+      desc: title + "-" + (i ? 3 : 1),
+      publish_time: 100,
+      status: i ? 3 : 1,
+    })),
+  },
+  [{ feedId: "1002", desc: title + "-第2集.", status: 202, publishTime: 100 }],
+  [],
+  3,
+);
+const entry = (position: number, stage: Entry["stage"]): Entry => ({
+  feedId: String(1000 + position),
+  position,
+  title,
+  desc: title + "-" + position,
+  order,
+  unbound: position === 2,
+  count: 3,
+  sha,
+  stage,
+  editPlan: "剪去重复片段",
+  editPlanSha: sha,
+  time: Date.now(),
+  declaration: stage === "ready" ? undefined : 1,
+});
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "drama-queue-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, accountKey, uid, topic);
+  await mkdir(dir, { recursive: true });
+  const journal = join(dir, "history.jsonl");
+  const ready = async (n: number) => {
+    const ep = entry(n, "ready");
+    const folder = join(dir, ep.feedId, "已验收", sha);
+    await mkdir(folder, { recursive: true });
+    const video = join(folder, episodeFileName(title, n));
+    await writeFile(video, "ok");
+    await appendEntries(journal, [ep]);
+    return {
+      input: { accountKey, uid, topic, feedId: ep.feedId, position: n, sha, declaration: 1 },
+      video,
+    };
+  };
+  return { root, dir, journal, ready };
+}
+
+test("deleting a task cancels its local queue, keeps all media and plans, and allows a fresh task", async (t) => {
+  const { root, dir, ready, journal } = await fixture(t);
+  const { input, video } = await ready(1);
+  const source = join(dir, input.feedId, "原片.mp4");
+  const edit = join(dir, input.feedId, "成片.mp4");
+  await writeFile(source, "source");
+  await writeFile(edit, "edit");
+  await handoffEpisode(root, input);
+  const [row] = await listEpisodeHistory(root);
+  assert.ok(row?.batch.ready);
+  const request = { accountKey, uid, topic, revision: row.revision, confirmed: true };
+  await assert.rejects(deleteRepairTask(root, { ...request, confirmed: false }));
+  await assert.rejects(deleteRepairTask(root, { ...request, topic: "../555" }));
+  assert.equal((await listEpisodeHistory(root)).length, 1);
+  const other = join(root, "b".repeat(64), uid, topic);
+  await mkdir(other, { recursive: true });
+  await appendEntries(join(other, "history.jsonl"), [entry(1, "queued")]);
+  assert.deepEqual(await deleteRepairTask(root, request), { deleted: true, episodes: 1 });
+  assert.equal((await episodeRecords(journal)).size, 0);
+  const [archive] = (await readdir(dir)).filter((path) => path.startsWith("archived-"));
+  const saved = await episodeRecords(join(dir, archive!, "history.jsonl"));
+  assert.equal(saved.get(input.feedId)?.editPlan, "剪去重复片段");
+  assert.equal(await readFile(source, "utf8"), "source");
+  assert.equal(await readFile(edit, "utf8"), "edit");
+  assert.equal(await readFile(video, "utf8"), "ok");
+  assert.deepEqual(
+    (await listEpisodeHistory(root)).map((r) => r.accountKey),
+    ["b".repeat(64)],
+  );
+  const commands: unknown[] = [];
+  await processRepairQueue(
+    root,
+    async (command) => commands.push(command),
+    () => false,
+  );
+  assert.deepEqual(commands, []);
+  await assert.rejects(deleteRepairTask(root, request), /已删除/);
+  await appendEntries(journal, [entry(2, "queued")]);
+  await assert.rejects(deleteRepairTask(root, request), /已更新/);
+  assert.deepEqual([...(await episodeRecords(journal)).keys()], ["1002"]);
+});
+
+test("a pending receipt, interrupted rebuild or corrupt checkpoint cannot be removed", async (t) => {
+  const { root, dir, journal } = await fixture(t);
+  const remove = async () => {
+    const [row] = await listEpisodeHistory(root);
+    assert.ok(row);
+    return deleteRepairTask(root, {
+      accountKey,
+      uid,
+      topic,
+      revision: row.revision,
+      confirmed: true,
+    });
+  };
+  for (const stage of ["sending", "replacing"] as const) {
+    await appendEntries(journal, [entry(1, stage)]);
+    await assert.rejects(remove(), /待核对/);
+  }
+  await appendEntries(journal, [entry(1, "upload_failed")]);
+  const state = await saveRebuild(dir, {
+    uid,
+    topic,
+    title,
+    count: 1,
+    batchKey: sha,
+    manifest: sha,
+    folder: "full-test",
+    publishedIds: [],
+    phase: "deleting",
+    updatedAt: 1,
+  });
+  await assert.rejects(remove(), /重建尚未完成/);
+  await writeFile(join(dir, "rebuild.jsonl"), "bad\n");
+  await assert.rejects(remove(), /记录异常/);
+  await saveRebuild(dir, { ...state, phase: "done", publishedIds: ["222"], newTopic: "556" });
+  await assert.rejects(remove(), /重建尚未完成/);
+  await appendEntries(journal, [{ ...entry(1, "rebuilt"), newTopic: "556", newId: "222" }]);
+  await remove();
+  assert.equal(await readRebuild(dir), undefined);
+  const archive = (await readdir(dir)).find((path) => path.startsWith("archived-"));
+  assert.equal((await readRebuild(join(dir, archive!)))?.phase, "done");
+  assert.deepEqual(await listEpisodeHistory(root), []);
+});
+
+test("ordinary-only handoff persists and a failed drama never enters the queue", async (t) => {
+  const { root, journal, ready } = await fixture(t);
+  const { input } = await ready(3);
+  await appendEntries(journal, [{ ...entry(3, "ready"), auditStatus: 2 }]);
+  await assert.rejects(handoffEpisode(root, { ...input, allowRebuild: false }), /仅授权普通补传/);
+  await assert.rejects(handoffEpisode(root, input), /allowRebuild=true/);
+  // A new edit can still carry an approval from an older client.
+  await appendEntries(journal, [{ ...entry(3, "ready"), auditStatus: 2, allowRebuild: true }]);
+  await assert.rejects(handoffEpisode(root, input), /allowRebuild=true/);
+  assert.equal((await episodeRecords(journal)).get(input.feedId)?.stage, "ready");
+  await appendEntries(journal, [{ ...entry(3, "ready"), auditStatus: 1 }]);
+  await handoffEpisode(root, { ...input, allowRebuild: false });
+  assert.equal((await episodeRecords(journal)).get(input.feedId)?.allowRebuild, false);
+});
+
+test("only an explicitly confirmed rebuild can reuse a failed upload batch", async (t) => {
+  const { root, journal, ready } = await fixture(t);
+  const { input } = await ready(1);
+  await ready(3);
+  await appendEntries(
+    journal,
+    [1, 3].map((n) => ({
+      ...entry(n, "upload_failed"),
+      allowRebuild: false,
+      batchId: "test",
+      auditStatus: 2,
+    })),
+  );
+  await assert.rejects(handoffEpisode(root, input, true), /allowRebuild=true/);
+  assert.equal(
+    (await handoffEpisode(root, { ...input, allowRebuild: true }, true)).batch.ready,
+    true,
+  );
+  assert.ok([...(await episodeRecords(journal)).values()].every((e) => e.allowRebuild === true));
+});
+
+test("plans and historical comparisons stay attached to one accepted video and never enqueue it", async (t) => {
+  const { root, dir, journal, ready } = await fixture(t);
+  const { input, video } = await ready(3);
+  const old = { ...entry(3, "ready"), editPlan: "另一版", editPlanSha: "c".repeat(64) };
+  await appendEntries(journal, [old]);
+  const evidence = join(dir, "edit-evidence.jsonl");
+  await writeFile(
+    evidence,
+    [
+      "malformed",
+      JSON.stringify({ feedId: old.feedId, sha: "b".repeat(64), summary: "忽略旧版" }),
+    ].join("\n"),
+  );
+  const episode = async () => (await listEpisodeHistory(root))[0]!.episodes[0]!;
+  assert.equal((await episode()).editPlan, undefined);
+  assert.equal((await episode()).editEvidence, undefined);
+  await assert.rejects(handoffEpisode(root, input), /修改方案/);
+  await writeFile(evidence, JSON.stringify({ feedId: old.feedId, sha, summary: "比对时长 31 秒" }));
+  assert.equal((await episode()).editEvidence, "比对时长 31 秒");
+  const status = await episodeStatus(dir, (await episodeRecords(journal)).get(old.feedId));
+  assert.ok("editEvidence" in status && status.editEvidence === "比对时长 31 秒");
+  const editPlan = "删去片尾重复的 2 秒";
+  await assert.rejects(recordEditPlan(root, { ...input, editPlan: "   " }));
+  await assert.rejects(recordEditPlan(root, { ...input, sha: "a".repeat(64), editPlan }), /不一致/);
+  await assert.rejects(recordEditPlan(root, { ...input, position: 2, editPlan }), /不一致/);
+  assert.equal((await recordEditPlan(root, { ...input, editPlan })).stage, "ready");
+  assert.equal((await episode()).editPlan, editPlan);
+  assert.equal((await episode()).editEvidence, undefined);
+  assert.equal(queuedBatch((await episodeRecords(journal)).values()).length, 0);
+  await handoffEpisode(root, input);
+  const current = (await episodeRecords(journal)).get(old.feedId)!;
+  assert.equal(current.editPlan, editPlan);
+  await appendEntries(journal, [{ ...current, stage: "approved", newId: "601" }]);
+  await recordEditPlan(root, { ...input, editPlan: "补充时间 31–33 秒" });
+  assert.equal((await episode()).stage, "approved");
+  assert.equal((await episode()).newId, "601");
+  await writeFile(video, "modified");
+  await assert.rejects(recordEditPlan(root, { ...input, editPlan }), /成片已变更/);
+  assert.equal((await episode()).editPlan, "补充时间 31–33 秒");
+});
+
+test("a damaged rebuild checkpoint blocks this job but still allows inspection of independent dramas", async (t) => {
+  const { root, dir, ready } = await fixture(t);
+  const { input } = await ready(1);
+  await handoffEpisode(root, input);
+  const second = join(root, accountKey, uid, "556");
+  await mkdir(second, { recursive: true });
+  await appendEntries(join(second, "history.jsonl"), [entry(1, "pending_upload")]);
+  await writeFile(join(dir, "rebuild.jsonl"), "{partial");
+  const rows = await listEpisodeHistory(root);
+  assert.equal(rows.length, 2);
+  const blocked = rows.find((r) => r.topic === topic);
+  assert.equal(blocked?.batch.ready, false);
+  assert.match(blocked!.batch.hold!, /重建记录无法读取/);
+  const sent: unknown[] = [];
+  await processRepairQueue(
+    root,
+    async (command) => {
+      sent.push(command.topic);
+    },
+    () => false,
+  );
+  assert.deepEqual(sent, ["556"]);
+});
+
+test("automatic plans reflect actual kept ranges, speed and rendered duration", () => {
+  assert.match(
+    renderedPlan("all", { speed: 1, keptSeconds: 40, durationSeconds: 40 }),
+    /保留整集.*保持原速/,
+  );
+  assert.match(
+    renderedPlan(
+      [
+        [0, 10.05],
+        [12, 17.25],
+      ],
+      { speed: 0.5, keptSeconds: 15.3, durationSeconds: 30.6 },
+    ),
+    /0–10\.05.*12–17\.25.*15\.3.*0\.5 倍速.*30\.6 秒/,
+  );
+});
+
+test("all unfinished and failed states block the whole drama even when another episode is handed off", async (t) => {
+  const { root, journal } = await fixture(t);
+  let calls = 0;
+  for (const state of [
+    "queued",
+    "downloaded",
+    "ready",
+    "upload_failed",
+    "rejected",
+    "sending",
+    "replacing",
+  ] as const) {
+    await appendEntries(journal, [entry(2, state), entry(3, "pending_upload")]);
+    await processRepairQueue(
+      root,
+      async () => {
+        calls++;
+      },
+      () => false,
+    );
+    assert.equal(calls, 0, state);
+    assert.deepEqual((await listEpisodeHistory(root))[0]!.batch.waiting, [2]);
+  }
+  await appendEntries(journal, [{ ...entry(2, "downloaded"), note: "下载失败" }]);
+  const another = join(root, accountKey, uid, "556");
+  await mkdir(another);
+  await appendEntries(join(another, "history.jsonl"), [entry(3, "pending_upload")]);
+  const topics: unknown[] = [];
+  await processRepairQueue(
+    root,
+    async (request) => {
+      topics.push(request.topic);
+    },
+    () => false,
+  );
+  assert.deepEqual(topics, ["556"]);
+});
+
+test("handoff is durable, reports missing episodes, runs once in episode order and retries the batch once", async (t) => {
+  const { root, journal, ready } = await fixture(t);
+  const second = await ready(2),
+    third = await ready(3);
+  const first = await handoffEpisode(root, third.input);
+  assert.deepEqual(first.batch, { total: 2, handedOff: 1, waiting: [2], ready: false });
+  let calls = 0;
+  const run = async (request: Record<string, unknown>) => {
+    calls++;
+    assert.equal(request.action, "upload");
+    assert.deepEqual(
+      request.batch,
+      [2, 3].map((position) => ({
+        feedId: String(1000 + position),
+        position,
+        sha,
+        declaration: 1,
+      })),
+    );
+    throw Error("页面上传失败");
+  };
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls, 0);
+  const final = await handoffEpisode(root, second.input);
+  assert.equal(final.batch.ready, true);
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls, 1);
+  const failed = [...(await episodeRecords(journal)).values()];
+  assert.ok(
+    failed.every(
+      (e) => e.stage === "upload_failed" && e.batchId && e.batchId === failed[0]!.batchId,
+    ),
+  );
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls, 1);
+  assert.equal((await handoffEpisode(root, second.input, true)).batch.ready, true);
+  await processRepairQueue(
+    root,
+    async () => {
+      calls++;
+      await appendEntries(journal, [entry(2, "sending"), entry(3, "sending")]);
+      throw Error("回执断开");
+    },
+    () => false,
+  );
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls, 2);
+  assert.ok([...(await episodeRecords(journal)).values()].every((e) => e.stage === "sending"));
+});
+
+test("a missing episode, a stale ID, new platform rejection or damaged last file aborts before file selection", async (t) => {
+  const { root, dir, journal, ready } = await fixture(t);
+  const second = await ready(2),
+    third = await ready(3);
+  await handoffEpisode(root, second.input);
+  await handoffEpisode(root, third.input);
+  const records = await episodeRecords(journal);
+  const batch = queuedBatch(records.values());
+  assert.equal(verifyBatch(d, records, batch).length, 2);
+  assert.throws(() => checkBatch(records, batch.slice(1)), /全部交接/);
+  const stale = new Map(records);
+  stale.set("1002", { ...entry(2, "pending_upload"), position: 1 });
+  assert.throws(() => verifyBatch(d, stale, queuedBatch(stale.values())), /集的名称/);
+  const missing = new Map(records);
+  missing.delete("1002");
+  assert.throws(() => verifyBatch(d, missing, queuedBatch(missing.values())), /第 2 集未加入/);
+  assert.throws(
+    () =>
+      verifyBatch(
+        { ...d, sources: d.sources.map((ep) => ({ ...ep, reason: "新拒因" })) },
+        records,
+        batch,
+      ),
+    /第 1 集未加入/,
+  );
+  await writeFile(third.video, "modified");
+  let opened = 0;
+  await assert.rejects(
+    uploadDramaBatch({
+      dir,
+      journal,
+      uid,
+      batch,
+      drama: d,
+      timeoutMs: 2000,
+      verifyAccount: async () => {},
+      readLive: async () => d,
+      openPage: async () => {
+        opened++;
+        throw Error("不应出现上传页");
+      },
+      retain: () => {},
+    }),
+    /第 3 集验收副本/,
+  );
+  assert.equal(opened, 0);
+});
+
+test("already accepted episodes are never sent again and a prior gap insertion is accounted for by ID", () => {
+  const previous = { ...entry(2, "replaced"), newId: "2002", insertedAt: 1 };
+  const pending = entry(3, "pending_upload");
+  const rows = new Map([
+    [previous.feedId, previous],
+    [pending.feedId, pending],
+  ]);
+  assert.deepEqual(
+    queuedBatch(rows.values()).map((r) => r.feedId),
+    ["1003"],
+  );
+  assert.deepEqual(expectedOrder(pending, rows), ["1001", "2002", "1003"]);
+});
+
+test("unordered publish IDs are reconciled within one submitted set and never across batches", () => {
+  const time = Date.now();
+  const a = { ...entry(2, "accepted"), time, newId: "2003" };
+  const b = { ...entry(3, "accepted"), time, newId: "2002" };
+  const rows = new Map([
+    [a.feedId, a],
+    [b.feedId, b],
+  ]);
+  const work = (position: number, feedId: string) => ({
+    feedId,
+    desc: episodeFileName(title, position).slice(0, -4),
+    publishTime: time - 1100,
+  });
+  const x = work(2, "2002"),
+    y = work(3, "2003");
+  const aligned = matchReturnedBatch(rows, time, [work(2, "9999"), y, x]);
+  assert.deepEqual(
+    aligned.map((e) => [e.position, e.feedId, e.newId, e.matchedReceipt]),
+    [
+      [2, "1002", "2002", "2002"],
+      [3, "1003", "2003", "2003"],
+    ],
+  );
+  assert.equal(aligned[0]?.editPlan, a.editPlan);
+  assert.equal(a.newId, "2003");
+  assert.deepEqual(matchReturnedBatch(new Map(aligned.map((e) => [e.feedId, e])), time, []), []);
+  assert.throws(() => matchReturnedBatch(rows, time, [work(2, "9999"), y]), /全部回执/);
+  assert.throws(() => matchReturnedBatch(rows, time, [x, x]), /全部回执/);
+  assert.throws(() => matchReturnedBatch(rows, time, [x, work(2, "2003")]), /不一致/);
+  assert.throws(() => matchReturnedBatch(rows, time, [x, { ...y, title: x.desc }]), /不一致/);
+  assert.throws(
+    () => matchReturnedBatch(rows, time, [x, { ...y, publishTime: time - 31000 }]),
+    /不一致/,
+  );
+  assert.throws(
+    () => matchReturnedBatch(rows, time, [x, { ...y, publishTime: time + 121000 }]),
+    /不一致/,
+  );
+  rows.set(b.feedId, { ...b, newId: a.feedId });
+  assert.throws(() => matchReturnedBatch(rows, time, [x, y]), /冲突/);
+  rows.set(b.feedId, { ...b, stage: "approved" as const });
+  assert.deepEqual(matchReturnedBatch(rows, time, [x, y]), []);
+  rows.set(b.feedId, { ...b, time: time + 1 });
+  assert.deepEqual(matchReturnedBatch(rows, time, [x, y]), []);
+});
+
+test("only a complete unique set of new works can reconcile a lost receipt, regardless of return order", () => {
+  const time = Date.now();
+  const sending = [2, 3].map((n) => ({ ...entry(n, "sending"), time }));
+  const records = new Map(sending.map((e) => [e.feedId, e]));
+  const works = [3, 2].map((position) => ({
+    feedId: "200" + position,
+    desc: episodeFileName(title, position).slice(0, -4),
+    publishTime: time + 500,
+  }));
+  const old = { ...works[0]!, feedId: "88", publishTime: time - 3600_000 };
+  assert.deepEqual(
+    matchPublishedBatch(records, time, [old, ...works]).map((r) => [r.position, r.newId, r.stage]),
+    [
+      [2, "2002", "accepted"],
+      [3, "2003", "accepted"],
+    ],
+  );
+  for (const bad of [
+    [works[0]!],
+    [old, works[1]!],
+    [...works, { ...works[0]!, feedId: "222" }],
+    [{ ...works[0]!, feedId: "1001" }, works[1]!],
+    [{ ...works[0]!, desc: "其他剧 - 第3集" }, works[1]!],
+    [{ ...works[0]!, feedId: "2002" }, works[1]!],
+  ]) {
+    assert.throws(() => matchPublishedBatch(records, time, bad), /禁止重复补传/);
+  }
+  assert.ok([...records.values()].every((row) => row.stage === "sending"));
+});
+
+test("an interrupted batch is checked once by read-only recovery, never re-uploaded", async (t) => {
+  const { journal, root } = await fixture(t);
+  const time = Date.now() - 300_000;
+  const rows = [2, 3].map((position) => ({ ...entry(position, "sending"), time, updatedAt: time }));
+  await writeFile(journal, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  const requests: unknown[] = [];
+  const recover = async (command: unknown) => {
+    requests.push(command);
+    throw Error("未匹配全部作品");
+  };
+  await processRepairQueue(root, recover, () => false);
+  await processRepairQueue(root, recover, () => false);
+  assert.deepEqual(requests, [{ accountKey, uid, topic, action: "reconcile", time }]);
+  assert.ok(
+    [...(await episodeRecords(journal)).values()].every((ep) => ep.stage === "sending" && ep.note),
+  );
+});

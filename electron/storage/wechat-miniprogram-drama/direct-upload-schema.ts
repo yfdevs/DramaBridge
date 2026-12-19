@@ -8,6 +8,8 @@ export const selectWechatMiniProgramDirectUploadTaskColumns = `
   share_key AS shareKey,
   mini_program_id AS miniProgramId,
   mini_program_name AS miniProgramName,
+  video_processing AS videoProcessing,
+  split_seconds AS splitSeconds,
   state,
   inferred_episode_count AS inferredEpisodeCount,
   episode_indexes_json AS episodeIndexesJson,
@@ -55,6 +57,8 @@ export function migrateWechatMiniProgramDirectUploadTasks(
       ON wechat_miniprogram_direct_upload_tasks(updated_at);
   `)
   const columns = database.prepare("PRAGMA table_info(wechat_miniprogram_direct_upload_tasks)").all() as Array<{ name: string }>
+  if (!columns.some(column => column.name === "video_processing")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN video_processing TEXT")
+  if (!columns.some(column => column.name === "split_seconds")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN split_seconds INTEGER")
   if (!columns.some(column => column.name === "mini_program_id")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN mini_program_id TEXT")
   if (!columns.some(column => column.name === "mini_program_name")) database.exec("ALTER TABLE wechat_miniprogram_direct_upload_tasks ADD COLUMN mini_program_name TEXT")
 }

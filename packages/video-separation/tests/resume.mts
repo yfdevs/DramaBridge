@@ -5,10 +5,12 @@ import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { resolveFfmpegExecutablePath, resolveFfprobeExecutablePath } from '@dramabridge/media-assets';
 import { separateVideos } from '../src/index.ts';
+const splitTimeline: typeof separateVideos = (dir, seconds, progress, log, options) =>
+  separateVideos(dir, seconds, progress, log, { ...options, preserveEpisodes: false });
 const root = await mkdtemp(path.join(tmpdir(),'separation-test-'));
 const source = path.join(root,'测试剧'); await mkdir(source);
 execFileSync(resolveFfmpegExecutablePath(), ['-v','error','-f','lavfi','-i','color=c=black:s=160x240:r=25','-t','5','-c:v','libx264',path.join(source,'第1集.mp4')]);
-const result = await separateVideos(source,2);
+const result = await splitTimeline(source,2);
 assert.equal(result.count,2);
 function assertBitrate(file: string) {
   const metadata = JSON.parse(execFileSync(resolveFfprobeExecutablePath(), ['-v','error','-select_streams','v:0','-show_entries','stream=bit_rate','-of','json',file], {encoding:'utf8'}));
@@ -17,19 +19,19 @@ function assertBitrate(file: string) {
 for (let i = 1; i <= result.count; i++) assertBitrate(path.join(result.output, `第${i}集.mp4`));
 await writeFile(path.join(result.output,'第2集.mp4'),'broken');
 const messages: string[] = [];
-await separateVideos(source,2,message=>{messages.push(message);});
+await splitTimeline(source,2,message=>{messages.push(message);});
 assert.ok(messages.some(m=>m.includes('跳过 1/2')));
 assert.ok(messages.some(m=>m.includes('补充分离 2/2')));
 assert.ok(!messages.some(m=>m.includes('正在合并')));
 // A valid-duration legacy CRF output must be regenerated rather than reused.
 execFileSync(resolveFfmpegExecutablePath(), ['-v','error','-y','-f','lavfi','-i','color=c=black:s=160x240:r=25','-t','2','-c:v','libx264',path.join(result.output,'第1集.mp4')]);
 messages.length = 0;
-await separateVideos(source,2,message=>{messages.push(message);});
+await splitTimeline(source,2,message=>{messages.push(message);});
 assert.ok(messages.some(m=>m.includes('补充分离 1/2')));
 assert.ok(messages.some(m=>m.includes('跳过 2/2')));
 assertBitrate(path.join(result.output,'第1集.mp4'));
 // Exercise the shortest supported split duration on static content.
-const short = await separateVideos(source,1);
+const short = await splitTimeline(source,1);
 for (let i = 1; i <= short.count; i++) assertBitrate(path.join(short.output, `第${i}集.mp4`));
 console.log('Actual FFmpeg resume test passed', messages);
 // Bitrate-only processing keeps episodes separate and preserves compliant bytes.
@@ -39,7 +41,7 @@ await copyFile(path.join(short.output, '第1集.mp4'), path.join(bitrateSource, 
 const originalLow = await readFile(path.join(bitrateSource, '第1集.mp4'));
 const originalHigh = await readFile(path.join(bitrateSource, '第2集.mp4'));
 messages.length = 0;
-const optimized = await separateVideos(bitrateSource, NaN, m => {messages.push(m);}, () => {}, {mergeAndSplit:false});
+const optimized = await splitTimeline(bitrateSource, NaN, m => {messages.push(m);}, () => {}, {mergeAndSplit:false});
 assert.equal(optimized.count, 2);
 assertBitrate(path.join(optimized.output, '第1集.mp4'));
 assert.deepEqual(await readFile(path.join(optimized.output, '第2集.mp4')), originalHigh);
@@ -52,10 +54,10 @@ assert.ok(Math.abs(durations[0] - 5) <= 0.15);
 assert.ok(Math.abs(durations[1] - 1) <= 0.15);
 await writeFile(path.join(optimized.output,'第1集.mp4'), 'broken');
 messages.length = 0;
-await separateVideos(bitrateSource, 45, m => {messages.push(m);}, () => {}, {mergeAndSplit:false});
+await splitTimeline(bitrateSource, 45, m => {messages.push(m);}, () => {}, {mergeAndSplit:false});
 assertBitrate(path.join(optimized.output, '第1集.mp4'));
 assert.ok(messages.some(m => m.includes('已核验并跳过 2/2')));
 await writeFile(path.join(bitrateSource,'第1集.mp4'), 'changed');
-await assert.rejects(separateVideos(bitrateSource, 45, () => {}, () => {}, {mergeAndSplit:false}), /源视频已变化/);
+await assert.rejects(splitTimeline(bitrateSource, 45, () => {}, () => {}, {mergeAndSplit:false}), /源视频已变化/);
 console.log('Actual FFmpeg bitrate-only test passed');
 if (path.dirname(root) === tmpdir() && path.basename(root).startsWith('separation-test-')) await rm(root,{recursive:true,force:true});

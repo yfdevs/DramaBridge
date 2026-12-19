@@ -1,5 +1,5 @@
 import { withTaskFailureDiagnostics } from "@dramabridge/automation-logging";
-import { publishAllUploadedVideos } from "./publish-videos.js";
+import { publishAllUploadedVideos, videoDescription } from "./publish-videos.js";
 import { releaseLocalMaterial } from "@dramabridge/media-assets";
 import { assertPinduoduoDramaTitle, confirmPinduoduoDramaCreation } from "./create-drama-result.js";
 export { publishAllUploadedVideos } from "./publish-videos.js";
@@ -119,7 +119,7 @@ function videoCardLocator(page: Page, fileName: string): Locator {
     .locator('xpath=ancestor::div[.//*[@data-testid="beast-core-select"]][1]');
 }
 
-function firstVideoCardLocator(page: Page): Locator {
+export function firstVideoCardLocator(page: Page): Locator {
   return page
     .locator("p")
     .filter({ hasText: /^\s*文件名：/ })
@@ -133,15 +133,102 @@ function videoUploadSuccessMarker(page: Page, fileName: string): Locator {
     .first();
 }
 
-async function fillVideoDescription(card: Locator, fileName: string): Promise<void> {
-  const description = fileName.replace(/\.[^.]+$/, "");
-  const editor = card.locator('[contenteditable="true"]').first();
-  await editor.fill(description);
+async function readVideoDescription(editor: Locator, expected: string) {
+  return editor.evaluate((element, text) => {
+    const root = element as HTMLElement;
+    // The editor appends a caret marker that isn't part of the description.
+    const displayed = root.innerText.replace(/^[\s\u200b]+|[\s\u200b]+$/g, "");
+    const sabo = root.closest(".sabo-root") ?? root.querySelector(".sabo-root");
+    if (!sabo) return { matches: displayed === text, count: null };
+    // Sabo can display a full title while its change callback still reports
+    // an empty value. Its counter is populated by that callback, not the DOM.
+    // Stay inside this editor's wrapper so an adjacent card cannot satisfy it.
+    for (let p = sabo.parentElement; p; p = p.parentElement) {
+      if (p.querySelectorAll(".sabo-root").length !== 1) break;
+      const limit = [...p.querySelectorAll("span")].find(node =>
+        /^\s*\/\s*500\s*$/.test(node.textContent ?? ""),
+      );
+      if (!limit) continue;
+      const current = limit.previousElementSibling;
+      const value = current?.textContent?.trim() ?? "";
+      const count = current && getComputedStyle(current).visibility !== "hidden" &&
+        current.getClientRects().length && /^\d+$/.test(value) ? Number(value) : 0;
+      return { matches: displayed === text && count === text.length, count };
+    }
+    return { matches: false, count: 0 };
+  }, expected, { timeout: 3_000 });
 }
 
-async function selectVideoDeclaration(page: Page, card: Locator): Promise<void> {
+export async function ensureVideoDescriptions(page: Page, files: readonly string[]) {
+  for (const file of files) {
+    const name = basename(file);
+    const expected = videoDescription(name);
+    const editor = videoCardLocator(page, name).locator('[contenteditable="true"]:visible').first();
+    await editor.waitFor({ state: "visible", timeout: 15_000 });
+    let state = await readVideoDescription(editor, expected);
+    if (state.matches && state.count !== null) {
+      // Save the current model after upload progress updates have settled.
+      await editor.focus();
+      await editor.blur();
+      state = await readVideoDescription(editor, expected);
+    }
+    if (state.matches) continue;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await editor.click({ timeout: 10_000 });
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      if (attempt === 1) await page.keyboard.insertText(expected);
+      else await editor.pressSequentially(expected, { delay: 35 });
+      if (state.count !== null) {
+        // Give the asynchronous change handler time to receive the last edit.
+        for (let n = 0; n < 12; n++) {
+          if ((await readVideoDescription(editor, expected)).matches) break;
+          await page.waitForTimeout(80);
+        }
+      }
+      await editor.blur();
+      state = await readVideoDescription(editor, expected);
+      if (state.matches) break;
+      if (attempt === 3) {
+        const count = state.count === null ? "" : "，平台字数 " + state.count + "/" + expected.length;
+        throw Error("视频描述未保存，已停止发布：" + name + count);
+      }
+    }
+  }
+}
+
+export async function preparePinduoduoUploadCards(
+  page: Page,
+  files: string[],
+  declarations: number | readonly number[] = 1,
+) {
+  const choices = typeof declarations === "number" ? files.map(() => declarations) : declarations;
+  if (choices.length !== files.length || choices.some(choice => ![1, 2, 3, 4].includes(choice))) {
+    throw Error("视频与内容声明不匹配，已停止上传");
+  }
+  await page.locator(VIDEO_UPLOAD_INPUT_SELECTOR).setInputFiles(files);
+  await page.locator("p", { hasText: "文件名：" }).first().waitFor({ state: "visible", timeout: 30_000 });
+  await ensureVideoDescriptions(page, files);
+  await applyPinduoduoDeclarations(page, files, choices);
+}
+
+export async function applyPinduoduoDeclarations(page: Page, files: string[], choices: readonly number[]) {
+  for (const [index, file] of files.entries()) {
+    await selectVideoDeclaration(page, videoCardLocator(page, basename(file)), choices[index]);
+  }
+}
+
+async function selectVideoDeclaration(page: Page, card: Locator, declaration: number): Promise<void> {
   const declarationSelect = card.locator('[data-testid="beast-core-select"]').first();
-  await selectAiContentDeclaration(page, declarationSelect);
+  if (declaration === 1) return selectAiContentDeclaration(page, declarationSelect);
+  // Never infer a different declaration from the order of the dropdown options.
+  await declarationSelect.locator('[data-testid="beast-core-select-header"]').first().click({ timeout: 10_000 });
+  const dropdown = page.locator('[data-testid="beast-core-portal"]:visible').last();
+  await dropdown.waitFor({ state: "visible", timeout: 10_000 });
+  const option = dropdown.locator(`[data-value="${declaration}"]:visible`);
+  if (await option.count() !== 1) throw Error("无法确认所选内容声明，已停止发布");
+  await option.click({ timeout: 10_000 });
+  await dropdown.waitFor({ state: "hidden", timeout: 5_000 });
 }
 
 export async function selectAiContentDeclaration(page: Page, declarationSelect: Locator): Promise<void> {
@@ -205,6 +292,15 @@ export async function readPlatformUploadFailure(page: Page, files: string[]): Pr
   };
 }
 
+export async function countPinduoduoUploadedVideos(page: Page, files: string[]) {
+  let uploadedCount = 0;
+  for (const file of files) {
+    const successMarker = videoUploadSuccessMarker(page, basename(file));
+    if (await successMarker.isVisible().catch(() => false)) uploadedCount += 1;
+  }
+  return uploadedCount;
+}
+
 export async function waitForPinduoduoVideoUploads(
   page: Page,
   files: string[],
@@ -221,11 +317,7 @@ export async function waitForPinduoduoVideoUploads(
 
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
-    let uploadedCount = 0;
-    for (const file of files) {
-      const successMarker = videoUploadSuccessMarker(page, basename(file));
-      if (await successMarker.isVisible().catch(() => false)) uploadedCount += 1;
-    }
+    const uploadedCount = await countPinduoduoUploadedVideos(page, files);
 
     const now = Date.now();
     if (uploadedCount !== lastUploadedCount || now >= nextProgressLogAt) {
@@ -378,7 +470,7 @@ export async function bindAllUploadedVideosToDrama(
   return true;
 }
 
-async function preparePinduoduoDramaCover(resourceRoot: string, dramaTitle: string): Promise<string> {
+export async function preparePinduoduoDramaCover(resourceRoot: string, dramaTitle: string, outputFile?:string): Promise<string> {
   const posters = await listLocalPosterImages({
     root: resourceRoot,
     resourceName: dramaTitle,
@@ -391,7 +483,7 @@ async function preparePinduoduoDramaCover(resourceRoot: string, dramaTitle: stri
   }
   const prepared = await prepareCroppedImageVariant({
     inputFile: source.file,
-    outputFile: join(resourceRoot, ".pinduoduo-upload", "cover-3x4.jpg"),
+    outputFile: outputFile ?? join(resourceRoot, ".pinduoduo-upload", "cover-3x4.jpg"),
     width: 900,
     height: 1_200,
     jpegQuality: 92,
@@ -415,6 +507,7 @@ export async function createDramaAndBindAllUploadedVideos(
   dramaTitle: string,
   coverFile: string,
   onCoverUploadProgress?: (elapsedSeconds: number, completed: boolean) => void,
+  onCreated?: (topic: string) => Promise<void>,
 ): Promise<string> {
   assertPinduoduoDramaTitle(dramaTitle);
   await firstCard.getByRole("button", { name: "新建短剧", exact: true }).click();
@@ -468,7 +561,7 @@ export async function createDramaAndBindAllUploadedVideos(
 
   const confirmButton = panel.getByRole("button", { name: "确认创建", exact: true });
   await confirmButton.waitFor({ state: "visible", timeout: 10_000 });
-  return confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle);
+  return confirmPinduoduoDramaCreation(page, panel, titleInput, dramaTitle, { onCreated });
 }
 
 export async function syncApprovedUploadRecords(
@@ -491,6 +584,20 @@ export async function syncApprovedUploadRecords(
   const synced = records.length + retained.size;
   log(options, "info", "runtime", "approved list query timing", { pages: pages.length, synced, elapsedMs: Date.now() - startedAt, concurrency: 3 });
   return { cleaned, synced };
+}
+
+export async function downloadPinduoduoFullDrama(options: PinduoduoDramaRuntimeOptions, title: string, count: number, shareText: string, hasCover = false) {
+  if (!options.ensureBaiduNetdiskResource) throw Error("未配置百度网盘下载服务");
+  return options.ensureBaiduNetdiskResource({
+    shareText,
+    resourceName: title,
+    localEpisodeVideoRoot: options.config?.video?.localEpisodeVideoRoot ?? "",
+    episodeCount: count,
+    downloadEpisodeVideos: true, downloadAssetMaterials: true, forceAssetDownload: false,
+    requireAllDiscoveredAssets: false, requiredPosterImages: hasCover ? 0 : 1,
+    posterFallback: { title, summary: "短剧《" + title + "》封面，用于拼多多短剧发布" },
+    signal: options.signal,
+  });
 }
 
 async function processUploadRecord(
@@ -538,22 +645,7 @@ async function processUploadRecord(
     });
     let downloadPath: string | undefined;
     if (options.ensureBaiduNetdiskResource) {
-      const downloadResult = await options.ensureBaiduNetdiskResource({
-        shareText,
-        resourceName: record.title,
-        localEpisodeVideoRoot: options.config?.video?.localEpisodeVideoRoot ?? "",
-        episodeCount: record.episodeCount ?? 1,
-        downloadEpisodeVideos: true,
-        downloadAssetMaterials: true,
-        forceAssetDownload: false,
-        requireAllDiscoveredAssets: false,
-        requiredPosterImages: 1,
-        posterFallback: {
-          title: record.title,
-          summary: `短剧《${record.title}》封面，用于拼多多短剧发布`,
-        },
-        signal: options.signal,
-      });
+      const downloadResult = await downloadPinduoduoFullDrama(options,record.title,record.episodeCount ?? 1,shareText);
       baiduNetdiskResource = downloadResult;
       downloadPath = downloadResult.localPath;
     }
@@ -610,19 +702,7 @@ async function processUploadRecord(
         stage = "OPEN_PAGE";
         uploadPage = await openRecordPage(context, record, options);
         stage = "UPLOAD";
-        await uploadPage.locator(VIDEO_UPLOAD_INPUT_SELECTOR).setInputFiles(batchFiles);
-        await uploadPage
-          .locator("p", { hasText: "文件名：" })
-          .first()
-          .waitFor({ state: "visible", timeout: 30_000 });
-
-        for (const file of batchFiles) {
-          const fileName = basename(file);
-          await fillVideoDescription(videoCardLocator(uploadPage, fileName), fileName);
-        }
-        for (const file of batchFiles) {
-          await selectVideoDeclaration(uploadPage, videoCardLocator(uploadPage, basename(file)));
-        }
+        await preparePinduoduoUploadCards(uploadPage, batchFiles);
 
         log(options, "info", "runtime", "approved shortplay batch tab started", {
           platformApplyId: record.platformApplyId,
@@ -743,6 +823,8 @@ async function processUploadRecord(
 
         stage = "PUBLISH";
         report({ phase: "publishing" });
+        throwIfRuntimeStopped(options);
+        await ensureVideoDescriptions(uploadPage, batchFiles);
         throwIfRuntimeStopped(options);
         await repository.markPublishing(recordKey, batchIndex + 1);
         await publishAllUploadedVideos(uploadPage, () => {

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import appLogo from "@/assets/dramabridge-logo.png";
 import { ActivityIcon as Activity, CloudDownloadIcon as CloudDownload, HardDriveIcon as HardDrive } from "@/components/ui/solar-icons";
 
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -453,6 +454,10 @@ export function AppTitlebarMemory() {
 
   return createPortal(
     <div className="flex h-7 translate-y-0.5 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1 text-[11px] leading-none text-muted-foreground">
+      <div className="mac:hidden flex shrink-0 select-none items-center gap-1.5 pr-2 text-xs font-semibold text-foreground [-webkit-app-region:drag]">
+        <img src={appLogo} alt="" draggable={false} className="size-5" />
+        dramabridge
+      </div>
       <div className="flex h-6 items-center gap-1">
         <TitlebarMetric
           ariaLabel={`系统内存：${memoryText}`}

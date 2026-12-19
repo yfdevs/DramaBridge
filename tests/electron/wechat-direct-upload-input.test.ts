@@ -16,6 +16,16 @@ test("creates one independent upload per selected account with the same resource
   assert.deepEqual(selectDirectUploadBatch(queued), [queued[0]], "finish the current account before switching to another account")
 })
 
+test("keeps processing choices per account and rejects invalid split durations", () => {
+  const batch = { ...input, miniProgramIds: ["a", "b"] }
+  assert.equal(prepareDirectUploadTasks(batch, accounts)[0]?.videoProcessing, undefined)
+  assert.equal(prepareDirectUploadTasks({ ...batch, videoProcessing: "bitrate", splitSeconds: 45 }, accounts)[0]?.splitSeconds, undefined)
+  const tasks = prepareDirectUploadTasks({ ...batch, videoProcessing: "split", splitSeconds: 45 }, accounts)
+  assert.ok(tasks.every(task => task.videoProcessing === "split" && task.splitSeconds === 45))
+  for (const splitSeconds of [undefined, 0, 1.5, NaN, 3601])
+    assert.throws(() => prepareDirectUploadTasks({ ...batch, videoProcessing: "split", splitSeconds }, accounts), /秒数/)
+})
+
 test("rejects an expired account in a batch before returning any tasks", () => {
   assert.throws(() => prepareDirectUploadTasks({ ...input, miniProgramIds: ["a", "expired"] }, accounts), /小程序已失效/)
 })

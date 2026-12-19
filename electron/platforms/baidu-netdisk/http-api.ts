@@ -65,7 +65,7 @@ export function createBaiduNetdiskHttpApi() {
     return downloads;
   };
 
-  const handler = createExternalDownloadRoutes({
+  const operations = {
     manager,
     status: getBaiduNetdiskApiStatus,
     start: startBaiduNetdiskApiCdp,
@@ -87,9 +87,10 @@ export function createBaiduNetdiskHttpApi() {
           }
         : undefined;
     },
-  });
+  } satisfies Parameters<typeof createExternalDownloadRoutes>[0];
   return {
-    handler,
+    handler: createExternalDownloadRoutes(operations),
+    operations,
     initialize: () => {
       manager();
     },

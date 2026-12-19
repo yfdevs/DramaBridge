@@ -249,6 +249,7 @@ export type PinduoduoDramaRuntimeOptions = {
     resourceName: string;
     localEpisodeVideoRoot: string;
     episodeCount: number;
+    episodeDownloadNumbers?: number[];
     downloadEpisodeVideos?: boolean;
     downloadAssetMaterials?: boolean;
     forceAssetDownload?: boolean;

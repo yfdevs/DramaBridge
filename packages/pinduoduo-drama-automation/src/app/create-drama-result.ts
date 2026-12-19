@@ -1,8 +1,9 @@
 import type { Locator, Page, Request, Response } from "playwright";
+import { PinduoduoSubmissionRejected } from "../shared/submission.js";
 
 export function assertPinduoduoDramaTitle(title: string): void {
   // The native form uses getByteLen: Chinese characters count as two, not UTF-8 bytes.
-  const length = title.replace(/[^\x00-\xff]/g, "aa").length;
+  const length = title.replace(/[\u0100-\uffff]/g, "aa").length;
   if (!title.trim() || length > 46) {
     throw new Error(`PINDUODUO_DRAMA_TITLE_INVALID: 短剧标题不能为空且最多46字符（中文按2字符计），当前${length}字符；请修正剧名，不能自动截断`);
   }
@@ -10,7 +11,11 @@ export function assertPinduoduoDramaTitle(title: string): void {
 
 export function readPinduoduoCreatedTopicId(payload: unknown): string {
   const body = payload as { success?: boolean; errorMsg?: string; error_msg?: string; result?: unknown } | null;
-  if (body?.success !== true) throw new Error(`PINDUODUO_DRAMA_CREATE_REJECTED: ${body?.errorMsg || body?.error_msg || "平台未确认创建成功"}`);
+  if (body?.success !== true) {
+    const message = `PINDUODUO_DRAMA_CREATE_REJECTED: ${body?.errorMsg || body?.error_msg || "平台未确认创建成功"}`;
+    if (body?.success === false && body.result == null) throw new PinduoduoSubmissionRejected(message);
+    throw new Error(message);
+  }
   const id = body.result;
   if ((typeof id !== "string" && typeof id !== "number") || !/^[1-9]\d*$/.test(String(id)) ||
       (typeof id === "number" && !Number.isSafeInteger(id))) {
@@ -25,10 +30,11 @@ export async function confirmPinduoduoDramaCreation(
   panel: Locator,
   titleInput: Locator,
   title: string,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; onCreated?: (topic: string) => Promise<void> } = {},
 ): Promise<string> {
   const expectedUid = new URL(page.url()).searchParams.get("uid");
   let createdId: string | undefined;
+  let receipt: Promise<void> | undefined;
   let error: Error | undefined;
   const failed = (request: Request) => {
     const url = new URL(request.url());
@@ -39,14 +45,17 @@ export async function confirmPinduoduoDramaCreation(
   const observe = (response: Response) => {
     const url = new URL(response.url());
     if (url.origin !== "https://mcn.pinduoduo.com" || url.pathname !== "/mms/gaia/topic/short_play/create" || response.request().method() !== "POST") return;
-    void (async () => {
+    receipt = (async () => {
       const request = response.request().postDataJSON() as { title?: string; anchor_uid?: unknown; uid?: unknown };
       const uid = request.anchor_uid ?? request.uid;
       if (request.title !== title || !expectedUid || String(uid) !== expectedUid) {
         throw new Error("PINDUODUO_DRAMA_CREATE_REQUEST_MISMATCH: 创建请求的剧名或账号不匹配，请核对平台，禁止重复创建");
       }
       if (!response.ok()) throw new Error(`PINDUODUO_DRAMA_CREATE_HTTP_ERROR: HTTP ${response.status()}，请先核对是否已创建`);
-      createdId = readPinduoduoCreatedTopicId(await response.json());
+      const id = readPinduoduoCreatedTopicId(await response.json());
+      // A slow or stuck bind dialog must not lose a confirmed creation receipt.
+      await options.onCreated?.(id);
+      createdId = id;
     })().catch(reason => { error = reason instanceof Error ? reason : new Error(String(reason)); });
   };
   page.on("response", observe);
@@ -67,5 +76,6 @@ export async function confirmPinduoduoDramaCreation(
   } finally {
     page.off("response", observe);
     page.off("requestfailed", failed);
+    await receipt;
   }
 }

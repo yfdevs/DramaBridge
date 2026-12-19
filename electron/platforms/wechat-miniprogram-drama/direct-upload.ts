@@ -1,4 +1,5 @@
 import { accountProfilePaths, runPaths } from "@dramabridge/file-utils";
+import { separateVideos, assertUploadBitrate } from "@dramabridge/video-separation"
 import { releaseLocalMaterial } from "@dramabridge/media-assets"
 import { BrowserWindow } from "electron"
 import { emitIpcEvent, trpcIpc as ipcMain } from "../../ipc"
@@ -77,6 +78,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
   private runtime: WechatMiniProgramDirectUploadRuntime | null = null
   private queueRunning = false
   private queueError: string | undefined
+  private readonly processingProgress = new Map<string, string>()
   private readonly activeTasks = new Map<string, AbortController>()
   private runtimePromise: Promise<WechatMiniProgramDirectUploadRuntime> | null = null
   private workerPromise: Promise<void> | null = null
@@ -185,7 +187,9 @@ export class WechatMiniProgramDirectUploadCoordinator {
         loginState: "not-launched",
         accounts: [],
       },
-      tasks: this.repository.list(),
+      tasks: this.repository.list().map(task => task.state === "processing"
+        ? { ...task, processingProgress: this.processingProgress.get(task.id) }
+        : task),
       databasePath: this.repository.databasePath,
     }
   }
@@ -353,8 +357,8 @@ export class WechatMiniProgramDirectUploadCoordinator {
         return resource
       }), signal)
       signal.throwIfAborted()
-      const episodeCount = Number(download.episodeCount)
-      if (!Number.isInteger(episodeCount) || episodeCount <= 0) {
+      const sourceCount = Number(download.episodeCount)
+      if (!Number.isInteger(sourceCount) || sourceCount <= 0) {
         throw new Error("百度网盘资源下载完成，但未能确定有效总集数")
       }
 
@@ -368,19 +372,51 @@ export class WechatMiniProgramDirectUploadCoordinator {
         localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
         resourceName: task.dramaName,
       })
-      const episodeIndexes = downloadedEpisodeVideos.map((episode) => episode.index)
-      const expectedIndexes = Array.from({ length: episodeCount }, (_, index) => index + 1)
+      const sourceIndexes = downloadedEpisodeVideos.map((episode) => episode.index)
+      const expectedIndexes = Array.from({ length: sourceCount }, (_, index) => index + 1)
       if (
-        episodeIndexes.length !== expectedIndexes.length
-        || episodeIndexes.some((value, index) => value !== expectedIndexes[index])
+        sourceIndexes.length !== expectedIndexes.length
+        || sourceIndexes.some((value, index) => value !== expectedIndexes[index])
       ) {
         throw new Error(
-          `本地下载后的剧集校验失败：期望1-${episodeCount}，实际${episodeIndexes.join("、") || "无"}`,
+          `本地下载后的剧集校验失败：期望1-${sourceCount}，实际${sourceIndexes.join("、") || "无"}`,
         )
       }
+      this.repository.update(task.id, {
+        state: "processing",
+        inferredEpisodeCount: sourceCount,
+        episodeIndexes: sourceIndexes,
+        localPath: download.localPath,
+      })
+      this.broadcast()
+      const cacheDir = runPaths(resolveFromAppRoot(settings.runDataDir)).cacheDir
+      let location = { localEpisodeVideoRoot: settings.localEpisodeVideoRoot, resourceName: task.dramaName }
+      let episodes = downloadedEpisodeVideos
+      if (task.videoProcessing) {
+        signal.throwIfAborted()
+        const result = await separateVideos(path.dirname(episodes[0]!.file), task.splitSeconds ?? 0,
+          message => {
+            signal.throwIfAborted()
+            this.processingProgress.set(task.id, message)
+            this.broadcast()
+            logger.info(message)
+          },
+          (message, details) => logger.info(message, details),
+          {
+            mergeAndSplit: task.videoProcessing === "split",
+            upload: { episodes, cacheRoot: path.join(cacheDir, "direct-upload-videos") },
+          })
+        signal.throwIfAborted()
+        location = { localEpisodeVideoRoot: path.dirname(result.output), resourceName: path.basename(result.output) }
+        episodes = await findLocalEpisodeVideos(location)
+        if (episodes.length !== result.count || episodes.some((episode, index) => episode.index !== index + 1))
+          throw new Error("处理后的视频集数或集号不完整")
+      }
+      this.processingProgress.set(task.id, "正在检查时长和文件大小")
+      this.broadcast()
+      const episodeCount = episodes.length
       await abortable(validateLocalEpisodeMinimumDuration({
-        localEpisodeVideoRoot: settings.localEpisodeVideoRoot,
-        resourceName: task.dramaName,
+        ...location,
         episodeCount,
         minimumDurationSeconds: Number(settings.episodeVideoMinimumDurationSeconds),
         concurrency: 4,
@@ -388,12 +424,6 @@ export class WechatMiniProgramDirectUploadCoordinator {
         onLog: (message) => logger.info(message),
       }), signal)
       signal.throwIfAborted()
-      this.repository.update(task.id, {
-        inferredEpisodeCount: episodeCount,
-        episodeIndexes,
-        localPath: download.localPath,
-      })
-      this.broadcast()
 
       const maxFileMegabytes = Math.max(
         1,
@@ -414,12 +444,9 @@ export class WechatMiniProgramDirectUploadCoordinator {
         onLog: (message) => logger.info(message),
       })
       const episodeVideos = await abortable(prepareEpisodeVideos({
-        episodes: downloadedEpisodeVideos,
+        episodes,
         queue: videoTranscodeQueue,
-        cacheRootDir: path.join(
-          runPaths(resolveFromAppRoot(settings.runDataDir)).cacheDir,
-          "video-transcodes",
-        ),
+        cacheRootDir: path.join(cacheDir, "video-transcodes"),
         policy: {
           maxFileBytes: maxFileMegabytes * 1_000_000,
           targetFileBytes: targetFileMegabytes * 1_000_000,
@@ -429,17 +456,22 @@ export class WechatMiniProgramDirectUploadCoordinator {
             Math.floor(Number(settings.videoTranscodeThreadsPerJob) || 2),
           ),
         },
-        replaceSource: true,
+        replaceSource: !task.videoProcessing,
         signal,
         onLog: (message) => logger.info(message),
       }), signal)
       signal.throwIfAborted()
 
+      if (task.videoProcessing) {
+        for (const episode of episodeVideos) {
+          if (episode.transcoded) await assertUploadBitrate(episode.file, episode.index)
+          signal.throwIfAborted()
+        }
+      }
+
       this.repository.update(task.id, {
         state: "waiting-login",
-        inferredEpisodeCount: episodeCount,
-        episodeIndexes,
-        localPath: download.localPath,
+        episodeIndexes: episodes.map(episode => episode.index),
         uploadTotalCount: episodeCount,
         uploadCompletedCount: 0,
       })
@@ -501,6 +533,7 @@ export class WechatMiniProgramDirectUploadCoordinator {
       }
       if (interrupted || loginRequired) this.queueRunning = false
     } finally {
+      this.processingProgress.delete(task.id)
       releaseLocalMaterial(localMaterial)
     }
   }

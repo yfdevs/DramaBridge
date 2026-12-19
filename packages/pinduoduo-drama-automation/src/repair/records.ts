@@ -1,3 +1,4 @@
+import { episodeNumber, splitEpisodeTitle } from "./episode-number.js";
 import { z } from "zod";
 
 // feedId exceeds JavaScript's safe integer range. Refuse lossy numeric IDs.
@@ -32,19 +33,15 @@ export function rejectionTags(reason: string) {
   // Unknown reasons stay verbatim in 拒绝原因. Never invent a new problem type.
   return tags;
 }
-/** Only explicit episode markers are parsed; trailing numbers alone are ambiguous. */
-export function repairEpisodeTitle(title: string) {
-  const match = title.match(/^(.*?)\s*[-—–]?\s*第\s*(\d+)\s*集\s*$/);
-  return match ? { drama: match[1]!.trim().replace(/[-—–]\s*$/, "").trim(), episode: match[2]! } : { drama: "", episode: "" };
-}
+export const repairEpisodeTitle = splitEpisodeTitle;
 
 /** Match the complete platform drama title, never the list row number. */
 export function matchRepairEpisode(title: string, topics: PinduoduoRepairTopic[]) {
-  const explicit = repairEpisodeTitle(title);
   const matches = topics.flatMap(topic => {
-    const suffix = title.startsWith(topic.title) ? title.slice(topic.title.length).trim() : "";
-    const number = explicit.drama === topic.title ? Number(explicit.episode) : /^[-—–]?\s*\d+$/.test(suffix) ? Number(suffix.replace(/^[-—–]\s*/, "")) : 0;
-    return Number.isSafeInteger(number) && number > 0 && number <= topic.episodes ? [{ dramaTitle: topic.title, episodeNumber: number, episodeCount: topic.episodes }] : [];
+    const number = episodeNumber(topic.title, title);
+    return number && number <= topic.episodes
+      ? [{ dramaTitle: topic.title, episodeNumber: number, episodeCount: topic.episodes }]
+      : [];
   });
   return matches.length === 1 ? matches[0] : undefined;
 }

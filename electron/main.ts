@@ -1,3 +1,4 @@
+import { initializeMcp, stopMcp } from "./mcp";
 import { registerVideoSeparationHandlers } from "./tools/video-separation";
 import { registerJianyingHandlers, stopJianyingProcessing } from "./tools/jianying";
 import { app, BrowserWindow, Menu } from "electron";
@@ -49,6 +50,7 @@ function startApplication() {
   initializeMainWindowIntegration();
   registerGracefulShutdown(async () => {
     stopJianyingProcessing();
+    await stopMcp();
     await stopLocalApi();
     await stopAllPlatformServices();
     await stopFolio();
@@ -83,6 +85,7 @@ function startApplication() {
       registerAllPlatformHandlers();
       initializeFolio();
       void initializeLocalApi();
+      initializeMcp();
       configurePlatformLogViewer(getPlatformLogDir);
       startRuntimeAssetCleanupMonitor();
       registerAppUpdaterHandlers({

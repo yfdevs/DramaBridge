@@ -19,7 +19,7 @@ export function AppWorkspaceHeader() {
   const platform = platformForPath(route);
   const pages = navigationGroups.find((group) => group.title === platform.title)?.items ?? [];
   const tool = toolNavigation.find((item) => item.route === route);
-  if (route === "app/updates") return null;
+  if (route === "app/updates" || route === "app/mcp") return null;
   return (
     <header
       className={cn(

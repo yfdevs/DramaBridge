@@ -1776,10 +1776,10 @@ export function registerBaiduNetdiskPlatformHandlers() {
   );
 }
 
-export async function transferTiktokDramaNetdiskVideos(options: { title: string; shareText: string; episodeCount: number; onProgress?: (progress: { completed: number; total: number; stage: string }) => void }) {
+export async function transferTiktokDramaNetdiskVideos(options: { recreation?: boolean; title: string; shareText: string; episodeCount: number; onProgress?: (progress: { completed: number; total: number; stage: string }) => void }) {
   const { transferBaiduDramaVideos } = await import("@dramabridge/baidu-netdisk-automation");
   return runBaiduCdpOperationExclusive("转存 TikTok 剧目视频", () => transferBaiduDramaVideos({
-    ...options, parentDirectoryName: "TikTok短剧", port: cdpPort(readConfig()),
+    ...options, parentDirectoryName: options.recreation ? "TikTok短剧60%素材汇总" : "TikTok短剧", port: cdpPort(readConfig()),
   }));
 }
 

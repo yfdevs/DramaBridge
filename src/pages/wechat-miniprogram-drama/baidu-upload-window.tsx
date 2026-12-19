@@ -43,6 +43,7 @@ const stateLabels: Record<WechatMiniProgramDirectUploadTaskState, string> = {
   queued: "等待处理",
   inspecting: "检查资源",
   downloading: "下载中",
+  processing: "处理视频",
   "waiting-login": "等待登录",
   uploading: "上传中",
   completed: "已完成",
@@ -53,7 +54,7 @@ const stateLabels: Record<WechatMiniProgramDirectUploadTaskState, string> = {
 function stateVariant(state: WechatMiniProgramDirectUploadTaskState) {
   if (state === "completed") return "secondary" as const;
   if (state === "failed" || state === "interrupted") return "destructive" as const;
-  if (["inspecting", "downloading", "waiting-login", "uploading"].includes(state)) {
+  if (["inspecting", "downloading", "processing", "waiting-login", "uploading"].includes(state)) {
     return "default" as const;
   }
   return "outline" as const;
@@ -99,6 +100,9 @@ function TaskProgress({ task }: { task: WechatMiniProgramDirectUploadTask }) {
       </div>
     );
   }
+  if (task.state === "processing") {
+    return <OverflowText className="w-full text-xs text-muted-foreground">{task.processingProgress ?? "正在准备视频"}</OverflowText>;
+  }
   if (task.state === "downloading") {
     return <span className="text-xs text-muted-foreground">正在检查并下载资源</span>;
   }
@@ -115,6 +119,9 @@ export function WechatMiniProgramBaiduUploadWindow() {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [dramaName, setDramaName] = useState("");
+  const [optimize, setOptimize] = useState(false);
+  const [split, setSplit] = useState(false);
+  const [seconds, setSeconds] = useState("61");
   const [shareText, setShareText] = useState("");
   const [miniProgramIds, setMiniProgramIds] = useState<string[]>([]);
   const accounts = workspace?.browser.accounts ?? [];
@@ -191,7 +198,11 @@ export function WechatMiniProgramBaiduUploadWindow() {
     event.preventDefault();
     const created = await runAction(
       "create",
-      () => wechatMiniProgramBaiduUploadService.createTask({ dramaName, shareText, miniProgramIds }),
+      () => wechatMiniProgramBaiduUploadService.createTask({
+        dramaName, shareText, miniProgramIds,
+        videoProcessing: optimize ? (split ? "split" : "bitrate") : undefined,
+        splitSeconds: optimize && split ? Number(seconds) : undefined,
+      }),
       `已创建 ${miniProgramIds.length} 个账号上传任务`,
     );
     if (created) {
@@ -352,6 +363,9 @@ export function WechatMiniProgramBaiduUploadWindow() {
                       </TableCell>
                       <TableCell className="min-w-0">
                         <OverflowText className="w-full text-xs font-medium">{task.dramaName}</OverflowText>
+                        {task.videoProcessing && <div className="text-xs text-muted-foreground">
+                          {task.videoProcessing === "split" ? `码率优化 · ${task.splitSeconds} 秒分割` : "仅优化码率"}
+                        </div>}
                       </TableCell>
                       <TableCell className="min-w-0">
                         {!active && ["queued", "failed", "interrupted"].includes(task.state) ? (
@@ -364,7 +378,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                         ) : <OverflowText className="w-full text-xs">{task.miniProgramName ?? task.uploadAccountLabel ?? "未指定小程序"}</OverflowText>}
                       </TableCell>
                       <TableCell className="text-xs tabular-nums">
-                        {task.inferredEpisodeCount ? `${task.inferredEpisodeCount} 集` : "自动识别"}
+                        {task.uploadTotalCount ? `${task.uploadTotalCount} 集` : task.inferredEpisodeCount ? `${task.inferredEpisodeCount} 集` : "自动识别"}
                       </TableCell>
                       <TableCell>
                         <FailureTooltip reason={task.error}><Badge variant={stateVariant(task.state)}>
@@ -512,6 +526,27 @@ export function WechatMiniProgramBaiduUploadWindow() {
                   placeholder="粘贴包含分享链接和提取码的完整文本"
                 />
               </div>
+              <fieldset className="grid gap-3 rounded-lg border p-3 text-sm" disabled={pendingAction === "create"}>
+                <label className="flex items-center gap-2">
+                  <Checkbox checked={optimize} onCheckedChange={value => setOptimize(value === true)} />
+                  上传前优化码率（最低 4 Mbps）
+                </label>
+                {optimize && <>
+                  <label className="flex items-center gap-2">
+                    <Checkbox checked={split} onCheckedChange={value => setSplit(value === true)} />
+                    合并并分割
+                  </label>
+                  {split && <label className="flex items-center gap-2">
+                    每集目标时长
+                    <Input className="w-24" type="number" required min={1} max={3600} step={1}
+                      value={seconds} onChange={event => setSeconds(event.target.value)} />
+                    秒
+                  </label>}
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {split ? "达到设定时长的原集和单独的短集完整保留。只合并分割连续短集，末段不足时并入同组上一集。" : "保留原集数和时长，码率合格的原样复制。"}
+                  </p>
+                </>}
+              </fieldset>
               <div className="rounded-lg bg-muted/60 px-3 py-3 text-xs leading-5 text-muted-foreground">
                 无需填写总集数。系统按第 1
                 集到识别出的最大集数检查连续性；发现缺集或重复集数时，任务会在下载前失败

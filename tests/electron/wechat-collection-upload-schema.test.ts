@@ -15,6 +15,6 @@ test("adds account columns to legacy queues without changing task order, status,
     migrateWechatMiniProgramDirectUploadTasks(database as unknown as Database.Database);
     const row = database.prepare("SELECT * FROM wechat_miniprogram_direct_upload_tasks WHERE id='old'").get();
     assert.deepEqual({ ...row }, { id: "old", queue_order: 9, state: "queued", drama_name: "原剧", share_text: "原全集链接",
-      upload_completed_count: 3, updated_at: "2026-12-01", mini_program_id: null, mini_program_name: null });
+      upload_completed_count: 3, updated_at: "2026-12-01", mini_program_id: null, mini_program_name: null, video_processing: null, split_seconds: null });
   } finally { database.close(); }
 });

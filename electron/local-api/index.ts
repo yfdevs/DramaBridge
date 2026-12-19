@@ -6,6 +6,7 @@ import { LocalApiServer } from "./http-server";
 import type { LocalApiRequest } from "./http-server";
 
 const baiduNetdiskApi = createBaiduNetdiskHttpApi();
+export const baiduDownloadOperations = baiduNetdiskApi.operations;
 const server = new LocalApiServer(baiduNetdiskApi.handler);
 // Desktop platform bridges reuse the same manager without opening a public
 // socket or changing the user's external API settings.

@@ -4,15 +4,25 @@ import type { Page } from "playwright";
 import { setTimeout as delay } from "node:timers/promises";
 import { pinduoduoRepairId, type PinduoduoRepairVideo } from "./records.js";
 import type { RepairScanOptions } from "./collector.js";
+import { boundWorkNumber } from "./episode-number.js";
+import { readEpisodeWorks } from "./episode-works.js";
 
 const topicId = z.union([pinduoduoRepairId, z.number().int().safe().nonnegative().transform(String)]);
 export const repairTopicPageSchema = z.object({ success: z.literal(true), result: z.object({
-  has_more: z.boolean(), total_count: z.number().int().nonnegative(),
-  topic_list: z.array(z.object({ topic_id: topicId, title: z.string(), status: z.number().int(), plan_count: z.number().int().nonnegative(), page_context: z.string().optional() })),
-}) });
+  has_more: z.boolean(), total_count: z.number().int().nonnegative().optional(),
+  topic_list: z.array(z.object({
+    topic_id: topicId, title: z.string(), status: z.number().int(), plan_count: z.number().int().nonnegative(),
+    reject_tips: z.unknown().optional(), short_feed_failed_tips: z.unknown().optional(), page_context: z.string().optional(),
+    user_can_delete: z.boolean().nullish(), agency_short_play_del_audit_status: z.number().int().nullish(),
+    wait_online: z.boolean().nullish(), charge: z.unknown().optional(), gmt_modified: z.union([z.number(), z.string()]).nullish(),
+  })),
+  // The site omits total_count only for a title search with no matches.
+}).refine(page => page.total_count !== undefined || (!page.has_more && !page.topic_list.length),
+  { path: ["total_count"], message: "剧目分页缺少总数" })
+  .transform(page => ({ ...page, total_count: page.total_count ?? 0 })) });
 export const repairTopicDetailSchema = z.object({ success: z.literal(true), result: z.object({
   topic_id: topicId, topic_title: z.string(), status: z.number().int(), short_play_audit_status: z.number().int().nullish(), feeds_count: z.number().int().nonnegative(),
-  feed_list: z.array(z.object({ feed_id: pinduoduoRepairId, desc: z.string(), status: z.number().int(),
+  feed_list: z.array(z.object({ feed_id: pinduoduoRepairId, desc: z.string().nullish().transform(value => value ?? ""), status: z.number().int(),
     reject_tip: z.string().nullish(), publish_time: z.number().int().nonnegative(),
     cover_url: z.string().nullish(), media_url: z.string().nullish(),
   }).passthrough()).nullish().transform(feeds => feeds ?? []),
@@ -26,12 +36,12 @@ export function topicIssueVideos(raw: unknown, topic: { id: string; title: strin
   if (result.feed_list.length !== result.feeds_count) throw new Error("剧详情返回的剧集不完整，未推进采集进度");
   const ids = result.feed_list.map(feed => feed.feed_id);
   if (new Set(ids).size !== ids.length) throw new Error("剧详情有重复视频 ID，未写入");
-  return result.feed_list.flatMap((feed, index) => {
+  return result.feed_list.flatMap((feed) => {
     if (feed.status !== 3 && !feed.reject_tip?.trim()) return [];
     return [{ feedId: feed.feed_id, desc: feed.desc, status: feed.status,
       memo: feed.reject_tip ?? "", publishTime: feed.publish_time, coverUrl: feed.cover_url,
       mediaUrl: feed.media_url, creatorUid, subjectName, collectedAt: new Date().toISOString(),
-      dramaTitle: topic.title, episodeNumber: index + 1, episodeCount: topic.episodes,
+      dramaTitle: topic.title, episodeNumber: boundWorkNumber(topic.title, feed.desc, feed.title), episodeCount: topic.episodes,
       dramaAuditStatus: topic.auditStatus === 1 ? "审核通过" as const : topic.auditStatus === 2 ? "审核未通过" as const : "未核实" as const,
       videoStatus: feed.status === 3 ? "已失效" : `平台状态${feed.status}`,
     }];
@@ -78,8 +88,26 @@ export async function scanPinduoduoReviewedDramaIssues(page: Page, creator: { ui
           checked.add(topic.topic_id);
           options.onProgress(`正在检查《${topic.title}》的剧集`);
           await delay(1000, undefined, { signal: options.signal });
-          const detail = await read("/mms/gaia/topic/query/detail", { topic_id: topic.topic_id });
-          const issues = topicIssueVideos(detail, { id: topic.topic_id, title: topic.title, episodes: topic.plan_count, auditStatus: topic.status }, uid, subjectName);
+          const detail = parsePinduoduoRead(repairTopicDetailSchema,
+            await read("/mms/gaia/topic/query/detail", { topic_id: topic.topic_id }), "读取剧集详情").result;
+          if (detail.topic_id !== topic.topic_id || detail.topic_title !== topic.title)
+            throw Error("剧详情与目录不匹配，未写入");
+          const order = detail.feed_list.map(f => f.feed_id);
+          if (new Set(order).size !== order.length) throw Error("剧详情有重复视频 ID，未写入");
+          const drama = await readEpisodeWorks(page, uid, { ...detail, order }, topic.plan_count);
+          if (drama.unresolved.length)
+            options.onProgress("《" + topic.title + "》有 " + drama.unresolved.length + " 条问题作品的集号需要核对");
+          const issues: PinduoduoRepairVideo[] = drama.sources.filter(ep => ep.reason).map(ep => {
+            const bound = detail.feed_list.find(feed => feed.feed_id === ep.feedId);
+            return {
+              feedId: ep.feedId, desc: ep.desc, status: ep.status,
+              memo: ep.reason, publishTime: ep.publishTime, coverUrl: bound?.cover_url,
+              mediaUrl: ep.mediaUrl, creatorUid: uid, subjectName, collectedAt: new Date().toISOString(),
+              dramaTitle: topic.title, episodeNumber: ep.position, episodeCount: drama.count,
+              dramaAuditStatus: topic.status === 1 ? "审核通过" : topic.status === 2 ? "审核未通过" : "未核实",
+              videoStatus: bound?.status === 3 ? "已失效" : ep.unbound ? "作品未通过" : "平台状态" + ep.status,
+            };
+          });
           options.onProgress(`《${topic.title}》发现 ${issues.length} 集问题视频`);
           if (issues.length) {
             catalog.set(topic.topic_id, { id: topic.topic_id, title: topic.title, episodes: topic.plan_count });

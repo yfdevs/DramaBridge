@@ -1,9 +1,14 @@
+import { McpIcon } from "@/components/mcp-icon";
 import videoIcon from "@/assets/video-processing.svg";
 import jianyingIcon from "@/assets/platform-icons/jianying.png";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { useEffect, useState, type ComponentProps } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { SettingsIcon as Cog, GitBranchIcon as GitBranch, RefreshIcon as Refresh } from "@/components/ui/solar-icons";
+import {
+  SettingsIcon as Cog,
+  GitBranchIcon as GitBranch,
+  RefreshIcon as Refresh,
+} from "@/components/ui/solar-icons";
 import { version as bundledVersion } from "../../package.json";
 import { clickUpdateVersion } from "@/lib/update-source-access";
 import {
@@ -128,7 +133,15 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                     render={<NavLink to={routePath(item.route)} />}
                     className="platform-menu-row h-8 gap-2 rounded-md px-3"
                   >
-                    <img src={item.route === "tools/jianying" ? jianyingIcon : videoIcon} className="platform-menu-icon" alt="" aria-hidden="true" width={16} height={16} draggable={false} />
+                    <img
+                      src={item.route === "tools/jianying" ? jianyingIcon : videoIcon}
+                      className="platform-menu-icon"
+                      alt=""
+                      aria-hidden="true"
+                      width={16}
+                      height={16}
+                      draggable={false}
+                    />
                     <span className="text-[13px]">{item.title}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
@@ -168,6 +181,23 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
             role="group"
             aria-label="工作空间工具"
           >
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="app-chrome-control size-7 rounded-md aria-current:bg-sidebar-accent"
+                    aria-label="MCP 服务"
+                    aria-current={route === "app/mcp" ? "page" : undefined}
+                    onClick={() => navigate(routePath("app/mcp"), { state: { returnRoute } })}
+                  />
+                }
+              >
+                <McpIcon className="size-4" />
+              </TooltipTrigger>
+              <TooltipContent>MCP 服务</TooltipContent>
+            </Tooltip>
             <Tooltip>
               <TooltipTrigger
                 render={

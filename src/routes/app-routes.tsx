@@ -30,6 +30,7 @@ import { KuaishouDramaConfigurationPage } from "@/pages/kuaishou-drama/configura
 import { KuaishouDramaServiceControlPage } from "@/pages/kuaishou-drama/service-control";
 import { KuaishouProjectsPage } from "@/pages/kuaishou-drama/projects";
 import { KuaishouSchedulePage } from "@/pages/kuaishou-drama/schedule";
+import { McpPage } from "@/pages/mcp";
 import { KuaishouSettingsPage } from "@/pages/kuaishou-drama/settings";
 import { QqDramaConfigurationPage } from "@/pages/qq-drama/configuration";
 import { WeiboDramaConfigurationPage } from "@/pages/weibo-drama/configuration";
@@ -72,6 +73,7 @@ for (const platform of platformNavigation) {
 const appRouteComponents: Record<AppRoute, ComponentType> = {
   "tools/jianying": JianyingPage,
   "tools/video-separation": VideoSeparationPage,
+  "app/mcp": McpPage,
   "app/config": GlobalConfigurationPage,
   "app/updates": () => <AppUpdateControl page />,
   "wechat-drama/data-sync": WechatDataSyncPage,

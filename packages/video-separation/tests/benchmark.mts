@@ -7,6 +7,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
 import { separateVideos } from "../src/index.js";
+// Exercise arbitrary timeline cuts independently of the episode preservation policy.
+const splitTimeline: typeof separateVideos = (dir, seconds, progress, log, options) =>
+  separateVideos(dir, seconds, progress, log, { ...options, preserveEpisodes: false });
 import { minimumBitrate, probeVideo } from "../src/pipeline.js";
 
 const episodes = Number(process.argv[2] ?? 1);
@@ -35,7 +38,7 @@ try {
   const inputBytes = (await stat(first)).size * episodes;
   const encoders = new Set<string>();
   const started = performance.now();
-  const { output, count, stats } = await separateVideos(source, 45, message => {
+  const { output, count, stats } = await splitTimeline(source, 45, message => {
     if (/精确分割|无损分割/.test(message)) console.log(message);
   }, (message, details) => {
     if (message === "成品码率校验" && typeof details?.encoder === "string")

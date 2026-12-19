@@ -141,7 +141,7 @@ function VideoProcessingTasks() {
                 <span className="sr-only">处理说明</span>
               </TooltipTrigger>
               <TooltipContent>
-                {mergeAndSplit ? "按设定时长分割，末段不足一集时并入上一集。优先无损直切，需转码时自动尝试显卡加速，成片视频码率不低于 4 Mbps。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
+                {mergeAndSplit ? "达到设定时长的原集和单独的短集完整保留。只合并分割连续短集，末段不足时并入同组上一集。优先无损直切，需转码时自动尝试显卡加速，成片视频码率不低于 4 Mbps。" : "保留原集数和时长，仅优化低于 4 Mbps 或无法读取码率的视频，合格视频原样复制。"}
                 结果保存到同级新目录，保留原视频。
               </TooltipContent>
             </Tooltip>

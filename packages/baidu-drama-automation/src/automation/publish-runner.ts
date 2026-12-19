@@ -325,7 +325,7 @@ async function withUploadedEpisodes(
         let lastStatus = "";
 
         while (Date.now() < deadline) {
-          await assertNoBaiduFormError(page, "等待剧集上传完成");
+          await assertNoBaiduFormError(page, "剧集上传未完成，百度页面提示");
 
           const episodeCards = page
             .locator('div[class*="-selfVideo"]')

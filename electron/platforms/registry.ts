@@ -361,6 +361,16 @@ export function getGlobalBrowserInstanceCount() {
   return sumPlatformMetric(({ getBrowserInstanceCount }) => getBrowserInstanceCount());
 }
 
+export function listPlatformStates() {
+  return platformDefinitions.map(({ id, label, getRunningPlatformCount }) => {
+    try {
+      return { id, label, running: getRunningPlatformCount() > 0 };
+    } catch {
+      return { id, label, running: null };
+    }
+  });
+}
+
 export function getGlobalRunningPlatformStatus() {
   return {
     running: sumPlatformMetric(({ getRunningPlatformCount }) => getRunningPlatformCount()),

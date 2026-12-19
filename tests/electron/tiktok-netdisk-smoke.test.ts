@@ -37,6 +37,9 @@ test(
     const doc = await seed.drive.create({ kind: 'sheet', name: 'TikTok 转存' });
     const table = await FolioTable.open(seed, doc.id, doc.name, ['剧名','集数','原百度链接','单层文件夹链接','处理信息','备注']);
     await table.client.appendRecords(table.worksheetId, [{ 剧名: '协作测试', 集数: '2', 原百度链接: 'invalid', 备注: '同事留言' }]);
+    const doc60 = await seed.drive.create({ kind: 'sheet', name: 'TikTok 二创 60%' });
+    const table60 = await FolioTable.open(seed, doc60.id, doc60.name, ['剧名','集数','原百度链接','单层文件夹链接','状态','备注','语种']);
+    await table60.client.appendRecords(table60.worksheetId, [{ 剧名: '协作测试', 集数: '81', 原百度链接: 'invalid', 语种: '英语' }]);
     await seed.stop();
     new Store({ name: 'folio' }).set('port', 0);
     const platforms = ['wechat-drama', 'tiktok-drama'];
@@ -99,16 +102,17 @@ test(
         await start.waitFor();
         assert.ok((await start.boundingBox())!.height <= 28);
         await start.click();
-        const workspace = () => page.evaluate((channel) => window.ipcRenderer.invoke(channel + ":workspace"), channel);
+        const workspace = () =>
+          page.evaluate((channel) => window.ipcRenderer.invoke(channel + ":workspace"), channel);
         const tiktok = channel.startsWith("tiktok");
         const deadline = Date.now() + 15000;
         let state = await workspace();
         while ((tiktok ? state.failed : state.completed) !== 1 && Date.now() < deadline) {
           assert.ok(!state.error, state.error);
-          await new Promise(resolve => setTimeout(resolve, 100));
+          await new Promise((resolve) => setTimeout(resolve, 100));
           state = await workspace();
         }
-        if (tiktok) await page.getByRole("button", { name: "打开 Folio 表格" }).waitFor();
+        if (tiktok) await page.getByRole("button", { name: "打开 100% Folio 表格" }).waitFor();
         else await page.getByText("等待新任务", { exact: true }).waitFor();
         assert.equal(state.failed, channel.startsWith("tiktok") ? 1 : 0);
         assert.equal(state.completed, channel.startsWith("tiktok") ? 0 : 1);
@@ -119,14 +123,45 @@ test(
         assert.equal(stopped.running, false);
         assert.equal(stopped.stopping, false);
       }
+      // Both checkboxes start independent readers; the completed failure in 100% stays untouched.
+      await page.getByRole("checkbox", { name: "60%", exact: true }).check();
+      await page.getByRole("button", { name: "开始", exact: true }).click();
+      const bothDeadline = Date.now() + 15000;
+      let both = await page.evaluate(() =>
+        window.ipcRenderer.invoke("tiktok-drama:netdisk:workspace"),
+      );
+      while (both.modes["60"].failed !== 1 && Date.now() < bothDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        both = await page.evaluate(() =>
+          window.ipcRenderer.invoke("tiktok-drama:netdisk:workspace"),
+        );
+      }
+      assert.equal(both.modes["100"].running, true);
+      assert.equal(both.modes["60"].running, true);
+      assert.equal(both.modes["100"].failed, 0);
+      assert.equal(both.modes["60"].failed, 1);
+      await page.getByRole("button", { name: "打开 60% Folio 表格" }).waitFor();
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+        false,
+      );
+      await page.getByRole("button", { name: "停止", exact: true }).click();
+      await page.getByRole("button", { name: "开始", exact: true }).waitFor();
       const snapshot = await app.evaluate(() => (globalThis as any).__transferSmoke);
       assert.deepEqual([...new Set(snapshot.polls)].sort(), ["wechat-drama"]);
-      assert.deepEqual(snapshot.reports.map((report: any) => [
-        report.workerId, report.accountTaskId, report.attemptCount, report.rpaStatus, report.resultJson.shareUrl,
-      ]), [
-        ["wechat-drama", 1, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
-        ["tiktok-drama", 2, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
-      ]);
+      assert.deepEqual(
+        snapshot.reports.map((report: any) => [
+          report.workerId,
+          report.accountTaskId,
+          report.attemptCount,
+          report.rpaStatus,
+          report.resultJson.shareUrl,
+        ]),
+        [
+          ["wechat-drama", 1, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
+          ["tiktok-drama", 2, 1, "SUCCESS", "https://pan.baidu.com/s/1result?pwd=1234"],
+        ],
+      );
       assert.deepEqual(errors, []);
     } finally {
       await app.close();

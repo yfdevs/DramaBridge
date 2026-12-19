@@ -2,6 +2,7 @@ export type WechatMiniProgramDirectUploadTaskState =
   | "queued"
   | "inspecting"
   | "downloading"
+  | "processing"
   | "waiting-login"
   | "uploading"
   | "completed"
@@ -13,6 +14,8 @@ export type WechatMiniProgramDirectUploadTask = {
   queueOrder: number
   dramaName: string
   shareText: string
+  videoProcessing?: "bitrate" | "split"
+  splitSeconds?: number
   shareKey: string
   miniProgramId?: string
   miniProgramName?: string
@@ -33,6 +36,8 @@ export type WechatMiniProgramDirectUploadTask = {
 
 export type WechatMiniProgramDirectUploadTaskRow = Omit<
   WechatMiniProgramDirectUploadTask,
+  | "videoProcessing"
+  | "splitSeconds"
   | "inferredEpisodeCount"
   | "miniProgramId"
   | "miniProgramName"
@@ -43,6 +48,8 @@ export type WechatMiniProgramDirectUploadTaskRow = Omit<
   | "startedAt"
   | "finishedAt"
 > & {
+  videoProcessing: "bitrate" | "split" | null
+  splitSeconds: number | null
   inferredEpisodeCount: number | null
   miniProgramId: string | null
   miniProgramName: string | null

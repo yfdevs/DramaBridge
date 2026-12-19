@@ -3,7 +3,7 @@ import { openInstanceProfile, openLoginProfile, type AccountLogin } from "./prof
 
 export { saveAccountCredentials, saveInstanceCredentials } from "./credentials.js";
 export { readLoginSignals } from "./login-state.js";
-export { accountBrowserPages, closeAccountLogins, renameAccountLogin } from "./profiles.js";
+export { accountBrowserPages, closeAccountLogins, releasePlatformBrowserContext, renameAccountLogin } from "./profiles.js";
 export type { AccountLogin };
 
 type LaunchOptions = NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>;
@@ -11,11 +11,11 @@ type LaunchOptions = NonNullable<Parameters<typeof chromium.launchPersistentCont
 /** Every platform instance and interactive login uses the same profile owner. */
 export async function launchPlatformBrowserContext(
   userDataDir: string,
-  options: LaunchOptions & { credentialStatePath?: string; onCredentialWarning?: (message: string) => void } = {},
+  options: LaunchOptions & { reuseLogin?: boolean; credentialStatePath?: string; onCredentialWarning?: (message: string) => void } = {},
 ): Promise<BrowserContext> {
-  const { credentialStatePath, onCredentialWarning, ...launchOptions } = options;
+  const { reuseLogin, credentialStatePath, onCredentialWarning, ...launchOptions } = options;
   return openInstanceProfile(userDataDir, launchOptions.headless !== false, credentialStatePath,
-    () => launchBrowser(userDataDir, launchOptions), onCredentialWarning);
+    () => launchBrowser(userDataDir, launchOptions), onCredentialWarning, reuseLogin);
 }
 
 export function openAccountLogin(login: AccountLogin) {

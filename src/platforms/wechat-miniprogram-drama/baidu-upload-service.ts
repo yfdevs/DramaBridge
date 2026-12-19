@@ -4,6 +4,7 @@ export type WechatMiniProgramDirectUploadTaskState =
   | "queued"
   | "inspecting"
   | "downloading"
+  | "processing"
   | "waiting-login"
   | "uploading"
   | "completed"
@@ -15,6 +16,9 @@ export type WechatMiniProgramDirectUploadTask = {
   queueOrder: number
   dramaName: string
   shareText: string
+  processingProgress?: string
+  videoProcessing?: "bitrate" | "split"
+  splitSeconds?: number
   shareKey: string
   miniProgramId?: string
   miniProgramName?: string
@@ -69,7 +73,7 @@ export const wechatMiniProgramBaiduUploadService = {
   workspace() {
     return invoke("wechat-miniprogram-drama:baidu-upload:workspace:get")
   },
-  createTask(input: { dramaName: string; shareText: string; miniProgramIds: string[] }) {
+  createTask(input: { dramaName: string; shareText: string; miniProgramIds: string[]; videoProcessing?: "bitrate" | "split"; splitSeconds?: number }) {
     return invoke("wechat-miniprogram-drama:baidu-upload:task:create", input)
   },
   refreshAccounts() {
