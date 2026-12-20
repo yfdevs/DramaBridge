@@ -22,7 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
-import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import {
   Table,
   TableBody,
@@ -369,12 +369,17 @@ export function WechatMiniProgramBaiduUploadWindow() {
                       </TableCell>
                       <TableCell className="min-w-0">
                         {!active && ["queued", "failed", "interrupted"].includes(task.state) ? (
-                          <Select value={task.miniProgramId ?? ""} items={accountOptions}
+                          <BasicSelect
+                            size="xs"
+                            aria-label={`为${task.dramaName}选择小程序`}
+                            items={accountOptions}
+                            value={accountOptions.find(({ value }) => value === task.miniProgramId)?.value ?? null}
+                            placeholder={task.miniProgramName ?? "请选择小程序"}
                             disabled={pendingAction !== null || !accounts.length}
-                            onValueChange={value => { if (value) void runAction(`account:${task.id}`, () => wechatMiniProgramBaiduUploadService.setTaskAccount(task.id, value)); }}>
-                            <SelectTrigger size="xs" className="w-full" aria-label={`为${task.dramaName}选择小程序`}><SelectValue placeholder={task.miniProgramName ?? "请选择小程序"} /></SelectTrigger>
-                            <SelectContent>{accounts.map(account => <SelectItem key={account.id} value={account.id}>{account.name}</SelectItem>)}</SelectContent>
-                          </Select>
+                            onValueChange={(value) => void runAction(`account:${task.id}`, () =>
+                              wechatMiniProgramBaiduUploadService.setTaskAccount(task.id, value)
+                            )}
+                          />
                         ) : <OverflowText className="w-full text-xs">{task.miniProgramName ?? task.uploadAccountLabel ?? "未指定小程序"}</OverflowText>}
                       </TableCell>
                       <TableCell className="text-xs tabular-nums">

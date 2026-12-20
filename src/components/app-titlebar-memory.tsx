@@ -1,11 +1,15 @@
-import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import appLogo from "@/assets/dramabridge-logo.png";
-import { ActivityIcon as Activity, CloudDownloadIcon as CloudDownload, HardDriveIcon as HardDrive } from "@/components/ui/solar-icons";
+import {
+  ActivityIcon as Activity,
+  CloudDownloadIcon as CloudDownload,
+  HardDriveIcon as HardDrive,
+} from "@/components/ui/solar-icons";
 
-import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { DriveFocus, DriveStep } from "@/components/drive-focus";
 import { BaiduNetdiskPanel } from "@/pages/baidu-netdisk/window";
 import {
   getBaiduNetdiskStatus,
@@ -67,33 +71,46 @@ function formatPercent(percent: number | null) {
 
 function formatCheckedAt(value: string) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  return Number.isNaN(date.getTime())
+    ? null
+    : date.toLocaleTimeString("zh-CN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
 }
 
-function CapacityDetails({ label, used, total, available, percent }: {
+function CapacityDetails({
+  label,
+  used,
+  total,
+  available,
+  percent,
+}: {
   label: string;
   used: number;
   total: number;
   available: number;
   percent: number;
 }) {
+  const reduced = useReducedMotion();
   const value = Math.min(100, Math.max(0, Number.isFinite(percent) ? percent : 0));
-  const tone = value >= 90
-    ? "from-orange-400 to-rose-500 text-rose-700 dark:text-rose-400"
-    : value >= 80
-      ? "from-yellow-400 to-orange-500 text-amber-700 dark:text-amber-400"
-      : "from-cyan-400 to-blue-500 text-blue-700 dark:text-sky-400";
+  const tone =
+    value >= 90
+      ? "from-orange-400 to-rose-500 text-rose-700 dark:text-rose-400"
+      : value >= 80
+        ? "from-yellow-400 to-orange-500 text-amber-700 dark:text-amber-400"
+        : "from-cyan-400 to-blue-500 text-blue-700 dark:text-sky-400";
   const percentage = `${Number(value.toFixed(1))}%`;
 
   return (
-    <div className="space-y-2 tabular-nums">
+    <DriveStep delay={0.12} className="space-y-2.5 tabular-nums">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-muted-foreground">
-          可用 <strong className="ml-0.5 text-base font-semibold tracking-tight text-popover-foreground">{formatBytes(available)}</strong>
+        <span className="flex items-baseline gap-2">
+          <strong className="text-2xl font-semibold tracking-tight">
+            {formatBytes(available)}
+          </strong>
+          <span className="text-muted-foreground">可用</span>
         </span>
         <span className={`font-medium ${tone}`}>已用 {percentage}</span>
       </div>
@@ -104,18 +121,28 @@ function CapacityDetails({ label, used, total, available, percent }: {
         aria-valuemax={100}
         aria-valuenow={value}
         aria-valuetext={`${formatBytes(used)}，占 ${percentage}`}
-        className="progress-ticks [--tick-width:2.5%] h-4 bg-foreground/10 dark:bg-foreground/15"
+        className="progress-ticks [--tick-width:2%] h-3 bg-foreground/10 dark:bg-foreground/15"
       >
-        <div
-          className={`h-full bg-linear-to-r motion-safe:transition-[width] motion-safe:duration-300 ${tone}`}
+        <motion.div
+          className={`h-full origin-left bg-linear-to-r ${tone}`}
+          initial={reduced ? false : { scaleX: 0 }}
+          animate={{ scaleX: 1, width: `${value}%` }}
           style={{ width: `${value}%` }}
+          transition={{
+            duration: reduced ? 0 : 0.36,
+            scaleX: {
+              delay: reduced ? 0 : 0.25,
+              duration: reduced ? 0 : 0.52,
+              ease: [0.2, 0.8, 0.2, 1],
+            },
+          }}
         />
       </div>
       <div className="flex justify-between gap-2 text-muted-foreground">
         <span>已用 {formatBytes(used)}</span>
         <span>总量 {formatBytes(total)}</span>
       </div>
-    </div>
+    </DriveStep>
   );
 }
 
@@ -151,7 +178,11 @@ function diskIconClass(percent: number | null) {
   return "text-cyan-500";
 }
 
-function baiduNetdiskIconClass(status: BaiduNetdiskCdpStatus | null, error: string | null, rechecking: boolean) {
+function baiduNetdiskIconClass(
+  status: BaiduNetdiskCdpStatus | null,
+  error: string | null,
+  rechecking: boolean,
+) {
   if (rechecking) return "text-amber-500";
   if (error || (status && !status.ready)) {
     return "text-rose-500";
@@ -226,18 +257,6 @@ function ensureTitlebarMemoryHost() {
   return host;
 }
 
-// The Electron titlebar has z-index 99999. Both portals must clear its drag region.
-const titlebarPopupProps = {
-  side: "bottom",
-  align: "start",
-  alignOffset: 0,
-  sideOffset: 10,
-  collisionAvoidance: { side: "none", align: "shift", fallbackAxisSide: "none" },
-  positionerClassName: "z-[100000] [-webkit-app-region:no-drag]",
-} as const;
-const titlebarPopupClass =
-  "max-h-[calc(100dvh-var(--app-titlebar-height)-16px)] max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-2.5 text-xs data-[side=bottom]:slide-in-from-top-0 data-closed:pointer-events-none";
-
 type TitlebarMetricProps = {
   ariaLabel: string;
   icon?: ReactNode;
@@ -262,30 +281,84 @@ export function AppTitlebarMemory() {
   const [baiduError, setBaiduError] = useState<string | null>(null);
   const [baiduRechecking, setBaiduRechecking] = useState(false);
   const [baiduQuota, setBaiduQuota] = useState<BaiduNetdiskQuota | null>(null);
-  const [activePopup, setActivePopup] = useState<"storage" | "netdisk" | null>(null);
+  type Drive = "storage" | "netdisk";
+  const [opened, setOpened] = useState<{ drive: Drive; pinned: boolean } | null>(null);
+  const drive = opened?.drive;
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const hoverTimer = useRef<number | undefined>(undefined);
   const baiduReady = baiduStatus?.ready === true && !baiduError;
 
-  const updatePopup = (popup: "storage" | "netdisk", open: boolean) => {
-    // A delayed close from the previous popup must not close the next one.
-    setActivePopup((current) => open ? popup : current === popup ? null : current);
-  };
+  function cancelHover() {
+    window.clearTimeout(hoverTimer.current);
+  }
 
-  const dismissOtherPopup = (popup: "storage" | "netdisk") => {
-    setActivePopup((current) => current === popup ? current : null);
-  };
+  function leaveDrive() {
+    cancelHover();
+    hoverTimer.current = window.setTimeout(() => {
+      setOpened((current) => (current?.pinned ? current : null));
+    }, 220);
+  }
+
+  function driveTrigger(target: Drive) {
+    const pinned = drive === target && opened?.pinned;
+    return {
+      "aria-controls": "drive-focus",
+      "aria-expanded": drive === target,
+      "aria-description": pinned ? "收起详情" : "点击固定详情",
+      onMouseEnter(event: MouseEvent<HTMLButtonElement>) {
+        cancelHover();
+        if (drive === target || opened?.pinned) return;
+        const button = event.currentTarget;
+        hoverTimer.current = window.setTimeout(() => {
+          trigger.current = button;
+          setOpened({ drive: target, pinned: false });
+        }, 150);
+      },
+      onMouseLeave: leaveDrive,
+      onClick(event: MouseEvent<HTMLButtonElement>) {
+        cancelHover();
+        trigger.current = event.currentTarget;
+        setOpened(pinned ? null : { drive: target, pinned: true });
+      },
+    };
+  }
+
+  function closeDrive() {
+    cancelHover();
+    setOpened(null);
+    if (document.activeElement?.closest("#drive-focus")) {
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }
+
+  useEffect(() => () => cancelHover(), []);
 
   useEffect(() => {
-    const dismiss = () => setActivePopup(null);
-    const dismissWhenHidden = () => {
-      if (document.hidden) dismiss();
+    if (!drive) return;
+    const dismissOutside = (event: Event) => {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest('#drive-focus, [aria-controls="drive-focus"]')
+      ) {
+        cancelHover();
+        setOpened(null);
+      }
     };
-    window.addEventListener("blur", dismiss);
-    document.addEventListener("visibilitychange", dismissWhenHidden);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        closeDrive();
+      }
+    };
+    document.addEventListener("pointerdown", dismissOutside, true);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", escape);
     return () => {
-      window.removeEventListener("blur", dismiss);
-      document.removeEventListener("visibilitychange", dismissWhenHidden);
+      document.removeEventListener("pointerdown", dismissOutside, true);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", escape);
     };
-  }, []);
+  }, [drive]);
 
   useEffect(() => {
     let disposed = false;
@@ -368,8 +441,12 @@ export function AppTitlebarMemory() {
           } else {
             misses += 1;
           }
-          setBaiduRechecking(!nextStatus.ready && nextStatus.supported && misses < 3 &&
-            (recentlyConnected || nextStatus.cdpRunning));
+          setBaiduRechecking(
+            !nextStatus.ready &&
+              nextStatus.supported &&
+              misses < 3 &&
+              (recentlyConnected || nextStatus.cdpRunning),
+          );
           setBaiduStatus(nextStatus);
           setBaiduError(null);
         }
@@ -443,7 +520,11 @@ export function AppTitlebarMemory() {
   const baiduSummary = baiduRechecking
     ? "暂时没有收到网盘回复，正在重新检查连接。已有下载可能仍在进行。"
     : baiduNetdiskSummary(baiduStatus, baiduError);
-  const baiduLabel = baiduRechecking ? "重连中" : baiduStatus?.supported === false ? "不支持" : "未连接";
+  const baiduLabel = baiduRechecking
+    ? "重连中"
+    : baiduStatus?.supported === false
+      ? "不支持"
+      : "未连接";
   const baiduIcon = baiduNetdiskIconClass(baiduStatus, baiduError, baiduRechecking);
   const baiduPercent =
     baiduQuota && baiduQuota.total > 0 ? (baiduQuota.used / baiduQuota.total) * 100 : null;
@@ -470,89 +551,117 @@ export function AppTitlebarMemory() {
           label="内存"
           value={percentText}
         />
-        <HoverCard open={activePopup === "storage"} onOpenChange={(open) => updatePopup("storage", open)}>
-          <HoverCardTrigger
-            delay={150}
-            closeDelay={80}
-            onPointerEnter={() => dismissOtherPopup("storage")}
-            onFocus={() => dismissOtherPopup("storage")}
-            aria-label={`素材盘容量：${storageDriveText}`}
-            render={<button type="button" className={`${titlebarMetricClass} cursor-pointer`} />}
-          >
-            <HardDrive className={`size-3.5 shrink-0 ${diskIconClass(storageDrivePercent)}`} aria-hidden="true" />
-            <span className="font-medium text-muted-foreground max-[840px]:hidden">素材盘</span>
-            <span className="font-medium tabular-nums text-foreground">{storageDrivePercentText}</span>
-          </HoverCardTrigger>
-          <HoverCardContent {...titlebarPopupProps} className={`${titlebarPopupClass} w-64 space-y-2.5`}>
-            <div className="flex items-center gap-1.5">
-              <HardDrive className={`size-3.5 ${diskIconClass(storageDrivePercent)}`} aria-hidden="true" />
-              <div className="font-medium">素材盘</div>
-            </div>
-            {storageDrive && storageDrivePercent !== null ? (
-              <>
-                <CapacityDetails label="素材盘" used={storageDrive.usedBytes} total={storageDrive.totalBytes} available={storageDrive.availableBytes} percent={storageDrivePercent} />
-                <div className="flex items-start gap-2 border-t border-border/60 pt-2 text-xs">
-                  <span className="shrink-0 text-muted-foreground">目录</span>
-                  <span className="max-h-20 min-w-0 overflow-y-auto break-all leading-4">{storageDrive.directory}</span>
-                </div>
-              </>
-            ) : (
-              <p className="text-xs leading-relaxed text-muted-foreground">{storageDriveText}</p>
-            )}
-          </HoverCardContent>
-        </HoverCard>
-        <Popover open={activePopup === "netdisk"} onOpenChange={(open) => updatePopup("netdisk", open)}>
-          <PopoverTrigger
-            openOnHover
-            delay={150}
-            closeDelay={80}
-            onPointerEnter={() => dismissOtherPopup("netdisk")}
-            onFocus={() => dismissOtherPopup("netdisk")}
-            aria-label={`百度网盘：${baiduSummary}；${baiduCapacity}`}
-            render={
-              <button
-                type="button"
-                className={`${titlebarIconButtonClass} w-auto gap-1.5 px-2`}
-              />
-            }
-          >
-            <CloudDownload
-              className={`size-3.5 shrink-0 ${baiduIcon}`}
-              aria-hidden="true"
-            />
-            <span>网盘</span>
-            {!baiduReady && (baiduError || baiduStatus) ? (
-              <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
-                {baiduLabel}
-              </span>
-            ) : (
-              <span className="font-medium tabular-nums text-foreground">
-                {baiduPercent === null ? "--" : `${baiduPercent.toFixed(1)}%`}
-              </span>
-            )}
-          </PopoverTrigger>
-          <PopoverContent {...titlebarPopupProps} className={`${titlebarPopupClass} w-72 gap-2.5`}>
-            <div className="flex items-center gap-1.5">
-              <CloudDownload className={`size-3.5 ${baiduIcon}`} aria-hidden="true" />
-              <PopoverTitle className="min-w-0 flex-1 text-xs">百度网盘</PopoverTitle>
-              <span className={`text-xs ${baiduReady ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}`}>
-                {baiduReady ? "已连接" : baiduError || baiduStatus ? baiduLabel : "读取中"}
-              </span>
-            </div>
-            {baiduReady && baiduQuota && baiduPercent !== null ? (
-              <>
-                <CapacityDetails label="百度网盘" used={baiduQuota.used} total={baiduQuota.total} available={Math.max(0, baiduQuota.total - baiduQuota.used)} percent={baiduPercent} />
-                {baiduCheckedAt && <p className="text-xs text-muted-foreground">更新于 {baiduCheckedAt}</p>}
-              </>
-            ) : (
-              <p className="break-words text-xs leading-relaxed text-muted-foreground">
-                {baiduReady ? baiduCapacity : baiduStatus?.supported === false ? "当前系统暂不支持网盘自动下载" : baiduSummary}
-              </p>
-            )}
-            <BaiduNetdiskPanel />
-          </PopoverContent>
-        </Popover>
+        <button
+          type="button"
+          className={`${titlebarMetricClass} cursor-pointer`}
+          {...driveTrigger("storage")}
+          aria-label={`素材盘容量：${storageDriveText}`}
+        >
+          <HardDrive
+            className={`size-3.5 shrink-0 ${diskIconClass(storageDrivePercent)}`}
+            aria-hidden="true"
+          />
+          <span className="font-medium text-muted-foreground max-[840px]:hidden">素材盘</span>
+          <span className="font-medium tabular-nums text-foreground">
+            {storageDrivePercentText}
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`${titlebarIconButtonClass} w-auto gap-1.5 px-2`}
+          {...driveTrigger("netdisk")}
+          aria-label={`百度网盘：${baiduSummary}；${baiduCapacity}`}
+        >
+          <CloudDownload className={`size-3.5 shrink-0 ${baiduIcon}`} aria-hidden="true" />
+          <span>网盘</span>
+          {!baiduReady && (baiduError || baiduStatus) ? (
+            <span className="text-[11px] font-normal text-amber-700 dark:text-amber-400">
+              {baiduLabel}
+            </span>
+          ) : (
+            <span className="font-medium tabular-nums text-foreground">
+              {baiduPercent === null ? "--" : `${baiduPercent.toFixed(1)}%`}
+            </span>
+          )}
+        </button>
       </div>
+      {createPortal(
+        <AnimatePresence>
+          {drive && (
+            <DriveFocus
+              pinned={opened.pinned}
+              onEnter={cancelHover}
+              onLeave={leaveDrive}
+              onPin={() => setOpened({ drive, pinned: true })}
+              onClose={closeDrive}
+              title={drive === "storage" ? "素材盘" : "百度网盘"}
+            >
+              {drive === "storage" ? (
+                <>
+                  {storageDrive && storageDrivePercent !== null ? (
+                    <>
+                      <CapacityDetails
+                        label="素材盘"
+                        used={storageDrive.usedBytes}
+                        total={storageDrive.totalBytes}
+                        available={storageDrive.availableBytes}
+                        percent={storageDrivePercent}
+                      />
+                      <DriveStep delay={0.24} className="flex items-baseline gap-3 text-xs">
+                        <span className="shrink-0 text-muted-foreground">目录</span>
+                        <span className="max-h-20 min-w-0 select-text overflow-y-auto break-all leading-5">
+                          {storageDrive.directory}
+                        </span>
+                      </DriveStep>
+                    </>
+                  ) : (
+                    <DriveStep
+                      delay={0.16}
+                      className="text-xs leading-relaxed text-muted-foreground"
+                    >
+                      {storageDriveText}
+                    </DriveStep>
+                  )}
+                </>
+              ) : (
+                <>
+                  {baiduReady && baiduQuota && baiduPercent !== null ? (
+                    <>
+                      <CapacityDetails
+                        label="百度网盘"
+                        used={baiduQuota.used}
+                        total={baiduQuota.total}
+                        available={Math.max(0, baiduQuota.total - baiduQuota.used)}
+                        percent={baiduPercent}
+                      />
+                      <DriveStep
+                        delay={0.23}
+                        className="flex items-center justify-between text-xs text-muted-foreground"
+                      >
+                        <span className="text-emerald-700 dark:text-emerald-400">已连接</span>
+                        {baiduCheckedAt && <span>更新于 {baiduCheckedAt}</span>}
+                      </DriveStep>
+                    </>
+                  ) : (
+                    <DriveStep
+                      delay={0.16}
+                      className="break-words text-xs leading-relaxed text-muted-foreground"
+                    >
+                      {baiduReady
+                        ? `已连接，${baiduCapacity}`
+                        : baiduStatus?.supported === false
+                          ? "当前系统暂不支持网盘自动下载"
+                          : baiduSummary}
+                    </DriveStep>
+                  )}
+                  <BaiduNetdiskPanel />
+                </>
+              )}
+            </DriveFocus>
+          )}
+        </AnimatePresence>,
+        document.body,
+      )}
     </div>,
     host,
   );

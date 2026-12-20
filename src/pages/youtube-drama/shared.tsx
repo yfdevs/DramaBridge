@@ -5,14 +5,7 @@ import { type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import { DangerTriangleIcon as DangerTriangle, GlobeIcon } from "@/components/ui/solar-icons";
 import type { YoutubeModel } from "./use-youtube-runtime";
@@ -53,26 +46,14 @@ export function YoutubeSelect({
   options: { value: string; label: string; disabled?: boolean }[];
 }) {
   return (
-    <Select
-      value={value}
-      onValueChange={(value) => {
-        if (value !== null) onChange(value);
-      }}
+    <BasicSelect
+      size="sm"
+      aria-label={label}
+      contentClassName="youtube-theme"
       items={options}
-    >
-      <SelectTrigger size="sm" aria-label={label} className="w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent className="youtube-theme">
-        <SelectGroup>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+      value={value}
+      onValueChange={onChange}
+    />
   );
 }
 export function YoutubeServiceActions({

@@ -8,13 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { DataSyncDateRange } from "./data-sync-date-range";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { Switch } from "@/components/ui/switch";
 import { WorkspaceActions, useWorkspacePageActive } from "@/components/workspace-toolbar";
 import {
@@ -169,24 +163,15 @@ export function WechatDataSyncPage() {
         <label htmlFor={`${id}-preset`} className="shrink-0 text-xs text-muted-foreground">
           {label}
         </label>
-        <Select
+        <BasicSelect
+          id={`${id}-preset`}
+          size="sm"
+          className="w-fit min-w-28"
+          items={presets.map(([value, label]) => ({ value, label }))}
           value={draft[presetKey]}
           disabled={busy || pending || loading}
-          onValueChange={(value) => {
-            if (value) setDraft({ ...draft, [presetKey]: value });
-          }}
-        >
-          <SelectTrigger id={`${id}-preset`} size="sm" className="min-w-28">
-            <SelectValue>{presets.find(([value]) => value === draft[presetKey])?.[1]}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            {presets.map(([value, text]) => (
-              <SelectItem key={value} value={value}>
-                {text}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          onValueChange={(value) => setDraft({ ...draft, [presetKey]: value })}
+        />
         {draft[presetKey] === "custom" && (
           <DataSyncDateRange
             id={`${id}-range`}

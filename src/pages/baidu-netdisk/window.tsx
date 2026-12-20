@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderIcon as Folder } from "@/components/ui/solar-icons";
 
+import { DriveStep } from "@/components/drive-focus";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/notifications";
 import { baiduNetdiskErrorMessage } from "@/platforms/baidu-netdisk/errors";
@@ -37,9 +38,13 @@ export function BaiduNetdiskPanel() {
   const shouldRestart = Boolean(status?.appRunning);
   const showClientSetup = Boolean(statusError || (status && !status.ready));
   const automatic = !installPath && !savedInstallPath;
-  const detectedDirectory = automatic && !statusRefreshing && status?.executablePath
-    ? status.executablePath.replace(/(?:[\\/]module[\\/]BrowserEngine)?[\\/]BaiduNetdisk(?:Unite)?\.exe$|\/Contents\/MacOS\/BaiduNetdisk$/i, "")
-    : "";
+  const detectedDirectory =
+    automatic && !statusRefreshing && status?.executablePath
+      ? status.executablePath.replace(
+          /(?:[\\/]module[\\/]BrowserEngine)?[\\/]BaiduNetdisk(?:Unite)?\.exe$|\/Contents\/MacOS\/BaiduNetdisk$/i,
+          "",
+        )
+      : "";
 
   function installationHint() {
     if (!status?.supported || installPath !== savedInstallPath) return installPathMessage;
@@ -187,7 +192,7 @@ export function BaiduNetdiskPanel() {
   };
 
   return (
-    <div className="border-t border-border/60 pt-2">
+    <DriveStep delay={0.25} className="border-t border-border/60 pt-3">
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {status ? (
@@ -217,10 +222,12 @@ export function BaiduNetdiskPanel() {
         </div>
 
         {status?.os === "darwin" ? (
-          <p className="text-xs text-muted-foreground">首次连接需联网准备组件；客户端打开后，如提示登录，请先完成登录</p>
+          <p className="text-xs text-muted-foreground">
+            首次连接需联网准备组件；客户端打开后，如提示登录，请先完成登录
+          </p>
         ) : null}
         {showClientSetup ? (
-          <div className="grid gap-1.5 border-t border-border/60 pt-2.5">
+          <DriveStep delay={0.32} className="grid gap-1.5 border-t border-border/60 pt-2.5">
             <label htmlFor="baidu-netdisk-install-path" className="text-xs font-medium">
               百度网盘安装目录
             </label>
@@ -235,7 +242,10 @@ export function BaiduNetdiskPanel() {
                 }}
                 disabled={installPathPending !== null || actionPending !== null}
                 title={installPath || detectedDirectory || undefined}
-                placeholder={detectedDirectory || (status?.os === "darwin" ? "自动查找 BaiduNetdisk.app" : "留空自动查找")}
+                placeholder={
+                  detectedDirectory ||
+                  (status?.os === "darwin" ? "自动查找 BaiduNetdisk.app" : "留空自动查找")
+                }
                 className="text-ellipsis text-xs md:text-xs"
                 aria-invalid={Boolean(installPathError)}
               />
@@ -274,9 +284,9 @@ export function BaiduNetdiskPanel() {
                 {hint}
               </p>
             ) : null}
-          </div>
+          </DriveStep>
         ) : null}
       </div>
-    </div>
+    </DriveStep>
   );
 }
