@@ -17,7 +17,9 @@ export async function classifyOwnershipProjectProofContent(
   aiClient?: DramaAiClient,
   classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>,
   onSource?: (source: "local" | "ai") => void,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   if (classifyLocally) {
     const localKind = await Promise.resolve().then(() => classifyLocally(file)).catch(() => "unknown" as const);
     if (localKind === "jianying" || localKind === "juchuang") {
@@ -45,7 +47,7 @@ export async function classifyOwnershipProjectProofContent(
   const cached = ownershipProjectProofClassificationCache.get(cacheKey);
   if (cached) return cached;
 
-  const kind = await classifyOwnershipProjectProofScreenshotWithAi(file, aiClient);
+  const kind = await classifyOwnershipProjectProofScreenshotWithAi(file, aiClient, signal);
   if (ownershipProjectProofClassificationCache.size >= 512) {
     const oldest = ownershipProjectProofClassificationCache.keys().next().value;
     if (oldest) ownershipProjectProofClassificationCache.delete(oldest);
@@ -62,7 +64,8 @@ async function looksLikeImage(file: string) {
     const header = Buffer.alloc(64);
     const { bytesRead } = await handle.read(header, 0, header.length, 0);
     const raw = header.subarray(0, bytesRead).toString("latin1");
-    return /^(?:\xff\xd8\xff|\x89PNG|GIF8[79]a|BM|II\x2a\x00|MM\x00\x2a|RIFF....WEBP|....ftyp(?:avif|avis|heic|heif|mif1)|\s*<svg\b)/s.test(raw);
+    const tiff = raw.startsWith("II*\0") || raw.startsWith("MM\0*");
+    return tiff || /^(?:\xff\xd8\xff|\x89PNG|GIF8[79]a|BM|RIFF....WEBP|....ftyp(?:avif|avis|heic|heif|mif1)|\s*<svg\b)/s.test(raw);
   } finally { await handle.close(); }
 }
 
@@ -75,6 +78,8 @@ export async function listClassifiedEngineeringImages(options: {
   maxConfirmedFiles?: number;
   /** Keep a balanced proof set when the consumer requires both editor kinds. */
   maxConfirmedFilesPerKind?: number;
+  /** Stop when both kinds are complete, retaining extras if only one kind is available. */
+  stopAfterEachKind?: number;
   /** Ordering hint only; every selected file still requires content verification. */
   candidatePriority?: (file: string) => number;
   classifyLocally?: (file: string) => Promise<OwnershipProjectProofKind>;
@@ -115,7 +120,10 @@ export async function listClassifiedEngineeringImages(options: {
       continue;
     }
     let source: "local" | "ai" = "local";
-    const kind = await classifyOwnershipProjectProofContent(file, options.aiClient, options.classifyLocally, value => { source = value; });
+    const kind = await classifyOwnershipProjectProofContent(
+      file, options.aiClient, options.classifyLocally, value => { source = value; }, options.signal,
+    );
+    options.signal?.throwIfAborted();
     options.onClassificationProgress?.({ file: original, kind, completed, total: candidates.size, source });
     if ((kind === "jianying" || kind === "juchuang") && options.maxConfirmedFilesPerKind != null
       && confirmedByKind[kind] >= options.maxConfirmedFilesPerKind) continue;
@@ -128,6 +136,7 @@ export async function listClassifiedEngineeringImages(options: {
     result.push({ kind, material: { name, file, size: (await stat(file)).size, index: index ? Number(index) : undefined } });
     if (kind === "jianying" || kind === "juchuang") { confirmed++; confirmedByKind[kind]++; }
     if (options.maxConfirmedFiles != null && confirmed >= options.maxConfirmedFiles) break;
+    if (options.stopAfterEachKind != null && Math.min(confirmedByKind.jianying, confirmedByKind.juchuang) >= options.stopAfterEachKind) break;
   }
   return result;
 }

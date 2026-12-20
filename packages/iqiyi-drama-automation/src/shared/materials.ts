@@ -31,6 +31,13 @@ export { buildIqiyiLandscapeCoverPrompt };
 
 const iqiyiCoverMaximumBytes = 4_900_000;
 const iqiyiProofMaximumBytes = 20 * 1024 * 1024;
+const materialPreparationTimeoutMs = 15 * 60_000;
+
+type MaterialProgress = {
+  signal: AbortSignal;
+  step: (label: string) => void;
+  finish: () => void;
+};
 
 const iqiyiLandscapeCoverValidationSchema = z.object({
   titlePresent: z.boolean(),
@@ -55,15 +62,26 @@ async function validateIqiyiLandscapeCover(
   imageFile: string,
   title: string,
   options: IqiyiDramaRuntimeOptions,
+  signal: AbortSignal,
 ) {
+  signal.throwIfAborted();
   const completion = await analyzeImagesAsJson(options.aiClient!, {
+    signal,
     images: [{ type: "file", path: imageFile, detail: "high" }],
     ...buildIqiyiCoverReviewPrompts(title),
     maxTokens: 900,
     temperature: 0,
   });
   const validation = iqiyiLandscapeCoverValidationSchema.parse(completion.data);
-  return evaluateIqiyiLandscapeCoverValidation(title, validation);
+  const result = evaluateIqiyiLandscapeCoverValidation(title, validation);
+  if (!result.passed) {
+    log(options, "[iqiyi-drama] landscape cover review failed", {
+      model: completion.model,
+      requestId: completion.requestId,
+      failures: result.failures,
+    });
+  }
+  return result;
 }
 
 export function evaluateIqiyiLandscapeCoverValidation(
@@ -146,6 +164,7 @@ async function prepareProofReferences(
   taskDir: string,
   fallbackCover: string,
   options: IqiyiDramaRuntimeOptions,
+  signal: AbortSignal,
 ) {
   const label = "知识产权声明文件";
   const sources = fillIqiyiProductionProofSources(references, fallbackCover);
@@ -154,9 +173,10 @@ async function prepareProofReferences(
   }
   const resolved = await Promise.all(
     sources.map((reference, index) =>
-      resolveIqiyiAsset(reference, options, `production-proof-${index + 1}`)
+      resolveIqiyiAsset(reference, options, `production-proof-${index + 1}`, signal)
     ),
   );
+  signal.throwIfAborted();
   return Promise.all(
     resolved.map((file, index) => prepareProofFile(file, index, taskDir, {
       label,
@@ -178,10 +198,15 @@ async function prepareCopyrightProofFiles(
   taskDir: string,
   fallbackCover: string,
   options: IqiyiDramaRuntimeOptions,
+  progress: MaterialProgress,
 ) {
   log(options, "[iqiyi-drama] preparing copyright proof screenshots");
   const classified = await listClassifiedEngineeringImages({
     root, resourceName, aiClient: options.aiClient, classifyLocally: options.classifyOwnershipLocally,
+    signal: progress.signal,
+    stopAfterEachKind: 2,
+    candidatePriority: (file) => /工程|剪映|剧创/u.test(path.relative(path.join(root, resourceName), file)) ? 0 : 1,
+    onClassificationProgress: ({ completed, total }) => progress.step(`工程图识别（已检查 ${completed}/${total}）`),
   });
   let availableFiles = classified.filter(item => item.kind !== "unknown").map(item => item.material.file);
   if (classified.filter(item => item.kind === "jianying").length >= 2 &&
@@ -189,8 +214,10 @@ async function prepareCopyrightProofFiles(
     availableFiles = selectOwnershipProjectProofFiles(classified, 2).files;
   }
   const sources = fillIqiyiCopyrightProofSources(availableFiles, fallbackCover);
+  progress.step("版权证明图片转换");
   const prepared: string[] = [];
   for (const [index, source] of sources.entries()) {
+    progress.signal.throwIfAborted();
     const output = path.join(taskDir, `iqiyi-copyright-proof-${index + 1}.jpg`);
     try {
       prepared.push(await writeJpegWithinLimit(
@@ -234,10 +261,32 @@ export function fillIqiyiCopyrightProofSources(
   return Array.from({ length: count }, (_unused, index) => sources[index % sources.length]!);
 }
 
+async function reviewLandscapeCover(
+  file: string,
+  title: string,
+  options: IqiyiDramaRuntimeOptions,
+  progress: MaterialProgress,
+  label: string,
+) {
+  for (let review = 1; ; review++) {
+    progress.step(`${label}验收（第 ${review} 次）`);
+    try {
+      return await validateIqiyiLandscapeCover(file, title, options, progress.signal);
+    } catch (error) {
+      progress.signal.throwIfAborted();
+      if (review >= 2) {
+        throw new Error("IQIYI_DRAMA_COVER_REVIEW_FAILED: 封面验收服务未返回有效结果", { cause: error });
+      }
+      log(options, "[iqiyi-drama] retrying review on the same cover");
+    }
+  }
+}
+
 async function generateLandscapeCover(
   verticalCover: string,
   task: ClaimedIqiyiDramaTask,
   options: IqiyiDramaRuntimeOptions,
+  progress: MaterialProgress,
 ) {
   if (!options.aiClient) throw new Error("DRAMA_AI_API_KEY_REQUIRED");
   const model = options.aiImageModel?.trim();
@@ -245,7 +294,7 @@ async function generateLandscapeCover(
   if (!options.assetDownloadDir) throw new Error("爱奇艺素材下载目录未配置");
 
   const prompt = buildIqiyiLandscapeCoverPrompt(task.playlet);
-  const source = await readFile(verticalCover);
+  const source = await readFile(verticalCover, { signal: progress.signal });
   const cacheKey = createHash("sha256")
     .update(source)
     .update(model)
@@ -262,11 +311,14 @@ async function generateLandscapeCover(
   }
 
   let lastError: unknown;
+  let failures: string[] = [];
   const generationAttempts = Math.max(
     1,
     Math.min(11, Math.floor(options.aiCoverGenerationRetryAttempts ?? 3) + 1),
   );
   for (let attempt = 1; attempt <= generationAttempts; attempt += 1) {
+    const label = `AI 横版封面 ${attempt}/${generationAttempts}`;
+    progress.step(`${label} 生成及下载`);
     const temporaryOutput = path.join(
       outputDir,
       `.iqiyi-landscape-${process.pid}-${Date.now()}-${attempt}.jpg`,
@@ -279,13 +331,15 @@ async function generateLandscapeCover(
       );
       const result = await options.aiClient.generateImage({
         model,
-        prompt: attempt > 1 ? buildIqiyiCoverRetryPrompt(prompt) : prompt,
+        signal: progress.signal,
+        prompt: failures.length ? buildIqiyiCoverRetryPrompt(prompt, failures) : prompt,
         referenceImages: [{ type: "file", path: verticalCover }],
         size: "2560x1440",
         watermark: false,
       });
       const generated = result.images[0];
       if (!generated) throw new Error("DRAMA_AI_IMAGE_RESPONSE_MISSING");
+      progress.step(`${label} 尺寸转换`);
       await writeJpegWithinLimit(
         Buffer.from(generated.data),
         temporaryOutput,
@@ -293,12 +347,22 @@ async function generateLandscapeCover(
         1080,
         iqiyiCoverMaximumBytes,
       );
-      const validation = await validateIqiyiLandscapeCover(
+      const validation = await reviewLandscapeCover(
         temporaryOutput,
         task.playlet.title,
         options,
+        progress,
+        label,
       );
+      progress.signal.throwIfAborted();
       if (!validation.passed) {
+        // Keep the latest rejected output separate from the accepted cover cache.
+        const rejected = path.join(outputDir, "last-rejected.jpg");
+        await rename(temporaryOutput, rejected).catch(() => undefined);
+        // Only pass fixed reasons to the image model, never arbitrary text read from an image.
+        failures = validation.failures.filter((issue) =>
+          /^(未检测到完整剧名|剧名主体无法清晰辨认|剧名存在明显错字或漏字|检测到广告、水印、二维码或技术界面文字|检测到明显无关的其他作品文字或乱码)$/u.test(issue));
+        if (!failures.length) failures = ["封面文字不符合要求"];
         throw new Error(
           `IQIYI_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED: ${validation.failures.join("；")}`,
         );
@@ -312,6 +376,8 @@ async function generateLandscapeCover(
       log(options, `[iqiyi-drama] AI landscape cover passed text validation: ${output}`);
       return output;
     } catch (error) {
+      progress.signal.throwIfAborted();
+      if (error instanceof Error && error.message.startsWith("IQIYI_DRAMA_COVER_REVIEW_FAILED:")) throw error;
       lastError = error;
       log(
         options,
@@ -330,7 +396,50 @@ async function generateLandscapeCover(
 export async function prepareIqiyiMaterials(
   task: ClaimedIqiyiDramaTask,
   options: IqiyiDramaRuntimeOptions,
+  timeoutMs = materialPreparationTimeoutMs,
 ): Promise<PreparedIqiyiMaterials> {
+  const controller = new AbortController();
+  const active = new Map<string, string>();
+  const progressFor = (group: string): MaterialProgress => ({
+    signal: controller.signal,
+    step(label) {
+      controller.signal.throwIfAborted();
+      active.set(group, label);
+    },
+    finish() {
+      active.delete(group);
+    },
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(
+        `IQIYI_DRAMA_MATERIAL_PREPARATION_TIMEOUT: 超过 ${timeoutMs / 1_000} 秒，当前步骤为${[...active.values()].join("、")}`,
+      );
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      prepareMaterials(task, options, progressFor("main"), progressFor("proofs")),
+      deadline,
+    ]);
+  } catch (error) {
+    controller.abort(error);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function prepareMaterials(
+  task: ClaimedIqiyiDramaTask,
+  options: IqiyiDramaRuntimeOptions,
+  progress: MaterialProgress,
+  proofProgress: MaterialProgress,
+): Promise<PreparedIqiyiMaterials> {
+  progress.step("本地剧集校验");
   const root = materialRoot(options);
   const resourceName = task.originalTitle.trim();
   if (!resourceName) throw new Error("IQIYI_DRAMA_ORIGINAL_TITLE_REQUIRED");
@@ -344,6 +453,7 @@ export async function prepareIqiyiMaterials(
     episodeCount: task.playlet.episodeCount,
   });
   log(options, `[iqiyi-drama] validated ${task.playlet.episodeCount} local episode videos`);
+  progress.step("本地海报识别");
   const posters = await listLocalPosterImages({
     root,
     resourceName,
@@ -352,8 +462,9 @@ export async function prepareIqiyiMaterials(
   const localVertical = posters.find((poster) =>
     poster.width !== undefined && poster.height !== undefined && poster.height > poster.width
   ) ?? posters[0];
+  progress.step("竖版封面下载及转换");
   const verticalSource = task.playlet.verticalCoverFile
-    ? await resolveIqiyiAsset(task.playlet.verticalCoverFile, options, "vertical-cover")
+    ? await resolveIqiyiAsset(task.playlet.verticalCoverFile, options, "vertical-cover", progress.signal)
     : localVertical?.file;
   if (!verticalSource) {
     throw new Error(
@@ -369,30 +480,39 @@ export async function prepareIqiyiMaterials(
     iqiyiCoverMaximumBytes,
   );
 
-  const horizontalSource = task.playlet.horizontalCoverFile
-    ? await resolveIqiyiAsset(task.playlet.horizontalCoverFile, options, "horizontal-cover")
-    : await generateLandscapeCover(verticalCover, task, options);
-  await assertReadable(horizontalSource, "横版封面");
-  const horizontalCover = task.playlet.horizontalCoverFile
-    ? await writeJpegWithinLimit(
-      horizontalSource,
-      path.join(taskDir, "cover-landscape.jpg"),
-      1920,
-      1080,
-      iqiyiCoverMaximumBytes,
-    )
-    : horizontalSource;
+  progress.step("横版封面准备");
+  const horizontalOutput = path.join(taskDir, "cover-landscape.jpg");
+  let horizontalCover: string | undefined;
+  if (task.playlet.horizontalCoverFile) {
+    const source = await resolveIqiyiAsset(task.playlet.horizontalCoverFile, options, "horizontal-cover", progress.signal);
+    await assertReadable(source, "横版封面");
+    horizontalCover = await writeJpegWithinLimit(source, horizontalOutput, 1920, 1080);
+  } else {
+    const local = posters.find(({ width, height }) =>
+      width && height && Math.abs(width / height - 16 / 9) < 0.1);
+    if (local && options.aiClient) {
+      const candidate = await writeJpegWithinLimit(local.file, horizontalOutput, 1920, 1080);
+      const review = await reviewLandscapeCover(candidate, task.playlet.title, options, progress, "本地横版封面");
+      if (review.passed) horizontalCover = candidate;
+    }
+    horizontalCover ??= await generateLandscapeCover(verticalCover, task, options, progress);
+  }
 
+  progress.step("知识产权声明下载及转换");
+  proofProgress.step("工程图识别");
   const [productionProofFiles, copyrightProofFiles] = await Promise.all([
     prepareProofReferences(
       task.playlet.copyright.productionProofFiles,
       taskDir,
       verticalCover,
       options,
-    ),
-    prepareCopyrightProofFiles(root, resourceName, taskDir, verticalCover, options),
+      progress.signal,
+    ).finally(progress.finish),
+    prepareCopyrightProofFiles(root, resourceName, taskDir, verticalCover, options, proofProgress)
+      .finally(proofProgress.finish),
   ]);
 
+  progress.signal.throwIfAborted();
   task.playlet.verticalCoverFile = verticalCover;
   task.playlet.horizontalCoverFile = horizontalCover;
   task.playlet.copyright.productionProofFiles = productionProofFiles;

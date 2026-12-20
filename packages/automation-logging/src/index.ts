@@ -122,6 +122,12 @@ const errorCodeDescriptions: Readonly<Record<string, string>> = {
   DRAMA_AI_RESPONSE_TEXT_MISSING: "AI 服务返回了空内容",
   IQIYI_DRAMA_AI_COVER_GENERATION_FAILED: "爱奇艺 AI 横版封面生成失败",
   IQIYI_DRAMA_AI_COVER_TEXT_VALIDATION_FAILED: "AI 横版封面文字验收未通过",
+  IQIYI_DRAMA_COVER_REVIEW_FAILED: "爱奇艺横版封面验收异常",
+  IQIYI_DRAMA_MATERIAL_PREPARATION_TIMEOUT: "爱奇艺素材准备超时",
+  IQIYI_DRAMA_FIRST_OPTION_NOT_FOUND: "爱奇艺未加载可选项",
+  IQIYI_DRAMA_SUBMIT_RESULT_UNCONFIRMED: "爱奇艺项目提交结果待核对",
+  IQIYI_DRAMA_SUBMIT_FAILED: "爱奇艺未接受项目提交",
+  IQIYI_DRAMA_CREATE_FORM_NOT_READY: "爱奇艺创建项目页未加载完成",
   IQIYI_DRAMA_AI_RECOMMENDATION_INVALID: "爱奇艺 AI 分类推荐结果无效",
   IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_NOT_EMPTY: "爱奇艺上传前发现页面存在旧视频",
   IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_CLEAR_FAILED: "爱奇艺上传前清理页面旧视频失败",
@@ -519,6 +525,8 @@ function translateActionableError(code: string, detail: string): string | undefi
 
 function errorRecoveryAdvice(codes: string[]): string | undefined {
   const code = codes[codes.length - 1] ?? "";
+  if (code === "IQIYI_DRAMA_FIRST_OPTION_NOT_FOUND") return "检查当前账号是否有可选的签约意向，等选项加载后再试";
+  if (code === "IQIYI_DRAMA_MATERIAL_PREPARATION_TIMEOUT") return "根据当前步骤核对本地素材或 AI 服务是否可用";
   if (/TASK_REPORT_FAILED|ACCOUNT_TASK_REPORT_FAILED/.test(code)) return "任务可能已处理完成。请先核对平台结果，再补报任务状态，避免重复发布";
   if (/AI_.*(?:TEXT_)?VALIDATION_FAILED/.test(code)) return "检查生成封面上的剧名和文字是否正确，修正剧目资料或更换封面后重试";
   if (/FORM_INVALID|FORM_ERROR|VALIDATION_FAILED|VALIDATION_ERROR/.test(code)) return "打开对应平台的任务页面，按页面提示补齐或修改资料后重试";

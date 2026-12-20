@@ -1,7 +1,7 @@
 import { cinematicPosterArtDirection } from "../shared/poster-art-direction.js";
 import { coverReviewSystemPrompt } from "../shared/cover-review.js";
 
-export const iqiyiLandscapePromptVersion = "iqiyi-landscape-v6-cinematic";
+export const iqiyiLandscapePromptVersion = "iqiyi-landscape-v7-title";
 
 type IqiyiCoverInput = {
   title: string;
@@ -48,6 +48,7 @@ export function buildIqiyiLandscapeCoverPrompt(playlet: IqiyiCoverInput) {
     "将竖版画面自然扩展到左右两侧，补全真实一致的场景，不要简单拉伸、镜像、拼接或加边框",
     "主体位于安全区域，人物面部和关键道具完整清晰，适合宽屏展示",
     "【剧名文字是必须完成的主视觉元素】必须由图片生成模型直接在海报画面中绘制完整中文剧名，不留空白标题区，不交给后期添加",
+    "先为完整片名留出高对比度的背景。所有字距上下边缘至少留出画面高度的六分之一，左右也要留白，避免宽屏适配时裁掉笔画",
     `主标题文字是：“${playlet.title}”。必须严格逐字使用该中文原文，不改字、不漏字、不使用拼音或英文替代；标点可按艺术排版省略或调整`,
     "把剧名设计成专业影视海报的核心艺术字或标题标志，占据明确的视觉层级；禁止使用普通默认字体、办公字体、无描边纯色字或像界面文本一样平铺",
     `本剧字效设计方向：${iqiyiTitleArtDirection(playlet)}`,
@@ -56,17 +57,20 @@ export function buildIqiyiLandscapeCoverPrompt(playlet: IqiyiCoverInput) {
     "参考图已有片名时，应以这里提供的准确剧名原文重新设计字效和排版；允许为艺术效果重复局部标题字样，但主标题必须完整清晰",
     "【文字要求】除完整准确的剧名外，禁止出现任何辅助文案，包括地点、年代、人物身份、剧情氛围词、宣传语或装饰性小字",
     "严禁出现其他作品名称、任何额外文字、随机乱码、联系方式、账号、广告引流、二维码、平台或品牌标志、水印，以及画幅比例、尺寸、分辨率、像素值、相机参数、操作按钮、信息栏等技术或伪界面文字",
-    "参考图中的合理海报文案可以保留或重新设计；无法确认含义的装饰纹理不要强行生成为文字",
+    "移除参考图上的其他文案，装饰纹理不要生成为文字",
     `剧名原文：${playlet.title}`,
     `剧情与题材参考：${playlet.summary}`,
   ].join("\n");
 }
 
-export function buildIqiyiCoverRetryPrompt(prompt: string) {
-  return (
-    prompt +
-    "\n\n上一张图片未通过验收。请重新生成，重点确保主剧名完整清晰且没有错字，并去除其他作品名、乱码、广告引流、二维码、水印或技术界面文字；正常的地点、年代、人物身份、剧情氛围词和简短海报文案可以保留"
-  );
+export function buildIqiyiCoverRetryPrompt(prompt: string, failures: readonly string[] = []) {
+  return [
+    prompt,
+    "\n上一张图片未通过验收，请重新生成。",
+    failures.length ? `上次验收问题为${failures.join("、")}。` : "",
+    "优先保证每个字都能看清。加大主标题，长标题按原顺序分行排版，降低字形特效，避免人物、光效、纹理遮住笔画。",
+    "仅保留要求的剧名，逐字核对，去除其他作品名、乱码、广告、二维码、水印和技术界面文字。",
+  ].filter(Boolean).join("\n");
 }
 
 export function buildIqiyiCoverReviewPrompts(title: string) {

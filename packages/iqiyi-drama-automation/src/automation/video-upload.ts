@@ -24,6 +24,7 @@ const videoInputSelector = [
 ].join(",");
 
 type IqiyiVideoUploadRow = {
+  domIndex: number;
   fileName: string;
   uploading: boolean;
   failed: boolean;
@@ -53,46 +54,56 @@ async function iqiyiVideoUploadRoot(page: Page) {
   return root;
 }
 
+// This function runs in the page both for the list and for the row about to be removed.
+function readIqiyiVideoRows(input: Element[] | Element): IqiyiVideoUploadRow[] {
+  const elements = Array.isArray(input) ? input : [input];
+  return elements.flatMap((element, domIndex) => {
+    if (!element.isConnected) return [];
+    const status = element.querySelector(".file-status");
+    const statusIcon = status?.querySelector("svg");
+    const statusMarkup = statusIcon?.outerHTML.toLowerCase() ?? "";
+    const statusStyle = statusIcon
+      ? `${getComputedStyle(statusIcon).color} ${getComputedStyle(statusIcon).fill}`.toLowerCase()
+      : "";
+    const errorText = Array.from(element.querySelectorAll([
+      ".mp-form-item__error",
+      ".file-message-list",
+      ".file-id-missing-message",
+      "[class*='error']",
+      "[class*='fail']",
+    ].join(",")))
+      .filter((node) => {
+        const style = getComputedStyle(node);
+        if (node.matches(".file-message-list") && !/失败|错误|异常|缺失|重传/u.test(node.textContent ?? "")) return false;
+        return node.getClientRects().length > 0 && style.visibility !== "hidden";
+      })
+      .map((node) => node.textContent?.replace(/\s+/g, " ").trim() ?? "")
+      .filter(Boolean)
+      .join("；");
+    const uploading = Boolean(status?.querySelector(".left,.right,.leftcircle,.rightcircle"));
+    const failed = Boolean(errorText)
+      || /fail|error|failed|batch-failed|#f45c50|#fa4b5c|rgb\(244,\s*92,\s*80\)/u
+        .test(`${statusMarkup} ${statusStyle}`);
+    // Episode order, title and cover columns also use .catalog-form-text.
+    const fileCell = element.querySelector(".item-file,.col-file-wrap") ?? element;
+    const fileName = fileCell.querySelector(".catalog-form-text")?.textContent?.trim() ?? "";
+    const row = {
+      domIndex,
+      fileName,
+      uploading,
+      failed,
+      terminal: Boolean(fileName) && Boolean(statusIcon) && !uploading,
+      errorText,
+    };
+    return fileName || uploading || failed ? [row] : [];
+  });
+}
+
 async function readIqiyiVideoUploadSnapshot(
   page: Page,
   root: Locator,
 ): Promise<IqiyiVideoUploadSnapshot> {
-  const rows = await root.locator(".catalog-item-form:visible").evaluateAll((elements) =>
-    elements.flatMap((element) => {
-      const status = element.querySelector(".file-status");
-      const statusIcon = status?.querySelector("svg");
-      const statusMarkup = statusIcon?.outerHTML.toLowerCase() ?? "";
-      const statusStyle = statusIcon
-        ? `${getComputedStyle(statusIcon).color} ${getComputedStyle(statusIcon).fill}`.toLowerCase()
-        : "";
-      const errorText = Array.from(element.querySelectorAll([
-        ".mp-form-item__error",
-        ".file-message-list",
-        "[class*='error']",
-        "[class*='fail']",
-      ].join(",")))
-        .filter((node) => {
-          const style = getComputedStyle(node);
-          return style.display !== "none" && style.visibility !== "hidden";
-        })
-        .map((node) => node.textContent?.replace(/\s+/g, " ").trim() ?? "")
-        .filter(Boolean)
-        .join("；");
-      const uploading = Boolean(status?.querySelector(".left,.right,.leftcircle,.rightcircle"));
-      const failed = Boolean(errorText)
-        || /fail|error|failed|batch-failed|#f45c50|#fa4b5c|rgb\(244,\s*92,\s*80\)/u
-          .test(`${statusMarkup} ${statusStyle}`);
-      const fileName = element.querySelector(".catalog-form-text")?.textContent?.trim() ?? "";
-      const row = {
-        fileName,
-        uploading,
-        failed,
-        terminal: Boolean(fileName) && Boolean(statusIcon) && !uploading,
-        errorText,
-      };
-      return fileName || uploading || failed || errorText ? [row] : [];
-    })
-  );
+  const rows = await root.locator(".catalog-item-form:visible").evaluateAll(readIqiyiVideoRows);
   const globalErrors = (await page.locator([
     ".mp-message--error:visible",
     ".el-message--error:visible",
@@ -104,22 +115,6 @@ async function readIqiyiVideoUploadSnapshot(
     .map(normalizeText)
     .filter(Boolean);
   return { rows, globalErrors: [...new Set(globalErrors)] };
-}
-
-async function existingIqiyiVideoRow(root: Locator) {
-  const rows = root.locator(".catalog-item-form:visible");
-  for (let index = 0; index < await rows.count(); index += 1) {
-    const row = rows.nth(index);
-    const fileName = normalizeText(await row.locator(".catalog-form-text").textContent().catch(() => ""));
-    const hasUploadActivity = await row.locator(
-      ".file-status .left,.file-status .right,.file-status .leftcircle,.file-status .rightcircle",
-    ).count() > 0;
-    const hasVisibleError = await row.locator(
-      ".mp-form-item__error:visible,.file-message-list:visible [class*='error'],[class*='upload-fail']:visible",
-    ).count() > 0;
-    if (fileName || hasUploadActivity || hasVisibleError) return { fileName, row };
-  }
-  return undefined;
 }
 
 async function waitForIqiyiVideoRowRemoval(
@@ -142,32 +137,49 @@ async function clearExistingIqiyiVideoRows(
   options: IqiyiDramaRuntimeOptions,
 ) {
   let cleared = 0;
+  let refreshes = 0;
   while (cleared < 500) {
     const snapshot = await readIqiyiVideoUploadSnapshot(page, root);
-    if (snapshot.rows.length === 0) return cleared;
-    const existing = await existingIqiyiVideoRow(root);
-    if (!existing) {
-      throw new Error(
-        `IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_CLEAR_FAILED: reason=row-not-locatable rows=${snapshot.rows.length}`,
-      );
-    }
+    const existing = snapshot.rows[0];
+    if (!existing) return cleared;
 
-    const deleteControl = existing.row.locator(".item-del-video:visible").first();
-    const fallbackDeleteControl = existing.row.getByText("删除", { exact: true }).last();
-    const target = await deleteControl.count() > 0 ? deleteControl : fallbackDeleteControl;
-    if (await target.count() === 0) {
-      throw new Error(
-        `IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_CLEAR_FAILED: reason=delete-control-not-found ` +
-          `file=${existing.fileName || "unknown"} rows=${snapshot.rows.length}`,
-      );
+    // Bind the click to this exact form element. A re-render can move another
+    // episode into the same index, especially when the first row is a placeholder.
+    const row = root.locator(".catalog-item-form:visible").nth(existing.domIndex);
+    const handle = await row.elementHandle({ timeout: 1_000 }).catch(() => null);
+    const current = (await handle?.evaluate(readIqiyiVideoRows))?.[0];
+    if (!handle || !current || current.fileName !== existing.fileName || current.failed !== existing.failed) {
+      await handle?.dispose();
+      if (++refreshes > 3) {
+        throw new Error(`IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_CLEAR_FAILED: reason=unstable-row rows=${snapshot.rows.length}`);
+      }
+      await page.waitForTimeout(250);
+      continue;
     }
-
-    log(
-      options,
-      `[iqiyi-drama] removing video already present before upload: ` +
-        `${existing.fileName || `row-${cleared + 1}`}`,
-    );
-    await target.click({ timeout: 10_000 });
+    refreshes = 0;
+    try {
+      // The mp-form-item wrapper itself has no click handler on current creator pages.
+      const target = await handle.$(".item-del-video:visible span:text-is('删除')")
+        ?? await handle.$("button.item-del-video:visible, .item-del-video:visible, :visible:text-is('删除')");
+      if (!target) {
+        throw new Error(
+          `IQIYI_DRAMA_VIDEO_UPLOAD_PAGE_CLEAR_FAILED: reason=delete-control-not-found ` +
+            `file=${existing.fileName || "unknown"} rows=${snapshot.rows.length}`,
+        );
+      }
+      log(
+        options,
+        `[iqiyi-drama] removing video already present before upload: ` +
+          `${existing.fileName || `row-${cleared + 1}`}`,
+      );
+      try {
+        await target.click({ timeout: 10_000 });
+      } finally {
+        await target.dispose();
+      }
+    } finally {
+      await handle.dispose();
+    }
     const confirmation = page.locator([
       ".cancel-confirm:visible",
       ".mp-message-box:visible",
@@ -216,13 +228,11 @@ function matchedExpectedFileCount(rows: IqiyiVideoUploadRow[], expectedFiles: st
 }
 
 function throwForIqiyiVideoUploadErrors(snapshot: IqiyiVideoUploadSnapshot) {
-  const failedRows = snapshot.rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => row.failed);
+  const failedRows = snapshot.rows.filter((row) => row.failed);
   if (snapshot.globalErrors.length === 0 && failedRows.length === 0) return;
 
-  const rowErrors = failedRows.map(({ row, index }) =>
-    `第${index + 1}行${row.errorText ? `：${row.errorText}` : "上传失败"}`
+  const rowErrors = failedRows.map((row) =>
+    `第${row.domIndex + 1}行${row.errorText ? `：${row.errorText}` : "上传失败"}`
   );
   throw new Error(
     `IQIYI_DRAMA_VIDEO_UPLOAD_FAILED: ${[
@@ -393,12 +403,11 @@ export async function uploadIqiyiEpisodeVideos(
   const root = await iqiyiVideoUploadRoot(page);
   const input = root.locator(videoInputSelector).last();
   await input.waitFor({ state: "attached", timeout: 30_000 });
-  const visibleRowCount = await root.locator(".catalog-item-form:visible").count();
-  const existingSnapshot = await readIqiyiVideoUploadSnapshot(page, root);
-  if (existingSnapshot.rows.length > 0) {
-    const cleared = await clearExistingIqiyiVideoRows(page, root, options);
+  const cleared = await clearExistingIqiyiVideoRows(page, root, options);
+  if (cleared > 0) {
     log(options, `[iqiyi-drama] cleared ${cleared} pre-existing video upload row(s)`);
   }
+  const visibleRowCount = await root.locator(".catalog-item-form:visible").count();
   if (visibleRowCount > 0) {
     log(options, `[iqiyi-drama] ignored ${visibleRowCount} empty video upload placeholder row(s)`);
   }

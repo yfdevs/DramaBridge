@@ -854,7 +854,8 @@ export async function standardizePosterImagesToRoot(options: {
     buffer: await readFile(source.file),
     provenance: await readAiImageSource(source.file),
   })));
-  await rm(targetDir, { recursive: true, force: true });
+  // A Windows preview or image decoder may still hold the previous cover briefly.
+  await removePathWithRetry(targetDir, { recursive: true, force: true });
   await mkdir(targetDir, { recursive: true });
   const standardized: LocalPosterImageFile[] = [];
   for (const [{ source, buffer, provenance }, index] of sources.map((item, index) => [item, index] as const)) {

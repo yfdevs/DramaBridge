@@ -23,9 +23,11 @@ const errorSelector = [
   ".el-form-item__error:visible",
   ".semi-form-field-error-message:visible",
   ".mp-form-item__error:visible",
+  ".mp-message--error:visible",
+  ".mp-toast--error:visible",
   "[class*='form-error']:visible",
   "[class*='errorMessage']:visible",
-  "[role='alert']:visible",
+  "[role='alert']:visible:not([class*='success'])",
 ].join(",");
 
 function normalizeText(value: string | null | undefined) {
@@ -138,11 +140,7 @@ async function selectIqiyiChoice(page: Page, choice: Locator, value: string) {
   if (await input.count() > 0) {
     await input.evaluate((element) => {
       const control = element as HTMLInputElement;
-      if (!control.checked) control.click();
-      if (control.checked) return;
-      control.checked = true;
-      control.dispatchEvent(new Event("input", { bubbles: true }));
-      control.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!control.checked && !control.disabled) control.click();
     });
   }
   if (await waitForIqiyiChoiceSelected(page, choice)) return;
@@ -243,8 +241,15 @@ export async function selectFirstIqiyiOption(
     aliases: readonly string[];
     placeholders?: readonly string[];
     required?: boolean;
+    timeoutMs?: number;
   },
 ) {
+  // An approved IP can have its intention fixed by the platform, with no dropdown.
+  const fixed = page.locator(".mp-form-item:visible:has(label[for='intentionType']):not(:has(.mp-select,input)) .mp-form-item__content > span:visible").first();
+  if (await fixed.count() > 0) {
+    const text = normalizeText(await fixed.innerText());
+    if (text) return text;
+  }
   const root = await visibleField(page, config.aliases, config.placeholders);
   if (!root) {
     if (config.required) {
@@ -272,30 +277,39 @@ export async function selectFirstIqiyiOption(
     return null;
   }
 
+  const input = root.locator("input[readonly]:visible").first();
+  const hasInput = await input.count() > 0;
+  const current = hasInput ? normalizeText(await input.inputValue()) : "";
+  if (current) return current;
+
+  const timeout = config.timeoutMs ?? 15_000;
   log(options, `[iqiyi-drama] selecting first ${config.aliases[0]} option`);
   await control.click({ timeout: 10_000 });
-  await page.waitForTimeout(250);
-  const optionSelectors = [
-    ".mp-select-pulldown__item:not(.is-disabled):not(.disabled)",
-    ".mp-select-dropdown__item:not(.is-disabled):not(.disabled)",
-    "[role='option']:not([aria-disabled='true'])",
-    ".ant-select-item-option:not(.ant-select-item-option-disabled)",
-    ".el-select-dropdown__item:not(.is-disabled)",
-    ".semi-select-option:not(.semi-select-option-disabled)",
-  ];
-  let option: Locator | null = null;
-  for (const selector of optionSelectors) {
-    const candidate = page.locator(selector).filter({ visible: true }).first();
-    if (await candidate.count() === 0) continue;
-    option = candidate;
-    break;
-  }
-  if (!option) {
+  const popupId = await control.getAttribute("aria-controls") || await control.getAttribute("aria-owns");
+  const scope = popupId && /^[\w-]+$/u.test(popupId) ? page.locator('[id="' + popupId + '"]') : page;
+  const mpItems = ".mp-select-pulldown__item,.mp-select-dropdown__item";
+  const items = scope === page && await root.locator(".mp-select").count() > 0
+    ? mpItems
+    : [mpItems, "[role='option']", ".ant-select-item-option", ".el-select-dropdown__item", ".semi-select-option"].join(",");
+  const option = scope.locator(
+    ":is(" + items + "):not(.is-disabled,.disabled,[disabled],[aria-disabled='true'],.ant-select-item-option-disabled,.semi-select-option-disabled)",
+  ).filter({ visible: true, hasText: /\S/u }).first();
+  if (!await option.waitFor({ state: "visible", timeout }).then(() => true, () => false)) {
+    await throwIfIqiyiFormInvalid(page);
     throw new Error(`IQIYI_DRAMA_FIRST_OPTION_NOT_FOUND: ${config.aliases[0]}`);
   }
 
-  const selectedText = normalizeText(await option.innerText().catch(() => ""));
+  const selectedText = normalizeText(await option.innerText());
   await option.click({ timeout: 10_000 });
+  if (hasInput) {
+    const deadline = Date.now() + timeout;
+    while (normalizeText(await input.inputValue({ timeout })) !== selectedText) {
+      if (Date.now() >= deadline) {
+        throw new Error("IQIYI_DRAMA_FORM_INVALID: " + config.aliases[0] + "未选中");
+      }
+      await page.waitForTimeout(100);
+    }
+  }
   log(
     options,
     `[iqiyi-drama] selected first ${config.aliases[0]} option: ${selectedText || "unknown"}`,
@@ -684,18 +698,29 @@ export async function uploadIqiyiFiles(
 }
 
 export async function throwIfIqiyiFormInvalid(page: Page) {
-  const errors = [...new Set(
-    (await page.locator(errorSelector).allInnerTexts().catch(() => []))
-      .map((item) => item.replace(/\s+/g, " ").trim())
-      .filter(Boolean),
-  )];
-  if (errors.length > 0) throw new Error(`IQIYI_DRAMA_FORM_INVALID: ${errors.join("；")}`);
+  // Group by field before deduplication. Several required fields can show the same "不可为空".
+  const messages = await page.locator(errorSelector).evaluateAll((nodes) => nodes.map((node) => {
+    const text = (node as HTMLElement).innerText?.replace(/\s+/gu, " ").trim();
+    if (!text || /^提交成功[！!]?$/u.test(text)) return "";
+    const field = node.closest(".mp-form-item,.ant-form-item,.el-form-item,.semi-form-field,.form-item,.creator-form-item,.field-item");
+    const label = field?.querySelector(
+      ".mp-form-item__label,.ant-form-item-label,.el-form-item__label,.semi-form-field-label,.label,label[for]",
+    )?.textContent?.replace(/^[\s*＊]+|[\s*＊:：]+$/gu, "").replace(/\s+/gu, " ");
+    return label && !text.startsWith(label) ? label + "：" + text : text;
+  }));
+  const errors = [...new Set(messages.filter(Boolean))];
+  if (errors.length > 0) {
+    const advice = errors.some((text) => /该名称已存在/u.test(text))
+      ? "。请先在项目管理核对同名项目，避免重复建项"
+      : "";
+    throw new Error(`IQIYI_DRAMA_FORM_INVALID: ${errors.join("；")}${advice}`);
+  }
 }
 
 export async function clickIqiyiButton(
   page: Page,
   names: readonly string[],
-  options: { timeoutMs?: number; pollIntervalMs?: number } = {},
+  options: { timeoutMs?: number; pollIntervalMs?: number; beforeClick?: () => void } = {},
 ) {
   const timeoutMs = Math.max(0, options.timeoutMs ?? 0);
   const pollIntervalMs = Math.max(50, options.pollIntervalMs ?? 500);
@@ -705,6 +730,7 @@ export async function clickIqiyiButton(
     for (const name of names) {
       const button = page.getByRole("button", { name, exact: true }).filter({ visible: true }).last();
       if (await button.count() === 0 || !await button.isEnabled().catch(() => false)) continue;
+      options.beforeClick?.();
       await button.click({ timeout: 15_000 });
       return name;
     }

@@ -42,30 +42,17 @@ import {
 import { runIqiyiPublishTask } from "../automation/publish-runner.js";
 
 type LastTask = IqiyiDramaRuntimeStatus["lastTask"];
-const iqiyiMaterialPreparationTimeoutMs = 15 * 60 * 1_000;
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function withTimeout<T>(operation: Promise<T>, timeoutMs: number, errorCode: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(errorCode)), timeoutMs);
-    operation.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
-}
-
-function failStage(error: unknown, fallback: IqiyiDramaTaskFailStage) {
+export function failStage(error: unknown, fallback: IqiyiDramaTaskFailStage) {
   const value = message(error);
+  if (value.startsWith("IQIYI_DRAMA_SUBMIT_RESULT_UNCONFIRMED")) return "RECOGNIZE_RESULT";
+  if (value.startsWith("IQIYI_DRAMA_SUBMIT_")) return "SUBMIT";
+  if (/^IQIYI_DRAMA_(?:FORM_|FIRST_OPTION_|FIELD_)/u.test(value)) return "FILL_FORM";
+  if (/^IQIYI_DRAMA_MATERIAL_|^\[local-video-invalid\]|^EBUSY|百度网盘.*(?:缺|不足)/u.test(value)) return "UPLOAD_FILE";
   if (/LOGIN|登录/i.test(value)) return "LOGIN";
   if (/cover|poster|ownership|copyright|asset|upload|封面|海报|权属|版权|上传|文件/i.test(value)) {
     return "UPLOAD_FILE";
@@ -181,13 +168,7 @@ async function executeTask(
       },
       async () => {
         baiduNetdiskResource = await ensureRemoteMaterials(task, options);
-        const materials = await withTimeout(
-          prepareIqiyiMaterials(task, options),
-          iqiyiMaterialPreparationTimeoutMs,
-          `IQIYI_DRAMA_MATERIAL_PREPARATION_TIMEOUT: ${
-            iqiyiMaterialPreparationTimeoutMs / 60_000
-          } minutes`,
-        );
+        const materials = await prepareIqiyiMaterials(task, options);
         await runIqiyiPublishTask(page, context, task, options, materials);
       },
     );

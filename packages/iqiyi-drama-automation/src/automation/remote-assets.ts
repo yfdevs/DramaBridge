@@ -20,7 +20,9 @@ export async function resolveIqiyiAsset(
   reference: string,
   options: IqiyiDramaRuntimeOptions,
   fallbackName: string,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const normalized = reference.trim();
   if (!/^https?:\/\//i.test(normalized)) return normalized;
   if (!options.assetDownloadDir) {
@@ -30,7 +32,9 @@ export async function resolveIqiyiAsset(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), remoteAssetDownloadTimeoutMs);
   try {
-    const response = await fetch(normalized, { signal: controller.signal });
+    const response = await fetch(normalized, {
+      signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+    });
     if (!response.ok) {
       throw new Error(`IQIYI_DRAMA_ASSET_DOWNLOAD_FAILED: HTTP ${response.status}`);
     }
@@ -41,13 +45,14 @@ export async function resolveIqiyiAsset(
       `${safeFileName(fallbackName, { fallback: "asset", replacement: "_" })}-${digest}${extension(response.headers.get("content-type"), normalized)}`,
     );
     await mkdir(outputDir, { recursive: true });
-    await writeFile(output, Buffer.from(await response.arrayBuffer()));
+    await writeFile(output, Buffer.from(await response.arrayBuffer()), { signal });
     return output;
   } catch (error) {
+    signal?.throwIfAborted();
     if (controller.signal.aborted) {
       throw Object.assign(
         new Error(
-          `IQIYI_DRAMA_ASSET_DOWNLOAD_TIMEOUT: ${remoteAssetDownloadTimeoutMs / 1_000}s ${normalized}`,
+          `IQIYI_DRAMA_ASSET_DOWNLOAD_TIMEOUT: ${remoteAssetDownloadTimeoutMs / 1_000}s ${fallbackName}`,
         ),
         { cause: error },
       );

@@ -73,7 +73,9 @@ function readProofKind(data: Record<string, unknown>): OwnershipProjectProofAiKi
 export async function classifyOwnershipProjectProofScreenshotWithAi(
   file: string,
   aiClient: DramaAiClient,
+  signal?: AbortSignal,
 ): Promise<OwnershipProjectProofAiKind> {
+  signal?.throwIfAborted();
   const metadata = await sharp(file, { failOn: "error" }).metadata();
   if (!metadata.width || !metadata.height) return "unknown";
 
@@ -90,6 +92,7 @@ export async function classifyOwnershipProjectProofScreenshotWithAi(
   ]);
   try {
     const completion = await analyzeImagesAsJson(aiClient, {
+      signal,
       images: [fullImage, topLeftImage, workspaceIdentityImage, rightWorkspaceImage].map(
         (image) => ({
           type: "data-url" as const,
@@ -107,6 +110,7 @@ export async function classifyOwnershipProjectProofScreenshotWithAi(
     // A first pass can miss small software labels or prompt panels. Recheck
     // ambiguous images using the two regions that carry source and edit proof.
     const recheck = await analyzeImagesAsJson(aiClient, {
+      signal,
       images: [fullImage, topLeftImage, rightWorkspaceImage].map((image) => ({
         type: "data-url" as const,
         dataUrl: `data:image/jpeg;base64,${image.toString("base64")}`,
@@ -118,6 +122,7 @@ export async function classifyOwnershipProjectProofScreenshotWithAi(
     });
     return readProofKind(recheck.data);
   } catch (error) {
+    signal?.throwIfAborted();
     const detail = error instanceof Error ? error.message : String(error);
     throw Object.assign(
       new Error(

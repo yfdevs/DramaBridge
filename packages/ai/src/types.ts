@@ -43,6 +43,7 @@ export interface TextGenerationOptions extends AiGenerationOptions {
 }
 
 export interface ImageAnalysisOptions extends AiGenerationOptions {
+  signal?: AbortSignal;
   images: readonly AiImageInput[];
   prompt: string;
 }

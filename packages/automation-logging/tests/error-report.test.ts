@@ -4,6 +4,15 @@ import test from "node:test";
 import { formatAutomationErrorReport } from "../src/index.js";
 import { formatGroupedFailureReport, formatUserFacingError } from "../src/error-layout.js";
 
+test("爱奇艺错误保留字段名、素材进度和待核对提醒", () => {
+  assert.match(formatAutomationErrorReport("IQIYI_DRAMA_FORM_INVALID: 是否纳逗Pro专区IP：不可为空"),
+    /是否纳逗Pro专区IP：不可为空/u);
+  assert.match(formatAutomationErrorReport("IQIYI_DRAMA_MATERIAL_PREPARATION_TIMEOUT: 工程图识别（已检查 4/8）"),
+    /爱奇艺素材准备超时.*工程图识别/u);
+  assert.match(formatAutomationErrorReport("IQIYI_DRAMA_SUBMIT_RESULT_UNCONFIRMED: 请先到项目管理核对"),
+    /提交结果待核对.*请先到项目管理核对/u);
+});
+
 test("all platform reports preserve complete AI request blocks through wrapping, grouping and repeated formatting", () => {
   const prompt = "完整提示词。包含 HTTP 403 和 SOME_FAKE_ERROR，不能参与错误识别。\n".repeat(100);
   const diagnostic = `【AI 请求内容开始】\n${JSON.stringify({ 提示词: prompt, 文件名: "封面.jpg", 百度网盘路径: "/短剧/原图/封面.jpg" }, null, 2)}\n【AI 请求内容结束】`;
@@ -94,7 +103,7 @@ test("keeps probe status separate from download failure and explicit share rejec
     assert.doesNotMatch(report, /模型|已过期|已删除|服务请求失败/);
   }
   assert.match(formatAutomationErrorReport("分享链接不可用：分享文件已过期"), /分享文件已过期/);
-  assert.match(formatAutomationErrorReport("百度网盘接口 HTTP 404：\/share\/list；method=GET"), /百度网盘接口请求失败.*HTTP 404/);
+  assert.match(formatAutomationErrorReport("百度网盘接口 HTTP 404：/share/list；method=GET"), /百度网盘接口请求失败.*HTTP 404/);
 });
 
 test("identifies downloads and platform requests without guessing a model or leaking URL parameters", () => {

@@ -11,6 +11,24 @@ const completion = {
   choices: [{ index: 0, message: { role: "assistant", content: "生成完成" }, finish_reason: "stop" }],
 };
 
+test("a caller can cancel an in-flight image review", { timeout: 5_000 }, async (t) => {
+  const controller = new AbortController();
+  let aborted = false;
+  t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => {
+        aborted = true;
+        reject(new DOMException("cancelled", "AbortError"));
+      }, { once: true });
+      controller.abort();
+    }));
+  await assert.rejects(client().analyzeImages({
+    prompt: "验收", signal: controller.signal,
+    images: [{ type: "data-url", dataUrl: "data:image/png;base64,aW1hZ2U=" }],
+  }), /abort|cancel/i);
+  assert.ok(aborted);
+});
+
 test("text generation can finish after more than a minute without premature timeout", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let started = false;

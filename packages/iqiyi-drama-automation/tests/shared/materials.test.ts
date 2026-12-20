@@ -1,9 +1,11 @@
 // oxlint-disable typescript/no-floating-promises
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { DramaAiClient } from "@dramabridge/ai";
+import sharp from "sharp";
 
 import { createIqiyiDramaTaskFixture } from "../fixtures/task-fixture.js";
 import {
@@ -89,6 +91,128 @@ test("still rejects missing or clearly invalid cover text", () => {
   assert.match(result.failures.join("；"), /未检测到完整剧名/u);
   assert.match(result.failures.join("；"), /广告、水印、二维码或技术界面文字/u);
   assert.match(result.failures.join("；"), /无关的其他作品文字或乱码/u);
+});
+
+async function coverFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), "iqiyi-cover-"));
+  const task = createIqiyiDramaTaskFixture();
+  const dir = path.join(root, task.originalTitle);
+  await mkdir(dir, { recursive: true });
+  task.playlet.episodeCount = 1;
+  task.playlet.copyright.productionProofFiles = [];
+  task.playlet.verticalCoverFile = path.join(root, "source.jpg");
+  await writeFile(path.join(dir, "第1集.mp4"), "video fixture");
+  const jpg = await sharp({ create: { width: 640, height: 360, channels: 3, background: "#5071a3" } }).jpeg().toBuffer();
+  await writeFile(task.playlet.verticalCoverFile, jpg);
+  const prompts: string[] = [];
+  const reviews: string[] = [];
+  const client: DramaAiClient = {
+    async generateImage({ prompt }) {
+      prompts.push(prompt);
+      return { model: "fixture", images: [{ data: jpg, mimeType: "image/jpeg" }] };
+    },
+    async analyzeImages({ images }) {
+      const image = images[0]!;
+      assert.equal(image.type, "file");
+      const info = await sharp(image.path).metadata();
+      assert.deepEqual([info.width, info.height], [1920, 1080]);
+      reviews.push(image.path);
+      const passed = reviews.length > 1;
+      return {
+        model: "fixture", finishReason: "stop",
+        text: JSON.stringify({
+          titlePresent: passed, titleReadable: passed, titleSeverelyIncorrect: false,
+          hasProhibitedOverlay: false, hasClearlyUnrelatedOrGibberishText: false,
+          detectedTexts: passed ? [task.playlet.title] : [],
+        }),
+      };
+    },
+    async generateText() { throw new Error("unexpected text generation"); },
+  };
+  const options = {
+    localMaterialRoot: root, assetDownloadDir: path.join(root, "assets"), aiClient: client,
+    aiImageModel: "test", aiCoverGenerationRetryAttempts: 1,
+  };
+  return { root, task, options, client, prompts, reviews };
+}
+
+test("reviews a local landscape poster against the submission title before generating", async (t) => {
+  const { root, task, options, client, prompts, reviews } = await coverFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  task.playlet.title = "提交的新剧名";
+  const dir = path.join(root, task.originalTitle, "海报封面");
+  await mkdir(dir);
+  const stem = task.originalTitle + " - AI海报";
+  await copyFile(task.playlet.verticalCoverFile!, path.join(dir, stem + ".jpg"));
+  await writeFile(path.join(dir, stem + ".json"), JSON.stringify({
+    fileName: stem + ".jpg", cacheKey: "local", promptVersion: "fixture",
+  }));
+  const analyze = client.analyzeImages.bind(client);
+  client.analyzeImages = async (input) => {
+    assert.ok(input.prompt.includes(task.playlet.title));
+    const result = await analyze(input);
+    return { ...result, text: JSON.stringify({
+      ...JSON.parse(result.text), titlePresent: true, titleReadable: true, detectedTexts: [task.playlet.title],
+    }) };
+  };
+  const result = await prepareIqiyiMaterials(task, { ...options, classifyOwnershipLocally: async () => "jianying" });
+  assert.equal(prompts.length, 0);
+  assert.deepEqual(reviews, [result.horizontalCover]);
+});
+
+test("retries only rejected covers with specific feedback and checks the final file", async (t) => {
+  const { root, task, options, prompts, reviews } = await coverFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const result = await prepareIqiyiMaterials(task, options);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1]!, /未检测到完整剧名、剧名主体无法清晰辨认/u);
+  assert.equal(reviews.length, 2);
+  assert.equal((await sharp(result.horizontalCover).metadata()).width, 1920);
+  assert.doesNotMatch(result.horizontalCover, /last-rejected/);
+  await sharp(path.join(path.dirname(result.horizontalCover), "last-rejected.jpg")).metadata();
+});
+
+test("a transient review outage rechecks the same image without buying a second generation", async (t) => {
+  const { root, task, options, client, prompts, reviews } = await coverFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const analyze = client.analyzeImages.bind(client);
+  client.analyzeImages = async (input) => {
+    const result = await analyze(input);
+    if (reviews.length === 1) throw new Error("temporary review failure");
+    return result;
+  };
+  await prepareIqiyiMaterials(task, options);
+  assert.equal(prompts.length, 1);
+  assert.equal(reviews.length, 2);
+  assert.equal(reviews[0], reviews[1]);
+});
+
+test("a persistent review outage stops without redrawing or accepting an unchecked image", async (t) => {
+  const { root, task, options, client, prompts } = await coverFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  client.analyzeImages = async () => { throw new Error("review unavailable"); };
+  await assert.rejects(prepareIqiyiMaterials(task, options), /IQIYI_DRAMA_COVER_REVIEW_FAILED/);
+  assert.equal(prompts.length, 1);
+  assert.equal(task.playlet.horizontalCoverFile, undefined);
+});
+
+test("a preparation timeout names the operation and stops all retries", async (t) => {
+  const { root, task, options, client } = await coverFixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  let requests = 0;
+  let aborted = false;
+  client.generateImage = async ({ signal }) => {
+    requests++;
+    assert.ok(signal);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => {
+      aborted = true;
+      reject(signal.reason);
+    }, { once: true }));
+  };
+  await assert.rejects(prepareIqiyiMaterials(task, options, 2_000), /MATERIAL_PREPARATION_TIMEOUT: .*横版封面 1\/2 生成及下载/u);
+  assert.equal(aborted, true);
+  assert.equal(requests, 1);
+  assert.equal(task.playlet.horizontalCoverFile, undefined);
 });
 
 test("requires local episode videos for short-drama materials", async () => {

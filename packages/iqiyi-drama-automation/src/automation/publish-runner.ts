@@ -1,4 +1,6 @@
-import type { BrowserContext, Page } from "playwright";
+import { setTimeout as delay } from "node:timers/promises";
+
+import type { BrowserContext, Page, Response } from "playwright";
 
 import { iqiyiCreateUrl } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
@@ -25,19 +27,18 @@ import {
 } from "./form-controls.js";
 import { uploadIqiyiEpisodeVideos } from "./video-upload.js";
 
+const createControlSelector = "form input:not([type='hidden']),form textarea,[class*='form'] input";
 const postSubmitSettleMs = 10_000;
 
 async function waitForCreateForm(page: Page) {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    const controls = await page.locator("form input:not([type='hidden']),form textarea,[class*='form'] input")
+    const controls = await page.locator(createControlSelector)
       .filter({ visible: true }).count();
     if (controls > 0) return;
     await page.waitForTimeout(500);
   }
-  const text = (await page.locator("body").innerText().catch(() => ""))
-    .replace(/\s+/g, " ").trim().slice(0, 400);
-  throw new Error(`IQIYI_DRAMA_CREATE_FORM_NOT_READY: url=${page.url()}; pageText=${text || "空"}`);
+  throw new Error(`IQIYI_DRAMA_CREATE_FORM_NOT_READY: ${new URL(page.url()).pathname}`);
 }
 
 function scheduledOnlineTimeAfterOneDay(now = new Date()) {
@@ -120,6 +121,21 @@ export async function fillIqiyiNoCompanyFields(
   await confirmIqiyiNoCompanySelection(page);
 }
 
+export async function navigateToIqiyiCreateForm(page: Page, targetUrl: string, options: IqiyiDramaRuntimeOptions) {
+  // Only navigation to an empty creation page can be retried. Never replay a submit.
+  const navigate = () => page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  try {
+    await navigate();
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== "TimeoutError" || page.isClosed()) throw error;
+    if (iqiyiDramaLoginStateFromUrl(page.url()) === "login-required") return;
+    if (page.url().split(/[?#]/u)[0] === targetUrl &&
+        await page.locator(createControlSelector).filter({ visible: true }).count() > 0) return;
+    log(options, "[iqiyi-drama] create page timed out before filling, retrying navigation once");
+    await navigate();
+  }
+}
+
 export async function openIqiyiCreatePage(
   page: Page,
   context: BrowserContext,
@@ -127,10 +143,7 @@ export async function openIqiyiCreatePage(
   options: IqiyiDramaRuntimeOptions,
 ) {
   const targetUrl = iqiyiCreateUrl(task.playlet.dramaType);
-  const navigate = () => page.goto(targetUrl, {
-    waitUntil: "domcontentloaded",
-    timeout: 60_000,
-  });
+  const navigate = () => navigateToIqiyiCreateForm(page, targetUrl, options);
   await navigate();
   await page.waitForTimeout(1_000);
   if (iqiyiDramaLoginStateFromUrl(page.url()) !== "logged-in") {
@@ -144,19 +157,31 @@ export async function openIqiyiCreatePage(
   await saveCredentialState(context, options).catch(() => undefined);
 }
 
-async function runIqiyiPublishAttempt(
+async function validateIqiyiBasicFields(page: Page) {
+  await throwIfIqiyiFormInvalid(page);
+  // These current-account fields can be prefilled by the platform. Never log their values.
+  const empty = await page.locator(".mp-form-item.is-required:visible").evaluateAll((fields) => {
+    const required = ["contactUser", "contactPhone", "contactEmail", "cost", "onlineTime", "publishDate", "nadouProApplyId"];
+    return fields.flatMap((field) => {
+      const label = field.querySelector<HTMLLabelElement>(".mp-form-item__label");
+      if (!label || !required.includes(label.htmlFor)) return [];
+      const input = field.querySelector<HTMLInputElement>("input:not([type=hidden])");
+      if (!input || input.value.trim()) return [];
+      return [label.textContent?.replace(/^[\s*＊]+|[\s*＊:：]+$/gu, "") || label.htmlFor];
+    });
+  });
+  if (empty.length) {
+    throw new Error(`IQIYI_DRAMA_FORM_INVALID: ${empty.map((name) => name + "：不可为空").join("；")}`);
+  }
+}
+
+export async function fillIqiyiBasicFields(
   page: Page,
-  context: BrowserContext,
-  task: ClaimedIqiyiDramaTask,
   options: IqiyiDramaRuntimeOptions,
-  materials: PreparedIqiyiMaterials,
-  recommendation: string,
+  payload: ClaimedIqiyiDramaTask["playlet"],
   taskRunTime: Date,
 ) {
-  const payload = task.playlet;
-  const isShortDrama = payload.dramaType === "short-drama";
-
-  if (isShortDrama) {
+  if (payload.dramaType === "short-drama") {
     await fillIqiyiField(page, options, {
       aliases: ["成片状态"],
       value: "成片",
@@ -175,6 +200,13 @@ async function runIqiyiPublishAttempt(
       kind: "radio",
       required: true,
     });
+  }
+
+  // Both project types require an explicit choice. Keep an existing approved-IP selection.
+  const selectedIp = page.locator(
+    ".clazz-isNadouProIp,.mp-form-item:has(label[for=isNadouProIp])",
+  ).filter({ visible: true }).locator("input[type=radio]:checked,[role=radio][aria-checked=true]");
+  if (await selectedIp.count() === 0) {
     await fillIqiyiField(page, options, {
       aliases: ["是否纳逗Pro专区IP", "是否纳逗 Pro 专区 IP"],
       value: "否",
@@ -207,6 +239,47 @@ async function runIqiyiPublishAttempt(
     kind: "date",
     required: true,
   });
+  await validateIqiyiBasicFields(page);
+}
+
+export async function fillIqiyiContentText(
+  page: Page,
+  options: IqiyiDramaRuntimeOptions,
+  payload: ClaimedIqiyiDramaTask["playlet"],
+  recommendation: string,
+) {
+  await fillIqiyiField(page, options, {
+    aliases: ["标题", "剧名", "项目名称", "作品名称", "专辑名称"],
+    value: payload.title,
+    required: true,
+  });
+  await fillIqiyiField(page, options, {
+    aliases: ["一句话推荐"],
+    value: recommendation,
+    required: true,
+  });
+  await throwIfIqiyiFormInvalid(page);
+  await fillIqiyiField(page, options, {
+    aliases: ["简介", "剧情简介", "作品简介", "项目简介", "故事梗概"],
+    // The creator synopsis validator rejects ideographic zero (U+3007).
+    value: payload.summary.replace(/〇/gu, "零"),
+    kind: "textarea",
+    required: true,
+  });
+}
+
+async function runIqiyiPublishAttempt(
+  page: Page,
+  context: BrowserContext,
+  task: ClaimedIqiyiDramaTask,
+  options: IqiyiDramaRuntimeOptions,
+  materials: PreparedIqiyiMaterials,
+  recommendation: string,
+  taskRunTime: Date,
+) {
+  const payload = task.playlet;
+  const isShortDrama = payload.dramaType === "short-drama";
+  await fillIqiyiBasicFields(page, options, payload, taskRunTime);
   await openIqiyiSection(page, "资质文件");
   await fillIqiyiField(page, options, {
     aliases: ["出品方"],
@@ -224,23 +297,9 @@ async function runIqiyiPublishAttempt(
     required: true,
   });
   await fillIqiyiNoCompanyFields(page, options, payload.dramaType);
+  await throwIfIqiyiFormInvalid(page);
   await openIqiyiSection(page, "作品内容");
-  await fillIqiyiField(page, options, {
-    aliases: ["标题", "剧名", "项目名称", "作品名称", "专辑名称"],
-    value: payload.title,
-    required: true,
-  });
-  await fillIqiyiField(page, options, {
-    aliases: ["一句话推荐"],
-    value: recommendation,
-    required: true,
-  });
-  await fillIqiyiField(page, options, {
-    aliases: ["简介", "剧情简介", "作品简介", "项目简介", "故事梗概"],
-    value: payload.summary,
-    kind: "textarea",
-    required: true,
-  });
+  await fillIqiyiContentText(page, options, payload, recommendation);
   await fillIqiyiField(page, options, {
     aliases: ["总集数", "集数", "计划集数"],
     value: payload.episodeCount,
@@ -299,6 +358,7 @@ async function runIqiyiPublishAttempt(
       });
     }
   }
+  await throwIfIqiyiFormInvalid(page);
   await uploadIqiyiFiles(page, options, {
     aliases: ["封面编辑", "封面"],
     files: [payload.horizontalCoverFile!, payload.verticalCoverFile!],
@@ -316,26 +376,75 @@ async function runIqiyiPublishAttempt(
     required: true,
   });
 
-  await throwIfIqiyiFormInvalid(page);
-  const submitButtonNames = ["提交项目"] as const;
-  const clicked = await clickIqiyiButton(page, submitButtonNames, { timeoutMs: 60_000 });
-  if (!clicked) {
-    throw new Error(
-      `IQIYI_DRAMA_SUBMIT_BUTTON_NOT_FOUND: `
-        + await iqiyiButtonDiagnostic(page, submitButtonNames),
-    );
-  }
-  log(
-    options,
-    `[iqiyi-drama] clicked project action: ${clicked}; waiting ${postSubmitSettleMs / 1_000}s before task page may close`,
-  );
-  await page.waitForTimeout(postSubmitSettleMs);
-  await throwIfIqiyiFormInvalid(page);
+  await submitIqiyiProject(page, options, payload.dramaType);
   await saveCredentialState(context, options).catch(() => undefined);
 }
 
+export async function submitIqiyiProject(
+  page: Page,
+  options: IqiyiDramaRuntimeOptions,
+  dramaType: IqiyiDramaType,
+) {
+  await throwIfIqiyiFormInvalid(page);
+  const comic = dramaType === "comic-drama";
+  const submitPath = `/mp/${comic ? "comic" : "mini"}-play/api/1.0/project/submit`;
+  const successPath = comic ? "/manage/comicPlay/album" : "/manage/miniPlay/project";
+  let result: { code: number; message: string } | undefined;
+  const onResponse = async (response: Response) => {
+    const url = new URL(response.url());
+    if (response.request().method() !== "POST" || url.pathname !== submitPath ||
+        !["https://mp-api.iqiyi.com", "https://creator.iqiyi.com"].includes(url.origin)) return;
+    const body = await response.json().catch(() => null);
+    if (typeof body?.code === "number" && (body.code !== 0 || response.ok())) {
+      result = { code: body.code, message: typeof body.msg === "string" ? body.msg.slice(0, 300) : "" };
+    }
+  };
+
+  // The creator saves drafts separately. Only its final submit response or corresponding
+  // project-list redirect confirms acceptance, even when the form shows no error.
+  let attempted = false;
+  let clickError: unknown;
+  try {
+    const names = ["提交项目"];
+    const clicked = await clickIqiyiButton(page, names, {
+      timeoutMs: 60_000,
+      beforeClick() {
+        attempted = true;
+        page.on("response", onResponse);
+      },
+    }).catch((error) => {
+      if (!attempted) throw error;
+      // The click may have reached the page even if the browser lost its acknowledgement.
+      clickError = error;
+      return null;
+    });
+    if (!clicked && !attempted) {
+      throw new Error(`IQIYI_DRAMA_SUBMIT_BUTTON_NOT_FOUND: ${await iqiyiButtonDiagnostic(page, names)}`);
+    }
+    log(options, "[iqiyi-drama] attempted submit once, waiting for project acceptance");
+    const deadline = Date.now() + 30_000;
+    await delay(postSubmitSettleMs);
+    do {
+      if (result?.code === 0) return;
+      if (result) {
+        throw new Error(`IQIYI_DRAMA_SUBMIT_FAILED: ${result.message || "平台拒绝提交"}（${result.code}）`);
+      }
+      if (page.isClosed()) break;
+      const url = new URL(page.url());
+      if (url.origin === "https://creator.iqiyi.com" && url.pathname === successPath) return;
+      await throwIfIqiyiFormInvalid(page);
+      await delay(300);
+    } while (Date.now() < deadline);
+    throw new Error("IQIYI_DRAMA_SUBMIT_RESULT_UNCONFIRMED: 未收到提交成功回执，请先到项目管理核对，避免重复提交", {
+      cause: clickError,
+    });
+  } finally {
+    page.off("response", onResponse);
+  }
+}
+
 function isIqiyiFieldNotFoundError(error: unknown): error is Error {
-  return error instanceof Error && error.message.includes("IQIYI_DRAMA_FIELD_NOT_FOUND");
+  return error instanceof Error && error.message.startsWith("IQIYI_DRAMA_FIELD_NOT_FOUND:");
 }
 
 export async function runIqiyiPublishTask(
@@ -377,7 +486,7 @@ export async function runIqiyiPublishTask(
     await page.reload({ waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.waitForTimeout(1_000);
     if (iqiyiDramaLoginStateFromUrl(page.url()) !== "logged-in") {
-      throw new Error(`IQIYI_DRAMA_LOGIN_REQUIRED: url=${page.url()}`);
+      throw new Error(`IQIYI_DRAMA_LOGIN_REQUIRED: url=${page.url()}`, { cause: error });
     }
     await waitForCreateForm(page);
     await fillFromStart();

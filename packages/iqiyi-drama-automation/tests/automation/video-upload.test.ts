@@ -246,7 +246,7 @@ test("uploads all short-drama episodes through the shared batch uploader", {
   }
 });
 
-test("ignores an empty default upload row", {
+test("ignores placeholders even if their episode and cover columns have text", {
   timeout: 20_000,
 }, async () => {
   const browser = await chromium.launch({
@@ -262,6 +262,8 @@ test("ignores an empty default upload row", {
         <input id="episode-files" type="file" multiple accept=".mp4,.mov,.mkv">
         <div id="episode-list">
           <div class="catalog-item-form" style="height: 40px">
+            <div class="item-file"><div class="file-message-list">请选择视频</div></div>
+            <div class="catalog-form-text">第1集</div><div class="catalog-form-text">否</div>
             <button type="button">选择视频</button>
           </div>
         </div>
@@ -276,9 +278,41 @@ test("ignores an empty default upload row", {
     });
 
     assert.deepEqual(
-      (await page.locator(".catalog-form-text").allInnerTexts()).filter(Boolean),
+      (await page.locator(".catalog-form-text").allInnerTexts()).filter((name) => name.endsWith(".mp4")),
       ["正片上传测试剧-第1集.mp4", "正片上传测试剧-第2集.mp4"],
     );
+  } finally {
+    await browser.close();
+  }
+});
+
+test("clears an unnamed failed icon row using the inner delete action, leaving placeholders intact", {
+  timeout: 20_000,
+}, async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`
+      <div class="proj-catalog-wrap">
+        <input id="episode-files" type="file" multiple accept=".mp4,.mov,.mkv">
+        <div id="episode-list">
+          <div class="catalog-item-form" id="empty"><button onclick="this.remove()">删除</button></div>
+          <div class="catalog-item-form" id="broken">
+            <div class="item-file"><div class="file-status"><svg data-upload-status="fail"></svg></div></div>
+            <div class="item-del-video" style="width:800px"><span onclick="document.querySelector('#broken').remove()">删除</span></div>
+          </div>
+        </div>
+      </div>
+      <script>${uploadFixtureScript("success")}</script>
+    `);
+    await uploadIqiyiEpisodeVideos(page, taskWithTwoEpisodes(), {
+      localMaterialRoot,
+      assetDownloadDir,
+      videoUploadTimeoutMinutes: 1,
+    });
+    assert.equal(await page.locator("#broken").count(), 0);
+    assert.equal(await page.locator("#empty button").count(), 1);
+    assert.equal(await page.locator(".catalog-form-text").count(), 2);
   } finally {
     await browser.close();
   }

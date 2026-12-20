@@ -123,6 +123,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
   }
 
   private async analyzeImagesRequest(options: ImageAnalysisOptions): Promise<AiCompletionResult> {
+    options.signal?.throwIfAborted();
     validateGenerationOptions(options);
     const prompt = requiredValue(options.prompt, "DRAMA_AI_PROMPT_REQUIRED");
     if (options.images.length === 0) throw new Error("DRAMA_AI_IMAGE_REQUIRED");
@@ -152,7 +153,7 @@ export class OpenAiCompatibleClient implements DramaAiClient {
           messages,
           max_tokens: options.maxTokens,
           temperature: options.temperature,
-        })
+        }, { signal: options.signal })
         .withResponse();
     return completionResult(completion, requestId ?? undefined);
   }

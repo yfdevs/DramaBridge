@@ -10,6 +10,7 @@ import sharp from "sharp";
 
 import {
   classifyOwnershipProjectProof,
+  listClassifiedEngineeringImages,
   classifyOwnershipProjectProofName,
   findOwnershipProjectProofFiles,
   hasRequiredOwnershipMaterials,
@@ -17,6 +18,29 @@ import {
   standardizeOwnershipMaterialsToRoot,
   type ClassifiedOwnershipProjectProof,
 } from "../src/index.js";
+
+test("balanced proof scanning stops at two of each kind but retains same-kind alternatives", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "iqiyi-stop-engineering-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const resourceName = "proofs";
+  await mkdir(path.join(root, resourceName));
+  for (let i = 0; i < 7; i++) {
+    await sharp({ create: { width: 640, height: 360, channels: 3, background: { r: i * 32, g: 70, b: 30 } } })
+      .png().toFile(path.join(root, resourceName, i + ".png"));
+  }
+  let count = 0;
+  const mixed = await listClassifiedEngineeringImages({
+    root, resourceName, outputDir: root, stopAfterEachKind: 2,
+    classifyLocally: async () => ++count <= 3 ? "jianying" : "juchuang",
+  });
+  assert.equal(count, 5);
+  assert.equal(mixed.length, 5);
+  const single = await listClassifiedEngineeringImages({
+    root, resourceName, outputDir: root, stopAfterEachKind: 2,
+    classifyLocally: async () => "jianying",
+  });
+  assert.equal(single.length, 7);
+});
 
 const liveOwnershipProofDirectory =
   "D:\\BaiduNetdiskDownload\\装够了，本宫天下无敌\\权属文件";

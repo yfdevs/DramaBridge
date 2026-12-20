@@ -43,6 +43,9 @@ test("QQ 和爱奇艺各自追加验图反馈，保留首轮提示词", () => {
   assert.ok(retry.includes(feedback.slice(0, 500)));
   assert.ok(!retry.includes(feedback.slice(0, 501)));
   assert.match(buildIqiyiCoverRetryPrompt(base), /^第一版\n\n上一张图片未通过验收/);
+  const iqiyi = buildIqiyiCoverRetryPrompt(base, ["未检测到完整剧名"]);
+  assert.match(iqiyi, /未检测到完整剧名/u);
+  assert.doesNotMatch(iqiyi, /简短海报文案可以保留/u);
 });
 
 test("快手无字变体和火龙榜单图都不会把剧名排进画面", () => {

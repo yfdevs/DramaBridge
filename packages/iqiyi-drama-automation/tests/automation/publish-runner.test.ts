@@ -9,9 +9,10 @@ process.env.PLAYWRIGHT_BROWSERS_PATH = path.join(workspaceRoot, ".cache/playwrig
 
 const [
   { chromium },
-  { fillIqiyiNoCompanyFields, fillIqiyiPaymentFields },
+  { fillIqiyiBasicFields, fillIqiyiContentText, fillIqiyiNoCompanyFields, fillIqiyiPaymentFields,
+    navigateToIqiyiCreateForm, submitIqiyiProject },
   { iqiyiDramaTaskPayloadSchema },
-  { createIqiyiDramaTaskFixture },
+  { createIqiyiComicDramaTaskFixture, createIqiyiDramaTaskFixture },
 ] = await Promise.all([
   import("playwright"),
   import("../../src/automation/publish-runner.js"),
@@ -29,6 +30,134 @@ const cachedChromiumExecutable = path.join(
   cachedChromiumDirectory.name,
   "chrome-win64/chrome.exe",
 );
+
+const basicFormHtml = `
+  <div class="mp-form-item"><label>成片状态</label><label role="radio"><input type="radio">成片</label></div>
+  <div class="mp-form-item"><label>上线类型</label><label role="radio"><input type="radio">全集</label></div>
+  <div class="mp-form-item"><label>制作声明</label><label role="radio"><input type="radio">含AI生成内容</label></div>
+  <li class="creator-form-item clazz-isNadouProIp">
+    <div class="mp-form-item is-required">
+      <label for="isNadouProIp" class="mp-form-item__label"><span>*</span>是否纳逗Pro专区IP</label>
+      <div role="radiogroup">
+        <label role="radio"><input name="ip" type="radio" value="1"><span>是</span></label>
+        <label role="radio"><input name="ip" type="radio" value="0"><span>否</span></label>
+      </div>
+    </div>
+  </li>
+  <div class="mp-form-item is-required"><label class="mp-form-item__label" for="cost">制作成本</label><input></div>
+  <div class="mp-form-item is-required"><label class="mp-form-item__label" for="onlineTime">定时上线</label><input id="onlineTime"></div>
+  <div class="mp-form-item is-required"><label class="mp-form-item__label" for="publishDate">发行日期</label><input id="publishDate"></div>
+`;
+
+test("both creation forms declare ordinary IPs and preserve any explicit selection", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    const page = await browser.newPage();
+    const now = new Date(2026, 11, 31, 13, 22, 9);
+    for (const task of [createIqiyiComicDramaTaskFixture(), createIqiyiDramaTaskFixture()]) {
+      await page.setContent(basicFormHtml);
+      await fillIqiyiBasicFields(page, {}, task.playlet, now);
+      assert.equal(await page.locator("input[name=ip]:checked").inputValue(), "0");
+      assert.equal(await page.locator("#onlineTime").inputValue(), "2027-01-01 13:22:09");
+      assert.equal(await page.locator("#publishDate").inputValue(), "20261231");
+      await page.locator("input[value='1']").check();
+      await fillIqiyiBasicFields(page, {}, task.playlet, now);
+      assert.equal(await page.locator("input[name=ip]:checked").inputValue(), "1");
+    }
+    await page.setContent(basicFormHtml + `
+      <div class="mp-form-item is-required"><label class="mp-form-item__label" for="contactPhone">*联系电话</label><input></div>
+      <script>document.querySelector("#publishDate").onblur = e => e.target.value = "";</script>
+    `);
+    await assert.rejects(fillIqiyiBasicFields(page, {}, createIqiyiComicDramaTaskFixture().playlet, now),
+      /发行日期：不可为空；联系电话：不可为空/u);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("normalizes U+3007 only in the synopsis and stops for a duplicate title", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    const page = await browser.newPage();
+    const payload = createIqiyiComicDramaTaskFixture().playlet;
+    payload.title = "二〇〇一";
+    payload.summary = "二〇〇一年，" + payload.summary;
+    await page.setContent(`
+      <div class="mp-form-item"><label class="mp-form-item__label">标题</label><input id="title"></div>
+      <div class="mp-form-item"><label>一句话推荐</label><input></div>
+      <div class="mp-form-item"><label>简介</label><textarea></textarea></div>
+    `);
+    await fillIqiyiContentText(page, {}, payload, "回到故乡");
+    assert.equal(await page.locator("#title").inputValue(), payload.title);
+    assert.equal(await page.locator("textarea").inputValue(), payload.summary.replace("〇〇", "零零"));
+    assert.ok(payload.summary.includes("〇〇"));
+    await page.locator("#title").evaluate((e) => e.insertAdjacentHTML("afterend",
+      '<div class="mp-form-item__error">该名称已存在，请重新填写</div>'));
+    await assert.rejects(fillIqiyiContentText(page, {}, payload, "回到故乡"), /标题：该名称已存在/u);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a navigation timeout retries once only before filling the form", async () => {
+  let calls = 0;
+  const page = {
+    goto() {
+      calls++;
+      throw Object.assign(new Error("Timeout"), { name: "TimeoutError" });
+    },
+    isClosed: () => false,
+    url: () => "about:blank",
+  } as unknown as import("playwright").Page;
+  await assert.rejects(navigateToIqiyiCreateForm(page, "https://creator.iqiyi.com/comicPlay/project/create", {}), /Timeout/);
+  assert.equal(calls, 2);
+});
+
+test("requires real project acceptance, ignores draft success and keeps the page open for ten seconds", {
+  timeout: 45_000,
+}, async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    await Promise.all(["accepted", "rejected", "invalid", "draft", "redirect"].map(async (scenario) => {
+      const page = await browser.newPage();
+      let submits = 0;
+      await page.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/comicPlay/project/create") {
+          return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+            <button onclick="send()">提交项目</button><script>
+              async function send() {
+                await fetch('/mp/comic-play/api/1.0/project/draft', { method: 'POST' });
+                if ('${scenario}' === 'invalid') {
+                  document.body.insertAdjacentHTML('beforeend','<div class="mp-form-item"><label for="ip">是否纳逗Pro专区IP</label><div class="mp-form-item__error">不可为空</div></div>');
+                } else if ('${scenario}' === 'redirect') {
+                  history.pushState({}, '', '/manage/comicPlay/album');
+                } else if ('${scenario}' !== 'draft') {
+                  await fetch('/mp/comic-play/api/1.0/project/submit?t=1', { method:'POST' });
+                }
+              }
+            </script>` });
+        }
+        if (url.pathname.endsWith("/submit")) {
+          submits++;
+          return route.fulfill({ json: scenario === "accepted" ? { code: 0 } : { code: 42, msg: "平台拒绝" } });
+        }
+        return route.fulfill({ json: { code: 0 } });
+      });
+      await page.goto("https://creator.iqiyi.com/comicPlay/project/create");
+      const start = Date.now();
+      const result = submitIqiyiProject(page, {}, "comic-drama");
+      if (scenario === "rejected") await assert.rejects(result, /IQIYI_DRAMA_SUBMIT_FAILED: 平台拒绝/u);
+      else if (scenario === "invalid") await assert.rejects(result, /是否纳逗Pro专区IP：不可为空/u);
+      else if (scenario === "draft") await assert.rejects(result, /SUBMIT_RESULT_UNCONFIRMED/);
+      else await result;
+      assert.ok(Date.now() - start >= 10_000);
+      assert.equal(submits, ["accepted", "rejected"].includes(scenario) ? 1 : 0);
+    }));
+  } finally {
+    await browser.close();
+  }
+});
 
 const paymentFormHtml = `
   <div class="mp-form-item">

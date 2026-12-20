@@ -15,6 +15,7 @@ const [
     fillIqiyiField,
     iqiyiButtonDiagnostic,
     selectFirstIqiyiOption,
+    throwIfIqiyiFormInvalid,
     uploadIqiyiFiles,
   },
 ] = await Promise.all([
@@ -475,7 +476,47 @@ test("confirms the 设置封面图 mp-popup after cover upload", { timeout: 2000
   }
 });
 
-test("selects the first available 签约意向 option without a task value", { timeout: 15000 }, async () => {
+test("keeps each invalid field name and excludes hidden errors, values and duplicate messages", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <div class="mp-form-item"><label class="mp-form-item__label"><span>*</span>是否纳逗Pro专区IP</label>
+        <div class="mp-form-item__content"><label>否</label><div class="mp-form-item__error">不可为空</div></div>
+      </div>
+      <div class="mp-form-item"><label for="phone">联系电话：</label><input value="private">
+        <div class="mp-form-item__error">不可为空</div><div class="mp-form-item__error">不可为空</div>
+      </div>
+      <div style="display:none"><div class="mp-form-item__error">忽略</div></div>
+      <div role="alert" class="mp-toast--success">上传成功</div>
+    `);
+    await assert.rejects(throwIfIqiyiFormInvalid(page), {
+      message: "IQIYI_DRAMA_FORM_INVALID: 是否纳逗Pro专区IP：不可为空；联系电话：不可为空",
+    });
+  } finally {
+    await browser.close();
+  }
+});
+
+test("the selected signing option must stick, with a bounded wait when options never load", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<div><label>签约意向</label><input readonly aria-controls="current"></div>
+      <div role="option">无关选项</div><div id="current"></div>`);
+    const config = { aliases: ["签约意向"], required: true, timeoutMs: 250 };
+    await assert.rejects(selectFirstIqiyiOption(page, {}, config), /FIRST_OPTION_NOT_FOUND: 签约意向/u);
+    await page.locator("#current").evaluate((el) => el.innerHTML = '<span role="option">内容合作协议</span>');
+    await assert.rejects(selectFirstIqiyiOption(page, {}, config), /签约意向未选中/u);
+    await page.setContent(`<div class="mp-form-item"><label for="intentionType">签约意向</label>
+      <div class="mp-form-item__content"><span>平台指定的签约意向</span></div></div>`);
+    assert.equal(await selectFirstIqiyiOption(page, {}, config), "平台指定的签约意向");
+  } finally {
+    await browser.close();
+  }
+});
+
+test("waits for delayed 签约意向 options and skips disabled and unrelated choices", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({
     headless: true,
     executablePath: cachedChromiumExecutable,
@@ -492,14 +533,17 @@ test("selects the first available 签约意向 option without a task value", { t
           </div>
         </div>
       </div>
+      <span role="option">其他下拉框</span>
       <ul id="intention-options" style="display:none">
+        <li class="mp-select-pulldown__item is-disabled" role="option">不可选</li>
+        <li class="mp-select-pulldown__item" aria-disabled="true">不可选</li>
         <li class="mp-select-pulldown__item">内容合作协议</li>
         <li class="mp-select-pulldown__item">其他合作协议</li>
       </ul>
       <script>
         const input = document.querySelector('#intentionType');
         const options = document.querySelector('#intention-options');
-        input.addEventListener('click', () => { options.style.display = 'block'; });
+        input.addEventListener('click', () => { setTimeout(() => { options.style.display = 'block'; }, 600); });
         options.querySelectorAll('.mp-select-pulldown__item').forEach((option) => {
           option.addEventListener('click', () => {
             input.value = option.textContent;
