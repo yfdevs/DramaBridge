@@ -12,14 +12,7 @@ import { toast } from "@/components/ui/notifications";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ListFilterMenu } from "@/components/list-filter-menu";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Table,
@@ -173,43 +166,6 @@ function taskStateLabel(task: WechatMiniProgramCatalogUploadTask) {
 function lifecycleLabel(value?: string) {
   if (!value) return "未知";
   return lifecycleLabels[value.toUpperCase()] ?? value;
-}
-
-function CompactSelect<T extends string | number>({
-  ariaLabel,
-  className,
-  options,
-  value,
-  onValueChange,
-}: {
-  ariaLabel: string;
-  className: string;
-  options: SelectOption<T>[];
-  value: T;
-  onValueChange: (value: T) => void;
-}) {
-  return (
-    <Select
-      items={options}
-      value={value}
-      onValueChange={(nextValue) => {
-        if (nextValue !== null) onValueChange(nextValue);
-      }}
-    >
-      <SelectTrigger size="sm" className={className} aria-label={ariaLabel}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectGroup>
-          {options.map((option) => (
-            <SelectItem key={String(option.value)} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  );
 }
 
 export function WechatMiniProgramCatalogUploadWindow() {
@@ -478,10 +434,21 @@ export function WechatMiniProgramCatalogUploadWindow() {
           <ManagementStatusSkeleton label="正在读取入库记录" />
         ) : (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-            <span className="inline-flex items-center gap-2">
+            <div className="inline-flex items-center gap-2">
               <span className="text-muted-foreground">小程序</span>
-              <Select
-                value={workspace?.selectedMiniAppId || undefined}
+              <BasicSelect
+                aria-label="选择要入库的小程序"
+                className="w-40"
+                size="sm"
+                triggerClassName="text-xs"
+                placeholder="请选择要管理的小程序"
+                align="start"
+                positionerClassName="z-[100]"
+                items={(workspace?.miniApps ?? []).map((app) => ({
+                  value: app.appId,
+                  label: miniAppLabel(app),
+                }))}
+                value={selectedMiniApp?.appId ?? null}
                 disabled={
                   pendingAction !== null ||
                   Boolean(workspace?.queue.running) ||
@@ -489,40 +456,14 @@ export function WechatMiniProgramCatalogUploadWindow() {
                   !workspace?.miniApps.length
                 }
                 onValueChange={(miniAppId) => {
-                  if (!miniAppId) return;
                   void runAction(
                     "mini-app",
                     () => wechatMiniProgramCatalogUploadService.selectMiniApp(miniAppId),
                     "已切换小程序，剧目列表按新账号重新加载",
                   );
                 }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="h-7 w-40 text-xs"
-                  aria-label="选择要入库的小程序"
-                >
-                  <SelectValue placeholder="请选择要管理的小程序">
-                    {selectedMiniApp ? miniAppLabel(selectedMiniApp) : undefined}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent
-                  side="bottom"
-                  align="start"
-                  sideOffset={4}
-                  alignItemWithTrigger={false}
-                  positionerClassName="z-[100]"
-                >
-                  <SelectGroup>
-                    {(workspace?.miniApps ?? []).map((miniApp) => (
-                      <SelectItem key={miniApp.appId} value={miniApp.appId}>
-                        {miniAppLabel(miniApp)}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </span>
+              />
+            </div>
             {pendingAction === "mini-app" ? <Spinner className="size-3" /> : null}
             <span className="inline-flex items-center gap-1.5">
               <span
@@ -812,10 +753,11 @@ export function WechatMiniProgramCatalogUploadWindow() {
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 py-2 text-xs text-muted-foreground">
             <div className="flex items-center gap-2">
               <span>每页</span>
-              <CompactSelect
-                ariaLabel="每页显示数量"
-                className="w-20 data-[size=sm]:h-6 py-0 text-xs [&_svg]:size-3"
-                options={pageSizeOptions.map((size) => ({ value: size, label: `${size} 条` }))}
+              <BasicSelect
+                size="xs"
+                aria-label="每页显示数量"
+                className="w-20"
+                items={pageSizeOptions.map((size) => ({ value: size, label: `${size} 条` }))}
                 value={pageSize}
                 onValueChange={setPageSize}
               />

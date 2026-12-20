@@ -26,14 +26,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Popover, PopoverContent, PopoverHeader, PopoverTrigger } from "@/components/ui/popover";
 import { AnimatedCircularProgressBar } from "@/components/ui/animated-circular-progress-bar";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
@@ -405,29 +398,20 @@ export function AppUpdateControl({
             <label htmlFor="app-update-source" className="text-xs text-muted-foreground">
               更新源
             </label>
-            <Select
+            <BasicSelect<AppUpdateSourceSelection>
+              id="app-update-source"
+              className="w-48"
+              align="end"
+              positionerClassName="z-[100001]"
+              contentClassName="max-w-64"
+              items={[
+                { value: "auto", label: "自动选择（推荐）" },
+                ...status.sources.map(({ id, label }) => ({ value: id, label })),
+              ]}
               value={status.sourceMode === "auto" ? "auto" : status.source.id}
               disabled={sourceLocked}
-              onValueChange={(value) => {
-                if (value) changeUpdateSource(value as AppUpdateSourceSelection);
-              }}
-            >
-              <SelectTrigger id="app-update-source" className="w-48">
-                <SelectValue>
-                  {status.sourceMode === "auto" ? "自动选择（推荐）" : status.source.label}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent align="end" positionerClassName="z-[100001]" className="max-w-64">
-                <SelectGroup>
-                  <SelectItem value="auto">自动选择（推荐）</SelectItem>
-                  {status.sources.map((source) => (
-                    <SelectItem key={source.id} value={source.id}>
-                      {source.label}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+              onValueChange={changeUpdateSource}
+            />
           </div>
           {status.retryAttempt ? (
             <p className="text-xs leading-4 text-amber-600 dark:text-amber-400">

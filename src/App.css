@@ -94,10 +94,7 @@ body {
   background: transparent !important;
 }
 
-/* Portals are attached to body, outside the titlebar library's content inset. */
-body:has(.cet-titlebar) [data-slot="sheet-overlay"] {
-  top: var(--app-titlebar-height);
-}
+/* Backdrops fill the window. Only the panels reserve space for window controls. */
 
 body:has(.cet-titlebar) [data-slot="sheet-content"][data-side="right"],
 body:has(.cet-titlebar) [data-slot="sheet-content"][data-side="left"] {
@@ -110,9 +107,6 @@ body:has(.cet-titlebar) [data-slot="sheet-content"][data-side="top"] {
   top: var(--app-titlebar-height);
 }
 
-/* Drawer portals also live outside .cet-container. Reserve native window
-   chrome for every drawer, rather than allowing its heading underneath it. */
-body:has(.cet-titlebar) [data-slot="drawer-overlay"],
 body:has(.cet-titlebar) [data-slot="drawer-viewport"] {
   top: var(--app-titlebar-height);
   min-height: 0;
@@ -392,4 +386,38 @@ h3 {
 }
 .service-workspace > div > :is(p, ul) {
   margin: 8px 16px;
+}
+
+/* Let window-wide backdrops show through until their exit animations finish. */
+body:has(
+  .drive-overlay,
+  [data-slot="dialog-overlay"],
+  [data-slot="alert-dialog-overlay"],
+  [data-slot="drawer-overlay"],
+  [data-slot="sheet-overlay"]
+) .cet-titlebar {
+  background: transparent !important;
+  z-index: 99999;
+}
+
+.drive-overlay {
+  --drive-inset: 0px;
+}
+.platform-win .drive-overlay {
+  /* Leave room for the app name and keep both titlebar triggers above the hover area. */
+  --drive-inset: clamp(0px, 100% - 376px, 108px);
+}
+.drive-depth {
+  --drive-focus: ellipse clamp(590px, 65vw, 960px) max(820px, 105vh) at calc(var(--drive-inset) + 148px) 0;
+  position: absolute;
+  /* Extend only the filters through the titlebar, leaving its drag area intact. */
+  inset: calc(-1 * var(--app-titlebar-height)) 0 0;
+  pointer-events: none;
+}
+.platform-mac .drive-depth {
+  --drive-focus: ellipse clamp(590px, 65vw, 960px) max(820px, 105vh) at right 148px top 0;
+}
+.app-chrome-control[aria-controls="drive-focus"][aria-expanded="true"] {
+  background: var(--chrome-selected);
+  color: var(--foreground);
 }

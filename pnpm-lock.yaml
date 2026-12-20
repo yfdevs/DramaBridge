@@ -136,8 +136,8 @@ importers:
         specifier: 10.45.2
         version: 10.45.2
       '@yusufceng1z/ding-react':
-        specifier: ^0.0.4
-        version: 0.0.4(react@19.3.1)
+        specifier: ^0.0.10
+        version: 0.0.10(react@19.3.1)
       argparse:
         specifier: 2.0.1
         version: 2.0.1
@@ -3218,14 +3218,14 @@ packages:
   '@yuku-toolchain/types@0.5.43':
     resolution: {integrity: sha512-kSpvPntnXw5+lYjO71ffBEnQ5ycQ74KGIYknh0TS4xeyCuBkOqxyJumxZkMhLBBUCLjDAbx2+Icnr3Zh4ftjpQ==}
 
-  '@yusufceng1z/ding-react@0.0.4':
-    resolution: {integrity: sha512-zESyyRnDPZrFkYIkc7LQ8rGJJHbugUhOen1QBqt/NSUp+IfEwpL6pOP/F/DZaqmBJyDmYVb2MmMQOXWc7t1Xmw==}
+  '@yusufceng1z/ding-react@0.0.10':
+    resolution: {integrity: sha512-mEJwYnfHXoDQRaVczFmsTDMbAwrWB/FEaRMWoNdaFoXBYElI5LAC8xHPI4f/2JixiwQkbhBK/u5epffmn157Nw==}
     engines: {node: '>=18'}
     peerDependencies:
       react: '>=18'
 
-  '@yusufceng1z/ding@0.0.4':
-    resolution: {integrity: sha512-bptHE+0IPUk3qEqFfZ7y9+hafwOSS3QiFRcnP9PbZBG4H2tdEW+eWd5WwFQ6y65M5DFMal9LkD4dOrkAJwE8jg==}
+  '@yusufceng1z/ding@0.0.10':
+    resolution: {integrity: sha512-6G6fXed0H17y9Yxuq8s3WfWKJ2qPqNvr+KwBvksYxfm6Z2coJCw5qsMdfuQMofZm3+cpzQHu+78A5VcYVuwaiQ==}
     engines: {node: '>=18'}
 
   abbrev@4.0.0:
@@ -8774,12 +8774,12 @@ snapshots:
 
   '@yuku-toolchain/types@0.5.43': {}
 
-  '@yusufceng1z/ding-react@0.0.4(react@19.3.1)':
+  '@yusufceng1z/ding-react@0.0.10(react@19.3.1)':
     dependencies:
-      '@yusufceng1z/ding': 0.0.4
+      '@yusufceng1z/ding': 0.0.10
       react: 19.3.1
 
-  '@yusufceng1z/ding@0.0.4': {}
+  '@yusufceng1z/ding@0.0.10': {}
 
   abbrev@4.0.0: {}
 

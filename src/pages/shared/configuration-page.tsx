@@ -1,13 +1,5 @@
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { ExternalLinkIcon as ExternalLink, FolderIcon as Folder } from "@/components/ui/solar-icons";
 import {
   createContext,
@@ -381,53 +373,14 @@ function ConfigFieldControl<TConfig extends object>({
             </FieldDescription>
           )}
         </FieldContent>
-        {field.options.length <= 3 ? (
-          <RadioGroup
-            id={field.key}
-            aria-describedby={field.description ? `${field.key}-description` : undefined}
-            aria-label={field.label}
-            value={value}
-            onValueChange={(next) => onChange?.(field.key, String(next))}
-            className="flex flex-wrap items-center gap-x-4 gap-y-1"
-          >
-            {field.options.map((option) => (
-              <label
-                key={option.value}
-                className="flex h-7 cursor-pointer items-center gap-2 rounded-md px-1 text-sm hover:bg-muted"
-              >
-                <RadioGroupItem value={option.value} />
-                {option.label}
-              </label>
-            ))}
-          </RadioGroup>
-        ) : (
-          <Select
-            value={value}
-            onValueChange={(next) => {
-              if (next) onChange?.(field.key, next);
-            }}
-          >
-            <SelectTrigger
-              size="sm"
-              id={field.key}
-              aria-describedby={field.description ? `${field.key}-description` : undefined}
-              className="w-full text-sm"
-            >
-              <SelectValue>
-                {field.options.find((option) => option.value === value)?.label}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {field.options.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        )}
+        <BasicSelect
+          size="sm"
+          id={field.key}
+          aria-describedby={field.description ? `${field.key}-description` : undefined}
+          items={field.options}
+          value={value}
+          onValueChange={(next) => onChange?.(field.key, next)}
+        />
       </Field>
     );
   }

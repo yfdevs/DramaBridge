@@ -29,7 +29,7 @@ export function YoutubeListPagination({
         label="每页条数"
         value={String(list.fixedSize)}
         onChange={(value) => list.setPageSize(Number(value))}
-        className="w-24 min-w-0 data-[size=xs]:h-8"
+        className="w-24"
         options={[0, 10, 20, 50].map((value) => ({
           value: String(value),
           label: value ? `${value} 条 / 页` : "自适应",

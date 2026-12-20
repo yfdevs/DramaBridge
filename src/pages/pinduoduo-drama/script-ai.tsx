@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
@@ -98,14 +98,37 @@ export function PinduoduoScriptAiPage() {
           <InputGroupTextarea id="review-url" value={url} onChange={event => setUrl(event.target.value)} disabled={locked} rows={3} className="min-h-28 max-h-48 overflow-y-auto px-4 py-4 text-sm leading-relaxed" placeholder="粘贴 MP4 视频直链，开始分析…" aria-describedby="review-url-help" />
           <InputGroupAddon align="block-end" className="flex-wrap justify-between gap-3 px-3 pb-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <Select value={templates.find(template => template.prompt === config.reviewPrompt)?.id ?? "custom"} disabled={locked} onValueChange={id => { const template = templates.find(item => item.id === id); if (template) update({ reviewPrompt: template.prompt }); }}>
-                <SelectTrigger aria-label="分析模板" className="h-8 w-auto max-w-56 border-0 bg-muted/60 text-xs shadow-none"><SelectValue>{templates.find(template => template.prompt === config.reviewPrompt)?.name || "自定义提示词"}</SelectValue></SelectTrigger>
-                <SelectContent>{templates.map(template => <SelectItem key={template.id} value={template.id}>{template.name}</SelectItem>)}<SelectItem value="custom" disabled>自定义提示词</SelectItem></SelectContent>
-              </Select>
-              {config.source === "workbuddy" ? <Select value={config.model} disabled={locked} onValueChange={model => { if (model) update({ model }); }}>
-                <SelectTrigger aria-label="分析模型" className="h-8 w-auto max-w-64 border-0 text-xs shadow-none"><SelectValue>{selected?.name || config.model}</SelectValue></SelectTrigger>
-                <SelectContent>{!models.some(model => model.id === config.model) && <SelectItem value={config.model}>{config.model}</SelectItem>}{models.map(model => <SelectItem key={model.id} value={model.id}>{model.name}{model.promotion ? ` · ${model.promotion}` : ""}</SelectItem>)}</SelectContent>
-              </Select> : <span className="max-w-56 truncate text-xs text-muted-foreground">{config.model || "请配置模型"}</span>}
+              <BasicSelect
+                aria-label="分析模板"
+                className="w-fit max-w-56"
+                triggerClassName="text-xs"
+                items={[
+                  ...templates.map(({ id, name }) => ({ value: id, label: name })),
+                  { value: "custom", label: "自定义提示词", disabled: true },
+                ]}
+                value={templates.find(template => template.prompt === config.reviewPrompt)?.id ?? "custom"}
+                disabled={locked}
+                onValueChange={id => {
+                  const template = templates.find(item => item.id === id);
+                  if (template) update({ reviewPrompt: template.prompt });
+                }}
+              />
+              {config.source === "workbuddy" ? <BasicSelect
+                aria-label="分析模型"
+                className="w-fit max-w-64"
+                triggerClassName="text-xs"
+                items={[
+                  ...(!selected ? [{ value: config.model, label: config.model }] : []),
+                  ...models.map(model => ({
+                    value: model.id,
+                    label: model.name,
+                    detail: model.promotion ? ` · ${model.promotion}` : undefined,
+                  })),
+                ]}
+                value={config.model}
+                disabled={locked}
+                onValueChange={model => update({ model })}
+              /> : <span className="max-w-56 truncate text-xs text-muted-foreground">{config.model || "请配置模型"}</span>}
             </div>
             {running ? <InputGroupButton key="stop" type="button" size="sm" variant="outline" onClick={event => { event.preventDefault(); event.stopPropagation(); action(() => service.cancel()); }}><StopCircleIcon className="size-4" />停止分析</InputGroupButton> : <InputGroupButton key="start" size="sm" variant="default" type="submit" disabled={locked || !validUrl || !config.model.trim() || !config.reviewPrompt.trim()}><PlayIcon className="size-4" />{busy ? "正在准备…" : "开始分析"}</InputGroupButton>}
           </InputGroupAddon>
@@ -122,11 +145,39 @@ export function PinduoduoScriptAiPage() {
             <div className="space-y-2"><Label htmlFor="review-prompt">提示词模板</Label><Textarea id="review-prompt" value={config.reviewPrompt} disabled={locked} onChange={event => update({ reviewPrompt: event.target.value })} maxLength={20000} rows={8} className="text-sm leading-relaxed" /><p className="text-xs leading-relaxed text-muted-foreground">开始分析时自动保存。视频信息、对白与画面观察会自动补充到模板之后。</p></div>
           </div>
           <div className="space-y-4">
-            <div className="space-y-2"><Label htmlFor="ai-source">模型来源</Label><Select value={config.source} disabled={locked} onValueChange={source => { if (source === "workbuddy" || source === "custom") { setApiKey(""); update({ source, baseUrl: "", model: source === "workbuddy" ? "minimax-m3.1-flash" : "" }); } }}><SelectTrigger id="ai-source" className="w-full"><SelectValue>{config.source === "workbuddy" ? "WorkBuddy 内置模型" : "自定义接口"}</SelectValue></SelectTrigger><SelectContent><SelectItem value="workbuddy">WorkBuddy 内置模型</SelectItem><SelectItem value="custom">自定义接口</SelectItem></SelectContent></Select></div>
+            <div className="space-y-2">
+              <Label htmlFor="ai-source">模型来源</Label>
+              <BasicSelect<PinduoduoScriptAiConfig["source"]>
+                id="ai-source"
+                items={[
+                  { value: "workbuddy", label: "WorkBuddy 内置模型" },
+                  { value: "custom", label: "自定义接口" },
+                ]}
+                value={config.source}
+                disabled={locked}
+                onValueChange={source => {
+                  setApiKey("");
+                  update({ source, baseUrl: "", model: source === "workbuddy" ? "minimax-m3.1-flash" : "" });
+                }}
+              />
+            </div>
             {config.source === "custom" && <>
               <div className="space-y-2"><Label htmlFor="ai-base-url">API 地址</Label><Input id="ai-base-url" value={config.baseUrl} disabled={locked} onChange={event => update({ baseUrl: event.target.value })} placeholder="https://your-provider.example/v1" /></div>
               <div className="space-y-2"><Label htmlFor="ai-model">模型名称</Label><Input id="ai-model" value={config.model} disabled={locked} onChange={event => update({ model: event.target.value })} placeholder="支持图片输入的模型 ID" /></div>
-              <div className="space-y-2"><Label htmlFor="ai-protocol">接口协议</Label><Select value={config.api} disabled={locked} onValueChange={api => { if (api) update({ api: api as PinduoduoScriptAiConfig["api"] }); }}><SelectTrigger id="ai-protocol" className="w-full"><SelectValue>{{ "openai-completions": "Chat Completions", "openai-responses": "Responses", "anthropic-messages": "Anthropic Messages" }[config.api]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="openai-completions">Chat Completions</SelectItem><SelectItem value="openai-responses">Responses</SelectItem><SelectItem value="anthropic-messages">Anthropic Messages</SelectItem></SelectContent></Select></div>
+              <div className="space-y-2">
+                <Label htmlFor="ai-protocol">接口协议</Label>
+                <BasicSelect<PinduoduoScriptAiConfig["api"]>
+                  id="ai-protocol"
+                  items={[
+                    { value: "openai-completions", label: "Chat Completions" },
+                    { value: "openai-responses", label: "Responses" },
+                    { value: "anthropic-messages", label: "Anthropic Messages" },
+                  ]}
+                  value={config.api}
+                  disabled={locked}
+                  onValueChange={api => update({ api })}
+                />
+              </div>
               <div className="space-y-2"><Label htmlFor="ai-key">API Key</Label><Input id="ai-key" type="password" autoComplete="off" value={apiKey} disabled={locked} onChange={event => setApiKey(event.target.value)} placeholder={config.hasApiKey ? "已保存，留空保留" : "输入 API Key"} /></div>
             </>}
             <p className="text-xs leading-relaxed text-muted-foreground">请选择支持图片输入的模型。WorkBuddy 需保持运行并登录。对白识别使用已配置并登录的剪映；不可用时会标注音频检查缺失。</p>

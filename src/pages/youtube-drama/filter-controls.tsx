@@ -1,11 +1,4 @@
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { cn } from "@/lib/utils";
 
 type PageSizeOption = { value: string; label: string };
@@ -27,35 +20,16 @@ export function YoutubePageSizeSelect({
   const visibleOptions = options.filter((option) => option.label.trim());
   const selected = visibleOptions.find((option) => option.value === value);
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <Select
-        value={selected ? value : null}
-        items={visibleOptions}
-        onValueChange={(next) => {
-          if (next !== null) onChange(next);
-        }}
-      >
-        <SelectTrigger
-          size="xs"
-          aria-label={label}
-          title={label}
-          className={cn("min-w-32", className)}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent className="youtube-theme motion-reduce:animate-none">
-          <SelectGroup>
-            {visibleOptions.map((option) => (
-              <SelectItem
-                key={option.value}
-                value={option.value}
-              >
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </div>
+    <BasicSelect
+      size="xs"
+      aria-label={label}
+      title={label}
+      className={cn("w-32", className)}
+      triggerClassName="data-[size=xs]:h-8"
+      contentClassName="youtube-theme"
+      items={visibleOptions}
+      value={selected ? value : null}
+      onValueChange={onChange}
+    />
   );
 }

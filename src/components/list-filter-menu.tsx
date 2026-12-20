@@ -1,13 +1,6 @@
 import { UndoIcon } from "@/components/ui/solar-icons";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 
 type ListFilterGroup = {
   key: string;
@@ -20,40 +13,25 @@ type ListFilterGroup = {
 
 export function ListFilterSelect({ group }: { group: ListFilterGroup }) {
   return (
-    <Select
-      items={group.options}
+    <BasicSelect
+      aria-label={group.label}
+      prefixLabel={group.label}
+      filtered={group.value !== group.defaultValue}
+      className="w-fit"
+      triggerClassName="cursor-pointer py-0 text-xs [&>svg]:size-3.5 [&>svg]:transition-transform aria-expanded:[&>svg]:rotate-180"
+      align="start"
       value={group.value}
-      onValueChange={(value) => {
-        if (value !== null) group.onChange(value);
-      }}
-    >
-      <SelectTrigger
-        aria-label={group.label}
-        data-filtered={group.value !== group.defaultValue || undefined}
-        className="group/filter max-w-full cursor-pointer gap-1.5 py-0 pr-2 text-xs [&>svg]:size-3.5 [&>svg]:transition-transform aria-expanded:[&>svg]:rotate-180"
-      >
-        <span className="shrink-0 text-muted-foreground">{group.label}</span>
-        <SelectValue className="min-w-0 max-w-44 truncate rounded-sm px-1.5 py-0.5 font-medium group-data-filtered/filter:bg-primary/10 group-data-filtered/filter:text-primary" />
-      </SelectTrigger>
-      <SelectContent
-        align="start"
-        alignItemWithTrigger={false}
-        className="w-max min-w-[max(8rem,var(--anchor-width))] motion-reduce:animate-none"
-      >
-        <SelectGroup>
-          {group.options.map((option) => (
-            <SelectItem key={option.value} value={option.value} className="min-h-7 cursor-pointer px-2 pr-8 text-xs data-selected:bg-primary/5 data-selected:font-medium data-highlighted:bg-accent">
-              {option.label}
-              {option.count !== undefined && (
-                <span className="ml-auto rounded-sm bg-muted px-1 text-[11px] tabular-nums text-muted-foreground">
-                  {option.count}
-                </span>
-              )}
-            </SelectItem>
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
+      onValueChange={group.onChange}
+      items={group.options.map(({ value, label, count }) => ({
+        value,
+        label,
+        detail: count !== undefined && (
+          <span className="ml-auto rounded-sm bg-muted px-1 text-[11px] tabular-nums text-muted-foreground">
+            {count}
+          </span>
+        ),
+      }))}
+    />
   );
 }
 

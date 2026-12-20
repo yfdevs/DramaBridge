@@ -3,13 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from "@/components/ui/select";
+import { BasicSelect } from "@/components/ui/basic-select";
 import { CopyIcon, CheckIcon } from "@/components/ui/solar-icons";
 import { McpIcon } from "@/components/mcp-icon";
 import { toast } from "@/components/ui/notifications";
@@ -154,29 +148,15 @@ export function RepairGuide({
         <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
           <div className="min-w-0 space-y-2">
             <p className="text-xs font-medium">改剧账号</p>
-            <Select
+            <BasicSelect
+              aria-label="改剧账号"
+              triggerClassName="text-xs"
               items={options}
-              value={account ? key : ""}
-              onValueChange={(v) => {
-                if (v !== null) setKey(v);
-              }}
+              placeholder="正在读取账号…"
+              value={!accounts && !error ? null : account ? key : ""}
+              onValueChange={setKey}
               disabled={!accounts && !error}
-            >
-              <SelectTrigger className="w-full text-xs" aria-label="改剧账号">
-                <SelectValue className="min-w-0 truncate">
-                  {!accounts && !error
-                    ? "正在读取账号…"
-                    : options.find((o) => o.value === (account ? key : ""))?.label}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {options.map((o) => (
-                  <SelectItem className="text-xs" key={o.value} value={o.value}>
-                    {o.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            />
             {error && (
               <p className="text-xs text-destructive">读取失败，请在「改剧账号」检查连接。</p>
             )}
@@ -186,24 +166,13 @@ export function RepairGuide({
           </div>
           <div className="space-y-2">
             <p className="text-xs font-medium">处理目标</p>
-            <Select
+            <BasicSelect
+              aria-label="处理目标"
+              triggerClassName="text-xs"
               items={steps}
               value={step}
-              onValueChange={(v) => {
-                if (v) setStep(v);
-              }}
-            >
-              <SelectTrigger className="w-full text-xs" aria-label="处理目标">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {steps.map((o) => (
-                  <SelectItem key={o.value} value={o.value} className="text-xs">
-                    {o.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onValueChange={setStep}
+            />
           </div>
         </div>
         <Tabs value={scope} onValueChange={(v) => setScope(String(v))} className="gap-3">
