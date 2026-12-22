@@ -81,7 +81,10 @@ type BoundFeed = Topic["feed_list"][number];
 
 export async function searchWorks(page: Page, uid: string, title: string, status: 0 | 3) {
   const url = PINDUODUO_MCN_ORIGIN + "/home/creator/manage?uid=" + uid;
-  if (page.url() !== url) await page.goto(url, { waitUntil: "load" });
+  const current = new URL(page.url());
+  if (current.origin !== PINDUODUO_MCN_ORIGIN || !current.pathname.startsWith("/home/creator/") ||
+      current.searchParams.getAll("uid").length !== 1 || current.searchParams.get("uid") !== uid)
+    await page.goto(url, { waitUntil: "load" });
   const works = new Map<string, Work>();
   let total: number | undefined;
   // 3 is the search tab, not the status on an individual feed (e.g. 202 or 300).
@@ -90,7 +93,7 @@ export async function searchWorks(page: Page, uid: string, title: string, status
     const here = new URL(page.url());
     if (
       here.origin !== PINDUODUO_MCN_ORIGIN ||
-      here.pathname !== "/home/creator/manage" ||
+      !here.pathname.startsWith("/home/creator/") ||
       here.searchParams.getAll("uid").length !== 1 ||
       here.searchParams.get("uid") !== uid
     )

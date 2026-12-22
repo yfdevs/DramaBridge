@@ -60,6 +60,9 @@ type BaiduNetdiskCdpStatus = {
   port: number;
   appRunning: boolean;
   cdpRunning: boolean;
+  probeIssue?: "refused" | "identity" | "targets" | "component";
+  probeDetail?: string;
+  rechecking?: boolean;
   ready: boolean;
   executablePath?: string;
   targetCount: number;
@@ -815,6 +818,7 @@ async function importBaiduNetdiskRuntimePackage() {
       lastDetectedPath?: string;
       discoverySignal?: AbortSignal;
       restart?: boolean;
+      automatic?: boolean;
       launcherCacheDir?: string;
     }) => Promise<BaiduNetdiskLaunchResult>;
   };
@@ -912,10 +916,40 @@ let cachedStatus: { key: string; read: () => Promise<BaiduNetdiskCdpStatus> } | 
 async function status() {
   const config = readConfig();
   const key = JSON.stringify([config.debugPort, config.executablePath]);
-  if (!cachedStatus || cachedStatus.key !== key) cachedStatus = { key, read: createAsyncCache(async () => {
-    const { checkBaiduNetdiskCdpStatus } = await importBaiduNetdiskRuntimePackage();
-    return checkBaiduNetdiskCdpStatus(clientOptions(config));
-  }, 2_000) };
+  if (!cachedStatus || cachedStatus.key !== key) {
+    let lastReady = false;
+    let misses = 0;
+    let firstMiss = 0;
+    let previous = "";
+    cachedStatus = { key, read: createAsyncCache(async () => {
+      const { checkBaiduNetdiskCdpStatus } = await importBaiduNetdiskRuntimePackage();
+      const started = Date.now();
+      const result = await checkBaiduNetdiskCdpStatus(clientOptions(config));
+      const elapsedMs = Date.now() - started;
+      if (result.ready) {
+        lastReady = true;
+        misses = 0;
+      } else if (++misses === 1) {
+        firstMiss = started;
+      }
+      const outageMs = misses ? Date.now() - firstMiss : 0;
+      const rechecking = result.supported && !result.ready &&
+        (lastReady || result.cdpRunning || result.probeIssue === "identity") &&
+        (misses < 3 || outageMs < 5_000);
+      const state = result.ready ? "ready" : String(result.probeIssue) + (rechecking ? "-retry" : "-failed");
+      if (state !== previous && (previous || result.probeIssue !== "refused")) {
+        const details = { port: result.port, stage: result.probeIssue, elapsedMs, misses, outageMs,
+          rechecking, appRunning: result.appRunning, cdpRunning: result.cdpRunning, targetCount: result.targetCount,
+          reason: result.probeDetail?.slice(0, 300) };
+        if (result.ready) baiduNetdiskLogger("netdisk").info("百度网盘连接就绪", details);
+        else baiduNetdiskLogger("netdisk").warn("百度网盘连接检查未通过", details);
+      }
+      previous = state;
+      return rechecking
+        ? { ...result, rechecking, message: "网盘暂时没有响应，正在自动复查。已有下载可能仍在进行，请稍候。" }
+        : result;
+    }, 2_000) };
+  }
   return cachedStatus.read();
 }
 
@@ -930,12 +964,12 @@ async function controlDownloadTask(targetName: string, action: "pause" | "resume
 let pendingCdpStart: ReturnType<typeof startCdpOnce> | undefined;
 let pendingDiscovery: AbortController | undefined;
 
-function startCdp(restart: boolean) {
+function startCdp(restart: boolean, automatic = false) {
   // Startup, the connection dialog and external API share the same client.
   // Overlapping launches can otherwise terminate each other's new process.
   if (pendingCdpStart) return pendingCdpStart;
   pendingDiscovery = new AbortController();
-  pendingCdpStart = startCdpOnce(restart, pendingDiscovery.signal).finally(() => {
+  pendingCdpStart = startCdpOnce(restart, pendingDiscovery.signal, automatic).finally(() => {
     pendingCdpStart = undefined;
     pendingDiscovery = undefined;
     cachedStatus = undefined;
@@ -943,7 +977,7 @@ function startCdp(restart: boolean) {
   return pendingCdpStart;
 }
 
-async function startCdpOnce(restart: boolean, discoverySignal: AbortSignal) {
+async function startCdpOnce(restart: boolean, discoverySignal: AbortSignal, automatic: boolean) {
   const config = readConfig();
   const { startBaiduNetdiskCdp } = await importBaiduNetdiskRuntimePackage();
 
@@ -953,6 +987,7 @@ async function startCdpOnce(restart: boolean, discoverySignal: AbortSignal) {
     ...options,
     discoverySignal,
     restart,
+    automatic,
     // Keep the Mac client profile stable across task/run-data directory changes.
     launcherCacheDir: process.platform === "darwin" ? undefined : path.join(runPaths(baiduNetdiskRunDataDir()).cacheDir, "cdp-launchers"),
   });
@@ -986,8 +1021,10 @@ export async function ensureBaiduNetdiskCdpReadyOnStartup() {
 
   // A busy renderer can miss a component probe while its downloads continue.
   // Never terminate a client whose automation endpoint is already reachable.
-  if (currentStatus.cdpRunning) return { action: "recheck" as const, status: currentStatus };
-  const launchResult = await startCdp(currentStatus.appRunning);
+  if (currentStatus.probeIssue !== "refused" || currentStatus.rechecking) {
+    return { action: "recheck" as const, status: currentStatus };
+  }
+  const launchResult = await startCdp(currentStatus.appRunning, true);
 
   return {
     action: currentStatus.appRunning ? ("restart" as const) : ("start" as const),

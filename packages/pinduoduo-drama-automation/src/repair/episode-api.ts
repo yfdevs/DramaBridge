@@ -21,12 +21,12 @@ import { boundWorkNumber } from "./episode-number.js";
 import { episodeFileName } from "./episode-media.js";
 import { findWork, searchWorks, type WorkPage, type EpisodeSource } from "./episode-works.js";
 
-export async function listTopics(page: Page, uid: string, title?: string, cursor?: string) {
+export async function listTopics(page: Page, uid: string, title?: string, cursor?: string, includeOffline = false) {
   const response = await requestPinduoduoPageApi(page, "/mms/gaia/topic/list", {
     anchor_uid: uid,
     include_status: [0, 3, 1, 2],
     tab_type: 1,
-    need_show_offline: false,
+    need_show_offline: includeOffline,
     wait_online: false,
     page_context: cursor ?? null,
     ...(title ? { title } : {}),
@@ -58,13 +58,16 @@ export async function listTopics(page: Page, uid: string, title?: string, cursor
   };
 }
 export type CatalogItem = Awaited<ReturnType<typeof listTopics>>["results"][number];
+export function catalogAuditReason(item: CatalogItem) {
+  return [...new Set([item.tip, item.failure].filter((text): text is string => typeof text === "string" && !!text.trim()).map(text => text.trim()))].join("；") || undefined;
+}
 
-export async function exactTopics(page: Page, uid: string, title: string) {
+export async function exactTopics(page: Page, uid: string, title: string, includeOffline = false) {
   const results = new Map<string, CatalogItem>();
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
-    const data = await listTopics(page, uid, title.trim(), cursor);
+    const data = await listTopics(page, uid, title.trim(), cursor, includeOffline);
     for (const item of data.results) {
       if (item.title.trim() !== title.trim()) continue;
       if (results.has(item.topic)) throw Error("剧目目录分页重复，请刷新核对审核状态");
@@ -86,7 +89,7 @@ const detailSchema = repairTopicDetailSchema.shape.result.extend({
   short_play_charge_vo: z.object({ charge: z.unknown().optional() }).nullish(),
   schedule_time: z.unknown().optional(),
   highlight_list: z.array(z.unknown().optional()).nullish(),
-});
+}).passthrough();
 export async function readTopic(page: Page, uid: string, topic: string) {
   const response = await requestPinduoduoPageApi(page, "/mms/gaia/topic/query/detail", {
     anchor_uid: uid,
@@ -103,6 +106,21 @@ export async function readTopic(page: Page, uid: string, topic: string) {
   return { ...d, order };
 }
 export type Topic = Awaited<ReturnType<typeof readTopic>>;
+// The topic API sometimes hides names that the works API still exposes.
+// Enrich by exact video ID only; never use row order or a nearby episode.
+export async function readNamedTopic(page: Page, uid: string, topic: string): Promise<Topic> {
+  const detail = await readTopic(page, uid, topic);
+  if (detail.feed_list.every(feed => feed.desc?.trim())) return detail;
+  const works = new Map((await searchWorks(page, uid, detail.topic_title, 0)).map(work => [work.feedId, work]));
+  return { ...detail, feed_list: detail.feed_list.map(feed => {
+    if (feed.desc?.trim()) return feed;
+    const work = works.get(feed.feed_id);
+    const number = boundWorkNumber(detail.topic_title, work?.desc, work?.title);
+    if (!number) return feed;
+    const desc = [work?.desc, work?.title].find(name => boundWorkNumber(detail.topic_title, name, undefined) === number);
+    return { ...feed, desc: desc! };
+  }) };
+}
 export function createVideoLookup(page: Page, uid: string) {
   const pages = new Map<string, WorkPage>();
   return async (title: string, feed: EpisodeSource, refresh = false) => {
@@ -146,7 +164,7 @@ export async function audit(
       const number = boundWorkNumber(expected.title, fromUpload(work.desc), fromUpload(work.title));
       if (number !== expected.position) throw Error("补传回执与实际作品集号不匹配，需核对视频 ID");
       if (filter === 1 && work.memo?.trim()) throw Error("作品状态与审核提示冲突");
-      return { stage, note: work.memo ?? "" };
+      return { stage, note: work.memo?.trim() || (stage === "rejected" ? "作品管理未通过，平台未返回详细拒因，需剪辑复看后重新验收" : "") };
     }
   }
   throw Error("尚未查到补传作品，请稍后再查");

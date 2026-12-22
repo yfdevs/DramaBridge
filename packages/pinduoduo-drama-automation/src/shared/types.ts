@@ -175,6 +175,7 @@ export type ClaimedPinduoduoDramaTask = z.infer<typeof pinduoduoDramaClaimedTask
 export type PinduoduoDramaApiConfig = z.infer<typeof pinduoduoDramaApiConfigSchema>;
 
 export interface PinduoduoDramaBrowserOptions {
+  hidden?: boolean;
   userDataDir?: string;
   executablePath?: string;
   headless?: boolean;
@@ -228,6 +229,7 @@ export type PinduoduoDramaRuntimeStatus = {
 };
 
 export type PinduoduoDramaRuntimeOptions = {
+  keepBrowserOpen?: boolean;
   onUploadProgress?: (progress: PinduoduoUploadProgress | undefined) => void;
   accountPhone?: string;
   uploadRecords?: import("../storage/upload-store.js").PinduoduoUploadStore;

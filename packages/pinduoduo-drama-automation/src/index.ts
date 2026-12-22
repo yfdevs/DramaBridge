@@ -22,6 +22,7 @@ export {
   processRepairQueue,
 } from "./repair/episode-workflow.js";
 export { deleteRepairTask, recordEditPlan } from "./repair/episode-journal.js";
+export { cleanupCompletedDrama } from "./repair/cleanup.js";
 export * from "./repair/collector.js";
 export * from "./repair/drama-issues.js";
 export * from "./repair/video-editor.js";

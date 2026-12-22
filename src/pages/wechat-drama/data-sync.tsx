@@ -413,11 +413,11 @@ export function WechatDataSyncPage() {
                   const failureReason = record.failureReason?.trim() || importErrors || record.message || "未返回具体失败原因";
                   return (
                     <TableRow key={`${record.timestamp}-${index}`}>
-                      <TableCell className="max-w-48"><OverflowText>{record.accountName ?? "—"}</OverflowText></TableCell>
+                      <TableCell className="max-w-48"><OverflowText>{record.accountName ?? ""}</OverflowText></TableCell>
                       <TableCell className="whitespace-nowrap">
                         {tasks.find((task) => task.mode === record.mode)?.title ?? record.taskName ?? "数据同步"}
                       </TableCell>
-                      <TableCell className="text-muted-foreground">{record.targetDate ?? "—"}</TableCell>
+                      <TableCell className="text-muted-foreground">{record.targetDate ?? ""}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         <span className={`inline-flex items-center gap-1.5 ${hasFailure ? "text-destructive" : ""}`}>
                           {label}
@@ -430,20 +430,20 @@ export function WechatDataSyncPage() {
                         </span>
                       </TableCell>
                       <TableCell className="tabular-nums">
-                        {record.mode === "assistant-json" ? record.fetchedCount ?? "—"
-                          : record.dryRun ? "—" : counts?.successCount ?? counts?.savedCount ?? "—"}
+                        {record.mode === "assistant-json" ? record.fetchedCount ?? ""
+                          : record.dryRun ? "" : counts?.successCount ?? counts?.savedCount ?? ""}
                       </TableCell>
                       <TableCell className="tabular-nums">
-                        {record.mode === "assistant-json" ? record.totalCount ?? "—"
-                          : record.dryRun ? "—" : counts?.totalCount ?? counts?.receivedCount ?? "—"}
+                        {record.mode === "assistant-json" ? record.totalCount ?? ""
+                          : record.dryRun ? "" : counts?.totalCount ?? counts?.receivedCount ?? ""}
                       </TableCell>
                       <TableCell className={failed ? "tabular-nums text-destructive" : "tabular-nums"}>
-                        {record.dryRun || (counts?.failCount == null && (counts?.receivedCount == null || counts.savedCount == null)) ? "—" : failed}
+                        {record.dryRun || (counts?.failCount == null && (counts?.receivedCount == null || counts.savedCount == null)) ? "" : failed}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-xs tabular-nums">
                         {record.timestamp
                           ? new Date(record.timestamp).toLocaleString("zh-CN", { hour12: false })
-                          : "—"}
+                          : ""}
                       </TableCell>
                     </TableRow>
                   );

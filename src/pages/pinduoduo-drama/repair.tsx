@@ -36,23 +36,29 @@ import { OverflowText } from "@/components/ui/overflow-text";
 import { FolderOpenIcon, RefreshIcon, DownloadIcon, TrashIcon } from "@/components/ui/solar-icons";
 import { RepairGuide } from "./repair-guide";
 import { RepairAccounts } from "./repair-accounts";
+import { RepairBrowserButton } from "./repair-browser";
+import { RepairCleanupButton } from "./repair-cleanup";
 import { McpIcon } from "@/components/mcp-icon";
 import { toast } from "@/components/ui/notifications";
 import { WorkspaceActions, useWorkspacePageActive } from "@/components/workspace-toolbar";
 import {
   auditLabel,
   rebuildLabel,
+  repairIssue,
+  repairFailure,
+  episodeRanges,
   episodesService as api,
   type RepairDrama,
   type RepairEpisode,
   type RepairReview,
   type RepairWorkCheck,
+  type RepairWorkerState,
 } from "@/platforms/pinduoduo-drama/episodes";
 
 const stages: Record<string, string> = {
   queued: "待下载",
   downloaded: "待剪辑",
-  ready: "待交接",
+  ready: "已验收",
   pending_upload: "已交接",
   uploading: "上传中",
   upload_failed: "上传失败",
@@ -110,7 +116,7 @@ function DramaStage({ episodes, filter }: { episodes: RepairEpisode[]; filter: s
     if (stage) counts.set(stage, (counts.get(stage) ?? 0) + 1);
   }
   const primary = counts.has(filter) ? filter : stagePriority.find((stage) => counts.has(stage));
-  if (!primary) return <>—</>;
+  if (!primary) return <></>;
   if (counts.size === 1) return <Stage value={primary} />;
   return (
     <Tooltip>
@@ -162,19 +168,19 @@ function BatchStatus({ drama }: { drama: RepairDrama }) {
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs" role="status">
       <span className="shrink-0 tabular-nums">
-        本批已交接 {batch.handedOff} / {batch.total} 集
+        本批已就绪 {batch.handedOff} / {batch.total} 集
       </span>
       <span className="min-w-0 text-muted-foreground">
         {batch.ready ? (
           rebuild ? (
             "已交接齐，等待核对整剧素材"
           ) : (
-            "已交接齐，等待后台核对并批量补传"
+            "成片已齐，等待后台核对并自动批量上传"
           )
         ) : (
           <OverflowText>
-            {(failed ? "整剧暂停" : rebuild ? "全部交接后整剧重建" : "全部交接后统一补传") +
-              "，还需处理第 " +
+            {(failed ? "处理失败" : rebuild ? "全部交接后整剧重建" : "本剧处理完成后批量上传") +
+              "，待处理第 " +
               batch.waiting.join("、") +
               " 集"}
           </OverflowText>
@@ -194,6 +200,8 @@ export function PinduoduoRepairPage() {
   const [filter, setFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [worker, setWorker] = useState<RepairWorkerState>();
+  const serviceDisabled = !worker?.running;
   const [selected, select] = useState("");
   const [deleting, setDeleting] = useState<RepairDrama>();
   const [check, setCheck] = useState<RepairWorkCheck>();
@@ -201,6 +209,7 @@ export function PinduoduoRepairPage() {
   const [plan, setPlan] = useState<{ ep: RepairEpisode; choose: boolean; text: string }>();
   const [checkedStatuses, setCheckedStatuses] = useState<Record<string, number>>({});
   const [guide, setGuide] = useState(false);
+  const [rebuildConfirm, setRebuildConfirm] = useState(false);
   const [confirm, setConfirm] = useState<{
     ep: RepairEpisode;
     protocol?: RepairReview["protocol"];
@@ -209,9 +218,10 @@ export function PinduoduoRepairPage() {
   const load = useCallback(async () => {
     const id = ++loadId.current;
     try {
-      const result = await api.history();
+      const [result, service] = await Promise.all([api.history(), api.workerStatus()]);
       if (id !== loadId.current) return;
       setRows(result.rows);
+      setWorker(service);
       setError("");
     } catch (e) {
       if (id === loadId.current) setError(String(e));
@@ -306,12 +316,94 @@ export function PinduoduoRepairPage() {
   };
   const review = async (d: RepairDrama, ep: RepairEpisode) => {
     const result = await api.episode("review", d, ep);
-    if (result?.protocol) setConfirm({ ep, protocol: result.protocol });
-    else if (result) toast.info(result.note || stages[result.stage] || result.stage);
+    if (result?.protocol) {
+      toast.info("本集已过审，后台会等本剧全部修改集过审后统一替换");
+    } else if (result) toast.info(result.note || stages[result.stage] || result.stage);
+  };
+  const prepareAction = (d: RepairDrama) => {
+    if (serviceDisabled) { toast.info("请先启动改剧服务"); return; }
+    select(keyOf(d));
+    setCheck(undefined);
+    setRebuildConfirm(false);
+    void run("正在核对全剧审核和集号", async () => {
+      const fresh = await api.checkWorks(d);
+      setCheck(fresh);
+      if (fresh.auditStatus !== undefined)
+        setCheckedStatuses((prev) => ({ ...prev, [keyOf(d)]: fresh.auditStatus! }));
+      if (fresh.rebuildBlocked) throw Error(fresh.rebuildBlocked);
+      if (
+        fresh.unresolved.length ||
+        fresh.previouslyApproved.length ||
+        fresh.mismatches.length ||
+        fresh.duplicates.length ||
+        fresh.issues.some(
+          (ep) => !d.episodes.some((old) => old.feedId === ep.feedId || old.newId === ep.feedId),
+        )
+      )
+        throw Error("还有问题集或集号需要核对，请在详情中处理后重试");
+      if (fresh.auditStatus === 2) {
+        if (
+          !d.episodes.length ||
+          !d.episodes.every((ep) => ep.stage === "approved" && ep.sha && ep.newId && ep.declaration)
+        )
+          throw Error("请先完成全部问题集的成片验收和审核，再转入重建");
+        setRebuildConfirm(true);
+        return;
+      }
+      const pending = d.episodes.filter((ep) => ep.stage !== "replaced");
+      if (
+        !pending.length ||
+        pending.some(
+          (ep) => !["accepted", "review", "approved"].includes(ep.stage ?? "") || !ep.newId,
+        )
+      )
+        throw Error("请先完成全部问题集的补传，再一键替换");
+      const members = pending.map((ep) => ({
+        feedId: ep.feedId,
+        position: ep.position,
+        newId: ep.newId!,
+      }));
+      const result = await api.reviewBindings(d, members);
+      if (!result.protocol || !result.order) {
+        toast.info(
+          result.results
+            .filter((ep) => ep.stage !== "approved")
+            .map((ep) => `第 ${ep.position} 集：${ep.note || stages[ep.stage] || ep.stage}`)
+            .join("；") || "还有作品未通过审核",
+        );
+        return;
+      }
+      setBusy("正在批量替换并核对集序");
+      await api.replaceBatch(d, members, result.protocol, result.order);
+      toast.success("已替换并核对全部目标集");
+    });
+  };
+  const retryRebuild = (d: RepairDrama) => {
+    if (serviceDisabled) { toast.info("请先启动改剧服务"); return; }
+    const failed = d.episodes.find((ep) => ep.stage === "upload_failed");
+    if (!failed) return;
+    void run("正在恢复整剧重建", async () => {
+      await api.episode("retry", d, failed, undefined, true);
+      toast.success("已重新加入重建队列，将先核对已完成进度");
+    });
   };
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background font-workspace text-sm [&_[data-slot=button]]:text-xs">
       <WorkspaceActions label="改剧操作">
+        <span className="text-xs text-muted-foreground" role="status">
+          {worker?.running ? "改剧服务运行中" : worker?.busy ? "正在停止，等待当前任务完成" : "改剧服务未启动"}
+        </span>
+        <Button
+          variant={worker?.running ? "outline" : "default"}
+          size="sm"
+          className="h-7 min-w-20 px-3 text-xs"
+          disabled={!!busy || !worker || (!worker.running && worker.busy)}
+          onClick={() => void run("切换改剧服务", async () => {
+            setWorker(await (worker?.running ? api.stopWorker() : api.startWorker()));
+          })}
+        >
+          {worker?.running ? "停止服务" : "启动服务"}
+        </Button>
         <Button
           variant="outline"
           title="刷新"
@@ -332,10 +424,16 @@ export function PinduoduoRepairPage() {
           <span className="max-[1040px]:sr-only">改剧目录</span>
         </Button>
         <RepairAccounts />
+        <RepairBrowserButton accountKey={worker?.accountKey} />
         <Button size="sm" onClick={() => setGuide(true)}>
-          <McpIcon className="size-4" />用 AI 改剧
+          <McpIcon className="size-3.5" />用 AI 改剧
         </Button>
       </WorkspaceActions>
+      {serviceDisabled && (
+        <div role="status" className="shrink-0 border-b bg-muted/35 px-4 py-2 text-xs text-muted-foreground">
+          {worker?.busy ? "正在停止服务，等待当前任务完成。" : "改剧服务未启动。"}点击顶部「启动服务」后，才能核对作品、下载、交接、重试重建或替换。任务详情和本地文件仍可查看。
+        </div>
+      )}
       <header className="shrink-0 border-b px-4 py-2">
         <FilterToolbar label="改剧筛选">
           <FilterSearchField
@@ -406,21 +504,22 @@ export function PinduoduoRepairPage() {
             stickyActions
             containerClassName="h-full overscroll-contain"
             aria-label="改剧剧目列表"
-            className={`${compactTable} min-w-[1092px]`}
+            className={`${compactTable} min-w-[1440px]`}
           >
             <TableHeader>
               <TableRow>
-                <TableHead>剧名</TableHead>
-                <TableHead className="w-28">剧 ID</TableHead>
-                <TableHead className="w-28 @min-[1080px]:w-36">账号</TableHead>
-                <TableHead className="w-28 @min-[1080px]:w-40">改剧集号</TableHead>
-                <TableHead className="w-[84px]">原剧审核</TableHead>
-                <TableHead className="w-[78px]">处理方式</TableHead>
-                <TableHead className="w-20 text-right">改剧集数</TableHead>
+                <TableHead className="w-40">剧名</TableHead>
+                <TableHead className="w-28">原剧 ID</TableHead>
+                <TableHead className="w-24">账号</TableHead>
+                <TableHead className="w-[84px]">剧目审核</TableHead>
+                <TableHead className="w-20">处理方式</TableHead>
+                <TableHead className="w-16 text-right">问题集数</TableHead>
                 <TableHead className="w-16 text-right">已完成</TableHead>
-                <TableHead className="w-32 pl-4">处理状态</TableHead>
+                <TableHead className="w-28 pl-4">处理状态</TableHead>
+                <TableHead>失败原因</TableHead>
+                <TableHead>平台拒因</TableHead>
                 <TableHead className="w-28">最近更新</TableHead>
-                <TableHead className="w-[104px] text-right">操作</TableHead>
+                <TableHead className="w-[184px] text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -429,45 +528,47 @@ export function PinduoduoRepairPage() {
                   (e) => e.stage === "replaced" || e.stage === "rebuilt",
                 ).length;
                 const status = d.rebuild ? 2 : (checkedStatuses[keyOf(d)] ?? d.auditStatus);
+                const completed = done === d.episodes.length;
+                const liveAudit = completed ? d.dramaAuditStatus : status;
                 return (
                   <TableRow
                     key={keyOf(d)}
                     className="cursor-pointer"
                     onClick={() => select(keyOf(d))}
                   >
-                    <TableCell className="truncate font-medium">{d.title}</TableCell>
-                    <TableCell className="select-text truncate tabular-nums text-muted-foreground">
-                      {d.topic}
+                    <TableCell>
+                      <OverflowText className="font-medium">{d.title}</OverflowText>
                     </TableCell>
-                    <TableCell className="max-w-0 truncate text-muted-foreground">
-                      {d.accountName || d.uid}
+                    <TableCell className="select-text tabular-nums text-muted-foreground">
+                      <OverflowText>{d.topic}</OverflowText>
                     </TableCell>
-                    <TableCell className="max-w-0 truncate tabular-nums">
-                      {d.episodes.map((e) => e.position).join("、")}
+                    <TableCell className="text-muted-foreground">
+                      <OverflowText>{d.accountName}</OverflowText>
                     </TableCell>
                     <TableCell
-                      className={status === 2 ? "text-destructive" : "text-muted-foreground"}
+                      title={completed ? d.dramaAuditNote || "持续监听整部剧的审核状态" : undefined}
+                      className={liveAudit === 2 ? "text-destructive" : "text-muted-foreground"}
                     >
-                      {auditLabel(status)}
+                      {auditLabel(liveAudit)}
                     </TableCell>
-                    <TableCell>
-                      {status === 2
-                        ? "整剧重建"
-                        : auditLabel(status) === "待核对"
-                          ? "—"
-                          : "批量补传"}
-                    </TableCell>
+                    <TableCell>{status === 2 ? "整剧重建" : status === undefined ? "" : "批量补传"}</TableCell>
                     <TableCell className="text-right tabular-nums">{d.episodes.length}</TableCell>
                     <TableCell className="text-right tabular-nums">{done}</TableCell>
                     <TableCell className="pl-4">
-                      {d.rebuild ? (
-                        <OverflowText>{rebuildLabel(d)}</OverflowText>
+                      {d.activeAction === "discover_numbers" ? <Badge variant="outline">识别集号中</Badge> : d.rebuild ? (
+                        <OverflowText className={rebuildLabel(d) === "重建完成" ? "text-[#18794e] dark:text-[#71d3a4]" : undefined}>{rebuildLabel(d)}</OverflowText>
                       ) : (
                         <DramaStage episodes={d.episodes} filter={filter} />
                       )}
                     </TableCell>
+                    <TableCell className="select-text text-xs text-destructive">
+                      <OverflowText>{d.recoveryNote || repairFailure(d)}</OverflowText>
+                    </TableCell>
+                    <TableCell className="select-text text-xs text-destructive">
+                      <OverflowText>{d.dramaAuditReason}</OverflowText>
+                    </TableCell>
                     <TableCell className="text-muted-foreground tabular-nums">
-                      {new Date(d.updatedAt!).toLocaleString("zh-CN", {
+                      {new Date(d.updatedAt ?? d.createdAt!).toLocaleString("zh-CN", {
                         month: "2-digit",
                         day: "2-digit",
                         hour: "2-digit",
@@ -477,6 +578,33 @@ export function PinduoduoRepairPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-1">
+                        <RepairCleanupButton drama={d} disabled={!!busy} onDone={load} />
+                        {status === 2 && d.episodes.some((ep) => ep.stage === "upload_failed") && (
+                          <Button
+                            size="xs"
+                            disabled={!!busy || serviceDisabled}
+                            title={serviceDisabled ? "请先启动改剧服务" : "修复失败原因后，恢复同一重建任务"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              retryRebuild(d);
+                            }}
+                          >
+                            重试重建
+                          </Button>
+                        )}
+                        {!d.rebuild && d.episodes.some((ep) => ep.stage === "approved") && (
+                          <Button
+                            size="xs"
+                            disabled={!!busy || serviceDisabled}
+                            title={serviceDisabled ? "请先启动改剧服务" : undefined}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              prepareAction(d);
+                            }}
+                          >
+                            {status === 2 ? "整剧重建" : "一键替换"}
+                          </Button>
+                        )}
                         <Button
                           size="xs"
                           variant="outline"
@@ -625,6 +753,7 @@ export function PinduoduoRepairPage() {
             setCheck(undefined);
             setPlan(undefined);
             setConfirm(undefined);
+            setRebuildConfirm(false);
           }
         }}
       >
@@ -641,7 +770,7 @@ export function PinduoduoRepairPage() {
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!!busy || locked}
+                disabled={!!busy || locked || serviceDisabled}
                 onClick={() =>
                   void run("正在按作品名称核对集号", async () => {
                     const fresh = await api.checkWorks(current);
@@ -657,6 +786,28 @@ export function PinduoduoRepairPage() {
                 <RefreshIcon />
                 核对作品
               </Button>
+              <RepairBrowserButton accountKey={current.accountKey} />
+              <RepairCleanupButton drama={current} disabled={!!busy} onDone={load} />
+              {!!(check?.unresolved.length || current.batch?.hold?.includes("作品名称缺少明确集号")) && (
+                <Button size="sm" variant="outline" disabled={!!busy || locked || serviceDisabled}
+                  onClick={() => void run("正在下载母版并自动识别空白集号", async () => {
+                    const result = await api.identifyBlanks(current);
+                    if (result.matched || !result.total) await api.addIssues(current);
+                    setCheck(await api.checkWorks(current));
+                    toast.info(`已识别 ${result.matched} / ${result.total} 条空白作品。${result.matched ? "新识别的问题集已补入任务，需修改验收后才能上传。" : "仍无唯一对应结果，原剧已保留。"}`);
+                  })}
+                >自动识别空白集号</Button>
+              )}
+              {!current.rebuild && current.episodes.some((ep) => ep.stage === "approved") && (
+                <Button size="sm" disabled={!!busy || serviceDisabled} onClick={() => prepareAction(current)}>
+                  {rebuilding ? "整剧重建" : "一键替换"}
+                </Button>
+              )}
+              {rebuilding && current.episodes.some((ep) => ep.stage === "upload_failed") && (
+                <Button size="sm" disabled={!!busy || serviceDisabled} onClick={() => retryRebuild(current)}>
+                  重试重建
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -667,7 +818,7 @@ export function PinduoduoRepairPage() {
               </Button>
               {!locked && downloadable.length > 0 && (
                 <Button
-                  disabled={!!busy}
+                  disabled={!!busy || serviceDisabled}
                   size="sm"
                   onClick={() =>
                     void run("正在下载原片", () =>
@@ -683,7 +834,29 @@ export function PinduoduoRepairPage() {
                 </Button>
               )}
             </div>
+            <div className="text-xs text-muted-foreground">改剧集号：<span className="select-text tabular-nums">{episodeRanges(current.episodes.map(ep => ep.position)).join("、")}</span></div>
+            {current.cleanedAt && <p className="text-xs text-muted-foreground">上次素材清理：{new Date(current.cleanedAt).toLocaleString("zh-CN", { hour12: false })}</p>}
+            {current.numberCheckNote && <p className="text-xs text-muted-foreground">自动识别：{current.numberCheckNote}</p>}
+            {current.recoveryNote && <p role="status" className="select-text text-xs text-muted-foreground">自动恢复：{current.recoveryNote}</p>}
+            {serviceDisabled && <p role="status" className="text-xs text-muted-foreground">服务未启动，处理按钮已禁用。请关闭详情并点击顶部「启动服务」。</p>}
+            {!!repairIssue(current) && (
+              <div role="status" className="select-text rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+                失败原因 / 平台提示：{repairIssue(current)}
+              </div>
+            )}
             {rebuilding && <RebuildStatus drama={current} />}
+            {current.episodes.every((ep) => ["replaced", "rebuilt"].includes(ep.stage ?? "")) && (
+              <div role="status" className="text-xs text-muted-foreground">
+                {current.rebuild ? "新剧" : "整剧"} ID{" "}
+                {current.dramaAuditTopic || current.rebuild?.newTopic || current.topic}
+                {" · 审核"}
+                {auditLabel(current.dramaAuditStatus)}
+                {worker?.running ? " · 后台每 10 分钟查审" : " · 服务停止，暂不查审"}
+                {current.dramaAuditNote && (
+                  <span className="ml-2 text-destructive">{current.dramaAuditNote}</span>
+                )}
+              </div>
+            )}
             <BatchStatus drama={{ ...current, mode: rebuilding ? "rebuild" : current.mode }} />
             {check && (
               <div className="flex flex-wrap items-center gap-2 text-xs" role="status">
@@ -693,13 +866,17 @@ export function PinduoduoRepairPage() {
                 {check.rebuildBlocked && (
                   <span className="text-destructive">{check.rebuildBlocked}</span>
                 )}
+                {check.dramaAuditReason && <span className="select-text text-destructive">平台审核提示：{check.dramaAuditReason}</span>}
                 {canReuse && (
                   <ReuseApprovedDialog
                     drama={current}
-                    busy={!!busy}
+                    busy={!!busy || serviceDisabled}
+                    open={rebuildConfirm}
+                    onOpenChange={setRebuildConfirm}
                     submit={() =>
                       void run("核对成片版本并交接", async () => {
                         await api.queueRebuild(current);
+                        setRebuildConfirm(false);
                         setCheck(undefined);
                         toast.success("已交给后台进行整剧重建");
                       })
@@ -724,7 +901,7 @@ export function PinduoduoRepairPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!!busy}
+                      disabled={!!busy || serviceDisabled}
                       onClick={() =>
                         void run("正在补齐问题集", async () => {
                           const result = await api.addIssues(current);
@@ -780,7 +957,7 @@ export function PinduoduoRepairPage() {
                       {ep.displayPosition ? "第 " + ep.displayPosition + " 集" : "待核"}
                     </TableCell>
                     <TableCell className="select-text">
-                      {ep.desc ? <OverflowText>{ep.desc}</OverflowText> : "—"}
+                      {ep.desc ? <OverflowText>{ep.desc}</OverflowText> : ""}
                     </TableCell>
                     <TableCell>
                       <Stage value={ep.stage!} />
@@ -817,7 +994,7 @@ export function PinduoduoRepairPage() {
                     </TableCell>
                     {showNotes && (
                       <TableCell className="select-text text-muted-foreground">
-                        {ep.note ? <OverflowText>{ep.note}</OverflowText> : "—"}
+                        {ep.note ? <OverflowText>{ep.note}</OverflowText> : ""}
                       </TableCell>
                     )}
                     <TableCell className="select-text font-mono text-[11px] tabular-nums text-muted-foreground">
@@ -827,11 +1004,11 @@ export function PinduoduoRepairPage() {
                     </TableCell>
                     <TableCell className="select-text font-mono text-[11px] tabular-nums text-muted-foreground">
                       <OverflowText dir="rtl" className="text-left">
-                        {ep.newId || "—"}
+                        {ep.newId || ""}
                       </OverflowText>
                     </TableCell>
                     <TableCell>
-                      <div className="flex justify-end gap-1.5 empty:after:text-muted-foreground empty:after:content-['—']">
+                      <div className="flex justify-end gap-1.5">
                         {ep.warning ? (
                           <span className="text-xs text-destructive">需核对原视频</span>
                         ) : (
@@ -839,7 +1016,7 @@ export function PinduoduoRepairPage() {
                             {!locked &&
                               ["queued", "downloaded", "rejected"].includes(ep.stage!) && (
                                 <Button
-                                  disabled={!!busy}
+                                  disabled={!!busy || serviceDisabled}
                                   size="sm"
                                   variant="outline"
                                   onClick={() =>
@@ -860,7 +1037,7 @@ export function PinduoduoRepairPage() {
                                 "upload_failed",
                               ].includes(ep.stage!) && (
                                 <Button
-                                  disabled={!!busy}
+                                  disabled={!!busy || serviceDisabled}
                                   variant="outline"
                                   size="sm"
                                   onClick={() => setPlan({ ep, choose: true, text: "" })}
@@ -870,7 +1047,7 @@ export function PinduoduoRepairPage() {
                               )}
                             {(ep.stage === "ready" || ep.stage === "upload_failed") && (
                               <Button
-                                disabled={!!busy || !!check?.rebuildBlocked}
+                                disabled={!!busy || serviceDisabled || !!check?.rebuildBlocked}
                                 size="sm"
                                 onClick={() =>
                                   ep.stage === "ready" && !ep.editPlan
@@ -890,13 +1067,15 @@ export function PinduoduoRepairPage() {
                             {!rebuilding &&
                               ["accepted", "review", "approved"].includes(ep.stage!) && (
                                 <Button
-                                  disabled={!!busy}
+                                  disabled={!!busy || serviceDisabled}
                                   size="sm"
                                   onClick={() =>
-                                    void run("正在复查审核", () => review(current, ep))
+                                    ep.stage === "approved"
+                                      ? prepareAction(current)
+                                      : void run("正在复查审核", () => review(current, ep))
                                   }
                                 >
-                                  {ep.stage === "approved" ? "核对替换" : "查询审核"}
+                                  {ep.stage === "approved" ? "整剧替换" : "查询审核"}
                                 </Button>
                               )}
                           </>
@@ -948,7 +1127,9 @@ export function PinduoduoRepairPage() {
               <p className="text-xs text-muted-foreground">
                 {plan.choose
                   ? "请填写这版成片的实际改动，再选择视频进行验收。"
-                  : "仅更新当前成片的记录，不会重新剪辑或上传。"}{" "}
+                  : plan.ep.stage === "ready"
+                    ? "保存方案后，已验收成片会由后台自动交接上传。"
+                    : "仅更新当前成片的记录，不会重新剪辑或上传。"}{" "}
                 {plan.text.length} / 2000
               </p>
             </div>
@@ -958,7 +1139,7 @@ export function PinduoduoRepairPage() {
               </Button>
               <Button
                 disabled={
-                  !!busy ||
+                  !!busy || (plan.choose && serviceDisabled) ||
                   !plan.text.trim() ||
                   (!plan.choose && plan.text.trim() === plan.ep.editPlan)
                 }
@@ -1066,7 +1247,7 @@ export function PinduoduoRepairPage() {
               </Button>
               <Button
                 variant={!confirm.protocol && rebuilding && !locked ? "destructive" : "default"}
-                disabled={!!busy || (!confirm.protocol && !!check?.rebuildBlocked)}
+                disabled={!!busy || serviceDisabled || (!confirm.protocol && !!check?.rebuildBlocked)}
                 onClick={() => {
                   setConfirm(undefined);
                   void run(confirm.protocol ? "正在替换并核对集序" : "正在加入上传队列", () =>

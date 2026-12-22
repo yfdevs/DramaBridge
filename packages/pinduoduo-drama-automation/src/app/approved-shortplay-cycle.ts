@@ -16,6 +16,7 @@ import { preparePinduoduoResolutionRepair } from "./video-resolution-repair.js";
 import { pinduoduoTaskPollIntervalMs } from "../shared/polling.js";
 import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL } from "../shared/constants.js";
 import { resolvePinduoduoCreator } from "./creator-account.js";
+import { assertPinduoduoPublishAllowed, readPinduoduoPublishBlocker } from "./publish-blocker.js";
 import { createPinduoduoUploadManifest, reconcilePinduoduoLegacyCheckpoint } from "./upload-manifest.js";
 import type { PinduoduoUploadStore } from "../storage/upload-store.js";
 import { pinduoduoUploadRecordKey } from "../storage/pinduoduo-upload-records-types.js";
@@ -202,14 +203,20 @@ export async function preparePinduoduoUploadCards(
   files: string[],
   declarations: number | readonly number[] = 1,
 ) {
+  await assertPinduoduoPublishAllowed(page);
   const choices = typeof declarations === "number" ? files.map(() => declarations) : declarations;
   if (choices.length !== files.length || choices.some(choice => ![1, 2, 3, 4].includes(choice))) {
     throw Error("视频与内容声明不匹配，已停止上传");
   }
-  await page.locator(VIDEO_UPLOAD_INPUT_SELECTOR).setInputFiles(files);
-  await page.locator("p", { hasText: "文件名：" }).first().waitFor({ state: "visible", timeout: 30_000 });
-  await ensureVideoDescriptions(page, files);
-  await applyPinduoduoDeclarations(page, files, choices);
+  try {
+    await page.locator(VIDEO_UPLOAD_INPUT_SELECTOR).setInputFiles(files);
+    await page.locator("p", { hasText: "文件名：" }).first().waitFor({ state: "visible", timeout: 30_000 });
+    await ensureVideoDescriptions(page, files);
+    await applyPinduoduoDeclarations(page, files, choices);
+  } catch (error) {
+    await assertPinduoduoPublishAllowed(page);
+    throw error;
+  }
 }
 
 export async function applyPinduoduoDeclarations(page: Page, files: string[], choices: readonly number[]) {
@@ -266,6 +273,8 @@ export type PinduoduoUploadRecovery = {
 };
 
 export async function readPlatformUploadFailure(page: Page, files: string[]): Promise<UploadVerification> {
+  const blocker = await readPinduoduoPublishBlocker(page);
+  if (blocker) return { rejected: true, reasons: [blocker], failedFiles: files.map(file => ({ file, reasons: [blocker] })) };
   const failedFiles: PinduoduoFailedVideo[] = [];
   for (const file of files) {
     // The filename and upload status share this parent on the actual publish page.

@@ -27,6 +27,11 @@ import {
   rebuildFailedDrama,
 } from "./rebuild.js";
 import { readRebuild, startedDeletion } from "./rebuild-log.js";
+import { discoverBlankEpisodes } from "./blank-episodes.js";
+import { recoverRepairTask } from "./recovery.js";
+import { detailAuditAlerts, coverAuditIssue } from "./audit-alerts.js";
+import { openCoverEditor } from "./cover-editor.js";
+import { repairDramaCover, type CoverGenerator } from "./cover-repair.js";
 import type { RebuildResources } from "./rebuild-media.js";
 import { PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import {
@@ -38,6 +43,7 @@ import {
 } from "./episode-media.js";
 import {
   listTopics,
+  catalogAuditReason,
   exactTopics,
   readTopic,
   createVideoLookup,
@@ -144,6 +150,11 @@ const schema = z.discriminatedUnion("action", [
     title: z.string().trim().max(160).optional(),
   }),
   z.object({ action: z.literal("get"), ...task, includeBindings: z.boolean().optional() }),
+  z.object({ action: z.literal("review_drama"), ...task }),
+  z.object({ action: z.literal("discover_numbers"), ...task }),
+  z.object({ action: z.literal("recover_task"), ...task }),
+  z.object({ action: z.literal("inspect_cover"), ...task }),
+  z.object({ action: z.literal("repair_cover"), ...task }),
   z.object({
     action: z.literal("create"),
     ...task,
@@ -190,6 +201,7 @@ type Options = RebuildResources & {
   accountKey: string;
   outputRoot: string;
   checkAccount: () => Promise<void>;
+  generateCover?: CoverGenerator;
 };
 
 type NextRequest = Extract<z.infer<typeof schema>, { action: "next" }>;
@@ -460,6 +472,7 @@ async function prepareEdition(
     position,
     title: record.title,
     auditStatus: record.auditStatus,
+    dramaAuditReason: record.dramaAuditReason,
     // Approval to remove a failed drama belongs to the handed-off edit only.
     allowRebuild: false,
     priorReceipt: record.priorReceipt,
@@ -522,7 +535,8 @@ export async function runEpisodeCommand(
     const local = await localEpisode(options, input, selectedFile);
     if (local) return local;
   }
-  const browser = await acquirePinduoduoAccountBrowser(options.userDataDir, options, 10 * 60_000);
+  // Keep the browser beyond the ten-minute audit interval so polling can reuse it.
+  const browser = await acquirePinduoduoAccountBrowser(options.userDataDir, options, options.keepBrowserOpen ? -1 : 30 * 60_000);
   return runEpisodeInBrowser(browser, options, input, selectedFile);
 }
 
@@ -537,6 +551,7 @@ export async function runEpisodeInBrowser(
 ): Promise<Record<string, unknown>> {
   const { context } = browser;
   let page: Page | undefined, retain: Page | undefined;
+  let dramaAuditReason: string | undefined;
   const uploadPages: Page[] = [];
   try {
     const idle = idleRepairPages.get(context);
@@ -560,15 +575,21 @@ export async function runEpisodeInBrowser(
       throw Error("配置达人已变化，请重新选择账号");
     const verify = async () => {
       await options.checkAccount();
-      if (String((await resolvePinduoduoCreator(context, options)).anchor_uid) !== uid)
+      if (String((await resolvePinduoduoCreator(context, options, page)).anchor_uid) !== uid)
         throw Error("当前登录达人发生变化");
     };
     const creatorPage = ["review", "replace", "list"].includes(request.action)
       ? "shortplayManage"
       : "manage";
-    await page.goto(PINDUODUO_MCN_ORIGIN + "/home/creator/" + creatorPage + "?uid=" + uid, {
-      waitUntil: "load",
-    });
+    // Read endpoints share the signed client. Stay on the current creator page
+    // instead of bouncing between works and short-play management for every query.
+    const current = new URL(page.url());
+    if (current.origin !== PINDUODUO_MCN_ORIGIN ||
+        !current.pathname.startsWith("/home/creator/") ||
+        current.searchParams.getAll("uid").length !== 1 || current.searchParams.get("uid") !== uid)
+      await page.goto(PINDUODUO_MCN_ORIGIN + "/home/creator/" + creatorPage + "?uid=" + uid, {
+        waitUntil: "load",
+      });
     const input =
       request.action === "next" ? await pickRepair(page, options, uid, request.target) : request;
     if (input.action === "empty")
@@ -626,10 +647,58 @@ export async function runEpisodeInBrowser(
     const dir = join(options.outputRoot, hash.parse(options.accountKey), uid, topic);
     const journal = join(dir, "history.jsonl");
     const records = await episodeRecords(journal);
+    if (input.action === "inspect_cover" || input.action === "repair_cover") {
+      const checkpoint = await readRebuild(dir);
+      if (startedDeletion(checkpoint) && checkpoint?.phase !== "done") throw Error("重建尚未完成，暂不修改封面");
+      const target = checkpoint?.newTopic ?? topic;
+      const detail = await readTopic(page, uid, target);
+      if (records.size && [...records.values()].some(ep => ep.title !== detail.topic_title)) throw Error("封面任务剧名已变化");
+      await verify();
+      if (input.action === "repair_cover") return await repairDramaCover({
+        page, uid, dir, journal, detail, verify, generate: options.generateCover,
+      });
+      const editor = await openCoverEditor(page, uid, target, detail.topic_title);
+      const alerts = [...new Set([...detailAuditAlerts(detail), ...editor.alerts])];
+      const issue = coverAuditIssue(alerts);
+      await appendEntries(journal, [...records.values()].map(ep => ({ ...ep,
+        coverIssue: issue, coverCheckedAt: Date.now(), coverNote: undefined,
+        dramaAuditReason: alerts.join("；") || ep.dramaAuditReason,
+      })));
+      return { uid, topic: target, title: detail.topic_title, auditAlerts: alerts, coverIssue: issue };
+    }
+    if (input.action === "review_drama") {
+      const entries = [...records.values()];
+      if (!entries.length || !entries.every((ep) => ["replaced", "rebuilt"].includes(ep.stage)))
+        throw Error("本剧尚未完成替换或重建");
+      const rebuild = await readRebuild(dir);
+      const auditTopic = rebuild
+        ? rebuild.phase === "done"
+          ? rebuild.newTopic
+          : undefined
+        : topic;
+      if (!auditTopic) throw Error("重建尚未完成，无法核对新剧审核");
+      await verify();
+      const catalog = (await exactTopics(page, uid, entries[0]!.title)).get(auditTopic);
+      if (!catalog || auditInfo(catalog.status).mode === "unknown")
+        throw Error("未找到目标剧的审核状态，请核对平台结果");
+      const update = {
+        dramaAuditTopic: auditTopic,
+        dramaAuditStatus: catalog.status,
+        dramaAuditCheckedAt: Date.now(),
+        dramaAuditNote: undefined,
+        dramaAuditReason: catalogAuditReason(catalog),
+      };
+      await appendEntries(
+        journal,
+        entries.map((ep) => ({ ...ep, ...update })),
+      );
+      return update;
+    }
     async function save(item: Entry) {
       await mkdir(dir, { recursive: true });
       const saved = {
         reason: records.get(item.feedId)?.reason,
+        dramaAuditReason: records.get(item.feedId)?.dramaAuditReason,
         ...item,
         accountName: options.accountProfileName,
       };
@@ -643,6 +712,28 @@ export async function runEpisodeInBrowser(
       return await episodeStatus(dir, found);
     }
     if (input.action === "reconcile") return await reconcileBatch(page, uid, journal, input.time);
+    if (input.action === "recover_task") return await recoverRepairTask({
+      page, root: options.outputRoot, accountKey: options.accountKey, uid, topic, verify,
+      readLive: () => readDrama(page!, uid, topic, options),
+      identifyBlanks: drama => discoverBlankEpisodes(page!, uid, dir, drama, options,
+        () => readDrama(page!, uid, topic, options), verify, true),
+    });
+    if (input.action === "review_bindings" && [...records.values()].some(ep => ep.stage === "replacing")) {
+      const replacing = [...records.values()].filter(ep => ep.stage === "replacing");
+      if (input.members.length !== replacing.length || input.members.some(member =>
+        !replacing.some(ep => ep.feedId === member.feedId && ep.position === member.position && ep.newId === member.newId)))
+        throw Error("待核对替换回执与原请求不一致");
+      // Reviewing an uncertain edit is read-only on the platform. Reconcile its
+      // durable intent instead of rejecting it forever because it is replacing.
+      const result = await recoverRepairTask({
+        page, root: options.outputRoot, accountKey: options.accountKey, uid, topic, verify,
+        readLive: () => readDrama(page!, uid, topic, options),
+        identifyBlanks: async () => { throw Error("替换回执核对不允许重新补号"); },
+      });
+      return { uid, topic, ...result, results: [...(await episodeRecords(journal)).values()]
+        .filter(ep => input.members.some(member => member.feedId === ep.feedId))
+        .map(({ feedId, position, newId, stage, note }) => ({ feedId, position, newId, stage, note })) };
+    }
     if (input.action === "upload") {
       const livePage = page;
       const readLive = () => readDrama(livePage, uid, topic, options);
@@ -664,6 +755,7 @@ export async function runEpisodeInBrowser(
         },
       };
       const original = startedDeletion(previous) ? undefined : await readLive();
+      dramaAuditReason = original && catalogAuditReason(original.catalog);
       if (
         (!original || original.catalog.status === 2) &&
         input.batch.some((ep) => records.get(ep.feedId)?.allowRebuild !== true)
@@ -771,7 +863,7 @@ export async function runEpisodeInBrowser(
         row.unbound,
       );
       retain = page;
-      await save({ ...updated, stage: "replacing" });
+      await save({ ...updated, stage: "replacing", replacementTargetOrder: order });
       await editTopic(page, uid, live, order, protocol.version, protocol.ids);
       const result = await save({
         ...updated,
@@ -783,6 +875,24 @@ export async function runEpisodeInBrowser(
     }
 
     const d = input.action === "next" ? input.detail : await readDrama(page, uid, topic, options);
+    if (input.action === "discover_numbers") {
+      if (startedDeletion(await readRebuild(dir))) throw Error("原剧已进入删除或重建流程，禁止重新补号，请先核对历史进度");
+      await verify();
+      let note = "自动识别未完成";
+      let pending = false;
+      try {
+        const result = await discoverBlankEpisodes(page, uid, dir, d, options, () => readDrama(page!, uid, topic, options), verify);
+        pending = result.matched > 0 || !result.total;
+        note = `自动识别 ${result.matched} / ${result.total} 条。` + result.results.filter(row => row.reason).slice(0, 3).map(row => `${row.feedId}：${row.reason}`).join("；");
+        return result;
+      } catch (error) {
+        note = "自动识别未完成：" + (error instanceof Error ? error.message : String(error));
+        throw error;
+      } finally {
+        const current = await episodeRecords(journal);
+        await appendEntries(journal, [...current.values()].map(ep => ({ ...ep, numberCheckAt: Date.now(), numberCheckPending: pending, numberCheckNote: note.slice(0, 1000) })));
+      }
+    }
     if (input.action === "verify_uploads") {
       await verify();
       return await checkUploadedVideos(page, uid, dir, d, records, input.members);
@@ -872,7 +982,7 @@ export async function runEpisodeInBrowser(
       retain = page;
       await appendEntries(
         journal,
-        approved.map((r) => ({ ...r, stage: "replacing" })),
+        approved.map((r) => ({ ...r, stage: "replacing", replacementTargetOrder: order })),
       );
       await editTopic(page, uid, live, order, protocol.version, protocol.ids);
       const saved = approved.map((r) => ({
@@ -926,6 +1036,13 @@ export async function runEpisodeInBrowser(
         desc: ep.desc,
       }));
     if (input.action === "get") {
+      const editor = input.includeBindings ? await openCoverEditor(page, uid, topic, d.topic_title) : undefined;
+      const auditAlerts = [...new Set([catalogAuditReason(d.catalog), ...detailAuditAlerts(d), ...(editor?.alerts ?? [])].filter((value): value is string => !!value))];
+      const reason = auditAlerts.join("；") || undefined;
+      const changed = [...records.values()].filter(ep => ep.dramaAuditReason !== reason || !!editor);
+      if (changed.length) await appendEntries(journal, changed.map(ep => ({ ...ep, dramaAuditReason: reason,
+        ...(editor ? { coverIssue: coverAuditIssue(auditAlerts), coverCheckedAt: Date.now(), coverNote: undefined } : {}),
+      })));
       let rebuildBlocked: string | undefined;
       if (routing.mode === "rebuild") {
         try {
@@ -940,6 +1057,9 @@ export async function runEpisodeInBrowser(
         title: d.topic_title,
         count: d.count,
         ...routing,
+        dramaAuditReason: reason,
+        auditAlerts,
+        coverIssue: coverAuditIssue(auditAlerts),
         episodes,
         issues: episodes.filter((e) => e.issue),
         unresolved,
@@ -985,9 +1105,9 @@ export async function runEpisodeInBrowser(
         if (
           old &&
           (needsEdit(old) || old.stage === "pending_upload" || old.stage === "upload_failed") &&
-          (old.hold !== hold || old.auditStatus !== d.catalog.status)
+          (old.hold !== hold || old.auditStatus !== d.catalog.status || old.numberCheckPending)
         ) {
-          const checked = { ...old, hold, auditStatus: d.catalog.status };
+          const checked = { ...old, hold, auditStatus: d.catalog.status, numberCheckPending: false };
           queuedEntries.push(checked);
           records.set(ep.feedId, checked);
         }
@@ -1002,6 +1122,7 @@ export async function runEpisodeInBrowser(
         order: d.order,
         count: d.count,
         auditStatus: d.catalog.status,
+        dramaAuditReason: catalogAuditReason(d.catalog),
         title: d.topic_title,
         desc: ep.desc,
         unbound: ep.unbound,
@@ -1137,6 +1258,9 @@ export async function runEpisodeInBrowser(
         results,
       };
     return { folder: dir, ...routing, results, unresolved, mismatches };
+  } catch (error) {
+    if (dramaAuditReason && error instanceof Error) Object.assign(error, { dramaAuditReason });
+    throw error;
   } finally {
     if (
       page &&

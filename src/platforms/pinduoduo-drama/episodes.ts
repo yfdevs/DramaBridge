@@ -7,6 +7,9 @@ export type RepairAccount = {
   state: CollectionLoginState;
   active: boolean;
 };
+export type RepairWorkerState = { running: boolean; busy: boolean; accountKey?: string };
+export type RepairBrowserState = { supported: boolean; running: boolean; visible: boolean; headless: boolean };
+export type RepairCleanupPreview = { preview: true; title: string; revision: string; bytes: number; count: number; files: { path: string; bytes: number }[]; omitted: number; retained: string };
 export type RepairEpisode = {
   position: number;
   feedId: string;
@@ -26,6 +29,19 @@ export type RepairEpisode = {
 };
 type RepairRoute = { auditStatus?: number; mode?: "rebuild" | "supplement" | "unknown" };
 export type RepairDrama = RepairRoute & {
+  recoveryState?: "waiting" | "resumed" | "editing" | "confirmed";
+  recoveryNote?: string;
+  recoveryIssues?: { feedId: string; position: number; topic: string; reason: string }[];
+  dramaAuditStatus?: number;
+  dramaAuditTopic?: string;
+  dramaAuditCheckedAt?: number;
+  dramaAuditNote?: string;
+  dramaAuditReason?: string;
+  numberCheckAt?: number;
+  numberCheckNote?: string;
+  activeAction?: string;
+  cleanedAt?: number;
+  cleanedBytes?: number;
   revision: string;
   deleteBlocked?: string;
   rebuild?: {
@@ -44,6 +60,7 @@ export type RepairDrama = RepairRoute & {
   title: string;
   count: number;
   updatedAt?: number;
+  createdAt?: number;
   batch?: { total: number; handedOff: number; waiting: number[]; ready: boolean; hold?: string };
   episodes: RepairEpisode[];
 };
@@ -71,12 +88,20 @@ export function auditLabel(status?: number) {
 export function rebuildLabel(drama: RepairDrama) {
   const job = drama.rebuild;
   if (!job) return "";
-  if (drama.episodes.some((ep) => ep.stage === "upload_failed")) return "重建暂停";
+  if (drama.recoveryState === "editing") return "待剪辑复看";
+  if (drama.recoveryState === "waiting") return "自动核对中";
+  if (drama.episodes.some((ep) => ep.stage === "upload_failed")) {
+    if (job.phase === "deleting") return "删除结果待核对";
+    if (job.phase === "creating") return "建剧结果待核对";
+    if (job.phase === "publishing" && !job.awaitingBinding) return "发布结果待核对";
+    return "重建失败";
+  }
   if (job.awaitingBinding) return "等待绑定同步";
   return phases[job.phase] ?? "整剧重建";
 }
 
 export type RepairWorkCheck = RepairRoute & {
+  dramaAuditReason?: string;
   rebuildBlocked?: string;
   count: number;
   episodes: RepairEpisode[];
@@ -87,12 +112,43 @@ export type RepairWorkCheck = RepairRoute & {
   duplicates: number[];
 };
 
+export function repairFailure(drama: RepairDrama) {
+  return [...new Set([
+    ...drama.episodes.filter(ep => ["upload_failed", "rejected", "sending", "replacing"].includes(ep.stage ?? "")).map(ep => ep.note),
+    drama.batch?.hold,
+    drama.batch?.hold ? drama.numberCheckNote : undefined,
+    drama.dramaAuditNote,
+  ].filter((note): note is string => !!note?.trim()))].join("；");
+}
+
+export function repairIssue(drama: RepairDrama) {
+  return [...new Set([repairFailure(drama), drama.dramaAuditReason].filter(Boolean))].join("；");
+}
+
+export function episodeRanges(positions: number[]) {
+  const numbers = [...new Set(positions.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  const ranges: string[] = [];
+  for (let i = 0; i < numbers.length; i++) {
+    const start = numbers[i]!;
+    let end = start;
+    while (numbers[i + 1] === end + 1) end = numbers[++i]!;
+    ranges.push(start === end ? String(start) : `${start}–${end}`);
+  }
+  return ranges;
+}
+
 type Protocol = {
   version: string;
   ids: number[];
   items: { protocolId: number; protocolName: string; contentUrl: string }[];
 };
 export type RepairReview = { stage: string; protocol?: Protocol; note?: string };
+export type RepairBindingMember = { feedId: string; position: number; newId: string };
+export type RepairBindingReview = {
+  results: (RepairBindingMember & { stage: string; note?: string })[];
+  protocol?: Protocol;
+  order?: string[];
+};
 export const target = (drama: RepairDrama) => ({
   accountKey: drama.accountKey,
   uid: drama.uid,
@@ -106,6 +162,13 @@ async function invoke<T>(action: string, params: Record<string, unknown> = {}): 
   }) as Promise<T>;
 }
 export const episodesService = {
+  browserVisibility: (accountKey: string, visible?: boolean) => invoke<RepairBrowserState>("browser_visibility", { accountKey, ...(visible === undefined ? {} : { visible }) }),
+  cleanupPreview: (drama: RepairDrama) => invoke<RepairCleanupPreview>("cleanup_completed", target(drama)),
+  cleanup: (drama: RepairDrama, revision: string) => invoke<{ cleaned: boolean; bytes: number; count: number; errors: string[] }>("cleanup_completed", { ...target(drama), revision, confirmed: true }),
+  identifyBlanks: (drama: RepairDrama) => invoke<{ matched: number; total: number; results: { feedId: string; position?: number; state: string; reason?: string }[] }>("discover_numbers", target(drama)),
+  workerStatus: () => invoke<RepairWorkerState>("worker_status"),
+  startWorker: () => invoke<RepairWorkerState>("worker_start"),
+  stopWorker: () => invoke<RepairWorkerState>("worker_stop"),
   accounts: (statusOnly = false) => invoke<RepairAccount[]>("repair-accounts", { statusOnly }),
   login: (accountKey: string) => invoke("login", { accountKey }),
   checkLogin: (accountKey: string) =>
@@ -121,6 +184,22 @@ export const episodesService = {
   open: (drama?: RepairDrama) => invoke<void>("open", drama ? target(drama) : {}),
 
   checkWorks: (drama: RepairDrama) => invoke<RepairWorkCheck>("get", target(drama)),
+  reviewBindings: (drama: RepairDrama, members: RepairBindingMember[]) =>
+    invoke<RepairBindingReview>("review_bindings", { ...target(drama), members }),
+  replaceBatch: (
+    drama: RepairDrama,
+    members: RepairBindingMember[],
+    protocol: Protocol,
+    order: string[],
+  ) =>
+    invoke("replace_batch", {
+      ...target(drama),
+      members,
+      order,
+      version: protocol.version,
+      ids: protocol.ids,
+      agreed: true,
+    }),
   addIssues: (drama: RepairDrama) => invoke<{ added: number[] }>("create", target(drama)),
   download: (drama: RepairDrama, positions: number[]) =>
     invoke("download", { ...target(drama), positions }),

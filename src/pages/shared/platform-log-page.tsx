@@ -193,11 +193,11 @@ const LogRow = memo(function LogRow({
       </time>
       <Level entry={entry} />
       <span className="log-source" title={entry.scope}>
-        <Highlight text={sourceLabel(entry.scope, entry.platform) || "—"} query={query} />
+        <Highlight text={sourceLabel(entry.scope, entry.platform) || ""} query={query} />
       </span>
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate">
-          <Highlight text={entry.message || entry.error?.summary || "—"} query={query} />
+          <Highlight text={entry.message || entry.error?.summary || ""} query={query} />
         </span>
         {entry.error?.code && (
           <code className="max-w-[35%] truncate text-[11px] text-(--log-error)">

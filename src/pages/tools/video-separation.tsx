@@ -196,7 +196,7 @@ function VideoProcessingTasks() {
               <TableCell><OverflowText>{t.directory}</OverflowText></TableCell>
               <TableCell>{t.count}</TableCell>
               <TableCell>{t.mergeAndSplit ? "合并分割并优化码率" : "仅检查并优化码率"}</TableCell>
-              <TableCell>{t.mergeAndSplit ? t.seconds : "—"}</TableCell>
+              <TableCell>{t.mergeAndSplit ? t.seconds : ""}</TableCell>
               <TableCell aria-live="polite">
                 <OverflowText>{t.status}</OverflowText>
                 {t.methods && <OverflowText className="text-xs text-muted-foreground">{t.methods}</OverflowText>}

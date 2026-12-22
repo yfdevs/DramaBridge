@@ -88,8 +88,8 @@ export function VideoCompressionPage() {
             : item.result?.method === "原样复制" ? "已原样保存" : "";
           return <TableRow key={item.id}>
             <TableCell><div title={`${item.file}${item.source ? `\n${item.source.width} × ${item.source.height}，${Math.round(item.source.duration)} 秒` : ""}`}><OverflowText>{item.name}</OverflowText></div></TableCell>
-            <TableCell className="tabular-nums">{item.source ? size(item.source.bytes) : "—"}</TableCell>
-            <TableCell className="tabular-nums">{item.result ? size(item.result.outputBytes) : "—"}</TableCell>
+            <TableCell className="tabular-nums">{item.source ? size(item.source.bytes) : ""}</TableCell>
+            <TableCell className="tabular-nums">{item.result ? size(item.result.outputBytes) : ""}</TableCell>
             <TableCell className={item.status === "failed" || item.status === "target-unmet" ? "text-destructive" : undefined}>
               <div className="truncate" title={note || undefined}>{active ? note : labels[item.status]}</div>
             </TableCell>
@@ -100,8 +100,8 @@ export function VideoCompressionPage() {
                   aria-label={`${item.name} 当前步骤进度`}
                   value={item.progress?.percent === undefined ? null : percent}
                 />
-                <span className="w-10 text-right text-muted-foreground">{item.progress?.percent !== undefined ? `${Math.floor(percent)}%` : "—"}</span>
-              </div> : "—"}
+                <span className="w-10 text-right text-muted-foreground">{item.progress?.percent !== undefined ? `${Math.floor(percent)}%` : ""}</span>
+              </div> : ""}
             </TableCell>
             <TableCell><Button size="xs" variant="ghost" disabled={disabled} aria-label={`移除 ${item.name}`} onClick={() => void action(() => service.remove(item.id))}>移除</Button></TableCell>
           </TableRow>;

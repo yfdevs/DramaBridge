@@ -89,6 +89,49 @@ async function fixture(t: TestContext) {
   return { root, dir, journal, ready };
 }
 
+test("automatic blank-number recovery adds only verified episodes, downloads them and never uploads unfinished edits", async t => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(1, "ready"), auditStatus: 2, hold: "2 条问题作品需核对，作品名称缺少明确集号。已暂停整剧补传" }]);
+  const calls: string[] = [];
+  await processRepairQueue(root, async request => {
+    calls.push(request.action);
+    if (request.action === "discover_numbers") return { matched: 1, total: 2, results: [{ feedId: "1002" }, { feedId: "1003", reason: "未唯一匹配" }] };
+    if (request.action === "create") {
+      await appendEntries(journal, [{ ...entry(2, "queued"), auditStatus: 2, hold: "1 条问题作品需核对，作品名称缺少明确集号。已暂停整剧补传" }]);
+      return { added: [2] };
+    }
+    if (request.action === "download") {
+      assert.deepEqual(request.positions, [2]);
+      await appendEntries(journal, [{ ...(await episodeRecords(journal)).get("1002")!, stage: "downloaded" }]);
+      return {};
+    }
+    throw Error("must not upload incomplete edits");
+  }, () => false);
+  assert.deepEqual(calls, ["discover_numbers", "create", "download"]);
+  await processRepairQueue(root, async () => { throw Error("must not retry identification on every worker tick"); }, () => false);
+  assert.ok([...(await episodeRecords(journal)).values()].every(ep => ep.numberCheckAt));
+});
+
+test("stopping after number identification resumes task reconciliation without waiting for the failure cooldown", async t => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(1, "ready"), auditStatus: 2,
+    hold: "1 条问题作品需核对，作品名称缺少明确集号。已暂停整剧补传",
+    numberCheckAt: Date.now(), numberCheckPending: true,
+  }]);
+  const calls: string[] = [];
+  await processRepairQueue(root, async request => {
+    calls.push(request.action);
+    if (request.action === "discover_numbers") return { matched: 0, total: 0, results: [] };
+    if (request.action === "create") {
+      await appendEntries(journal, [...(await episodeRecords(journal)).values()].map(ep => ({ ...ep, hold: undefined })));
+      return { added: [] };
+    }
+    throw Error("must not upload without rebuild authorization");
+  }, () => false);
+  assert.deepEqual(calls, ["discover_numbers", "create"]);
+  assert.ok([...(await episodeRecords(journal)).values()].every(ep => ep.numberCheckPending === false));
+});
+
 test("deleting a task cancels its local queue, keeps all media and plans, and allows a fresh task", async (t) => {
   const { root, dir, ready, journal } = await fixture(t);
   const { input, video } = await ready(1);
@@ -334,6 +377,7 @@ test("handoff is durable, reports missing episodes, runs once in episode order a
   const { root, journal, ready } = await fixture(t);
   const second = await ready(2),
     third = await ready(3);
+  await appendEntries(journal, [entry(2, "downloaded")]);
   const first = await handoffEpisode(root, third.input);
   assert.deepEqual(first.batch, { total: 2, handedOff: 1, waiting: [2], ready: false });
   let calls = 0;
@@ -349,15 +393,18 @@ test("handoff is durable, reports missing episodes, runs once in episode order a
         declaration: 1,
       })),
     );
-    throw Error("页面上传失败");
+    throw Object.assign(Error("页面上传失败"), { dramaAuditReason: "与站内已有短剧重复，全剧不予分发。" });
   };
   await processRepairQueue(root, run, () => false);
   assert.equal(calls, 0);
+  await ready(2);
   const final = await handoffEpisode(root, second.input);
   assert.equal(final.batch.ready, true);
   await processRepairQueue(root, run, () => false);
   assert.equal(calls, 1);
   const failed = [...(await episodeRecords(journal)).values()];
+  assert.ok(failed.every(ep => ep.dramaAuditReason === "与站内已有短剧重复，全剧不予分发。"));
+  assert.equal((await listEpisodeHistory(root))[0]?.dramaAuditReason, "与站内已有短剧重复，全剧不予分发。");
   assert.ok(
     failed.every(
       (e) => e.stage === "upload_failed" && e.batchId && e.batchId === failed[0]!.batchId,
@@ -534,4 +581,150 @@ test("an interrupted batch is checked once by read-only recovery, never re-uploa
   assert.ok(
     [...(await episodeRecords(journal)).values()].every((ep) => ep.stage === "sending" && ep.note),
   );
+});
+
+test("accepted edits automatically hand off and upload together without uploading them again", async (t) => {
+  const { root, journal, ready } = await fixture(t);
+  await ready(2);
+  await appendEntries(journal, [entry(3, "downloaded")]);
+  const calls: string[] = [];
+  const run = async (request: Record<string, unknown> & { action: string }) => {
+    calls.push(request.action);
+    assert.deepEqual(
+      (request.batch as { position: number }[]).map((ep) => ep.position),
+      [2, 3],
+    );
+    const rows = [...(await episodeRecords(journal)).values()];
+    assert.ok(rows.every((ep) => ep.stage === "pending_upload" && ep.declaration === 1));
+    await appendEntries(
+      journal,
+      rows.map((ep) => ({ ...ep, stage: "accepted", newId: String(2000 + ep.position) })),
+    );
+  };
+  await processRepairQueue(root, run, () => false);
+  assert.deepEqual(
+    calls,
+    [],
+    "wait for the entire drama instead of uploading the first finished edit",
+  );
+  assert.equal((await episodeRecords(journal)).get("1002")?.stage, "pending_upload");
+  await ready(3);
+  await processRepairQueue(root, run, () => false);
+  await processRepairQueue(root, run, () => false);
+  assert.deepEqual(calls, ["upload"]);
+});
+
+test("automatic replacement waits for every edit, agrees to current protocols and then monitors the drama", async (t) => {
+  const { root, journal } = await fixture(t);
+  const first = { ...entry(2, "approved"), newId: "2002" };
+  const second = { ...entry(3, "review"), newId: "2003" };
+  await appendEntries(journal, [first, second]);
+  const calls: string[] = [];
+  const run = async (request: Record<string, unknown> & { action: string }) => {
+    calls.push(request.action);
+    if (request.action === "review_bindings") {
+      assert.deepEqual(request.members, [
+        { feedId: "1002", position: 2, newId: "2002" },
+        { feedId: "1003", position: 3, newId: "2003" },
+      ]);
+      return { protocol: { version: "current", ids: [1, 2] }, order: ["1001", "2002", "2003"] };
+    }
+    if (request.action === "replace_batch") {
+      assert.equal(request.agreed, true);
+      assert.equal(request.version, "current");
+      assert.deepEqual(request.order, ["1001", "2002", "2003"]);
+      await appendEntries(
+        journal,
+        [...(await episodeRecords(journal)).values()].map((ep) => ({ ...ep, stage: "replaced" })),
+      );
+    } else if (request.action === "review_drama") {
+      await appendEntries(
+        journal,
+        [...(await episodeRecords(journal)).values()].map((ep) => ({
+          ...ep,
+          dramaAuditStatus: 3,
+          dramaAuditTopic: topic,
+          dramaAuditCheckedAt: Date.now(),
+        })),
+      );
+    }
+  };
+  await processRepairQueue(root, run, () => false);
+  assert.deepEqual(calls, []);
+  await appendEntries(journal, [{ ...second, stage: "approved" }]);
+  await processRepairQueue(root, run, () => false);
+  assert.deepEqual(calls, ["review_bindings", "replace_batch", "review_drama"]);
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls.length, 3);
+  const [drama] = await listEpisodeHistory(root);
+  assert.equal(drama?.dramaAuditStatus, 3);
+  assert.equal(drama?.dramaAuditTopic, topic);
+  await appendEntries(
+    journal,
+    [...(await episodeRecords(journal)).values()].map((ep) => ({ ...ep, dramaAuditCheckedAt: 1 })),
+  );
+  await processRepairQueue(root, run, () => false);
+  assert.equal(calls.at(-1), "review_drama");
+  assert.equal(calls.length, 4);
+});
+
+test("an uncertain automatic replacement is never replayed", async (t) => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(2, "approved"), newId: "2002" }]);
+  const calls: string[] = [];
+  const run = async (request: Record<string, unknown> & { action: string }) => {
+    calls.push(request.action);
+    if (request.action === "review_bindings")
+      return { protocol: { version: "v1", ids: [1, 2] }, order: ["1001", "2002", "1003"] };
+    await appendEntries(
+      journal,
+      [...(await episodeRecords(journal)).values()].map((ep) => ({ ...ep, stage: "replacing" })),
+    );
+    throw Error("lost response");
+  };
+  await processRepairQueue(root, run, () => false);
+  await processRepairQueue(root, run, () => false);
+  assert.deepEqual(calls, ["review_bindings", "replace_batch"]);
+  assert.equal((await episodeRecords(journal)).get("1002")?.stage, "replacing");
+});
+
+test("history and uploads follow original creation order even after new edits and audit updates", async (t) => {
+  const { root, journal, dir } = await fixture(t);
+  const secondDir = join(dir, "..", "556");
+  await mkdir(secondDir, { recursive: true });
+  await appendEntries(journal, [{ ...entry(2, "pending_upload"), time: 100 }]);
+  await appendEntries(join(secondDir, "history.jsonl"), [
+    { ...entry(3, "pending_upload"), time: 200 },
+  ]);
+  await appendEntries(journal, [
+    { ...entry(2, "pending_upload"), time: 999999, note: "updated after the newer task" },
+  ]);
+  let rows = await listEpisodeHistory(root);
+  assert.deepEqual(
+    rows.map((row) => [row.topic, row.createdAt]),
+    [
+      [topic, 100],
+      ["556", 200],
+    ],
+  );
+  const commands: unknown[] = [];
+  await processRepairQueue(
+    root,
+    async (request) => {
+      commands.push(request.topic);
+    },
+    () => false,
+  );
+  assert.deepEqual(commands, [topic, "556"]);
+  const records = await episodeRecords(journal);
+  await appendEntries(
+    journal,
+    [...records.values()].map((ep) => ({ ...ep, time: 9999999, dramaAuditCheckedAt: Date.now() })),
+  );
+  rows = await listEpisodeHistory(root);
+  assert.deepEqual(
+    rows.map((row) => row.topic),
+    [topic, "556"],
+  );
+  assert.equal(rows[0]?.createdAt, 100);
 });

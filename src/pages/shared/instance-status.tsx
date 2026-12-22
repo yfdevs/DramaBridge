@@ -43,10 +43,10 @@ export function RuntimeCells({
             ? "等待登录"
             : runtime?.launched
               ? "未知"
-              : "—"}
+              : ""}
       </TableCell>
       <TableCell className="tabular-nums">
-        {runtime?.launched ? (runtime.pageCount ?? "—") : "—"}
+        {runtime?.launched ? (runtime.pageCount ?? "") : ""}
       </TableCell>
     </>
   );

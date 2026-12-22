@@ -32,6 +32,10 @@ type Profile = {
 };
 type Launch = () => Promise<BrowserContext>;
 const profiles = new Map<string, Profile>();
+export function profileBrowser(directory: string) {
+  const profile = profiles.get(profileKey(directory));
+  return profile && { context: profile.context, headless: profile.headless };
+}
 const pending = new Map<string, Promise<unknown>>();
 const openingLogins = new Set<string>();
 

@@ -3,6 +3,8 @@
 百度短剧上剧平台的独立 Playwright 运行时。运行时使用独立 Chromium 登录态，并通过
 `@dramabridge/media-assets` 校验、准备本地剧集与海报资源。
 
+后台的剧名、发布状态和累计获利播放量，见 [百度采集字段表](../../docs/platform-data/drama-list-playback.csv)。
+
 ## 后端接口
 
 运行时使用 `/dramaAiRpa/baidu` 下的真实接口：

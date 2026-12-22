@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parsePinduoduoRead, PinduoduoReadError } from "../shared/read-response.js";
 import type { BrowserContext, Page, Response } from "playwright";
 import { z } from "zod";
+import { requestPinduoduoPageApi } from "../repair/page-api.js";
 import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
 import type { PinduoduoDramaRuntimeOptions } from "../shared/types.js";
@@ -60,6 +61,35 @@ function isCreatorListResponse(response: Response): boolean {
   return url.origin === PINDUODUO_MCN_ORIGIN && url.pathname === SIGNED_CREATORS_PATH;
 }
 
+// Retain only the site's request shape, never a cached login/permission result.
+const creatorRequests = new WeakMap<Page, Record<string, unknown>>();
+
+async function readCreatorOnPage(page: Page, options: PinduoduoDramaRuntimeOptions) {
+  const read = async (endpoint: string, body: Record<string, unknown> = {}) => {
+    options.signal?.throwIfAborted();
+    return (await requestPinduoduoPageApi(page, endpoint, body)).body;
+  };
+  if (options.accountPhone) {
+    const login = parsePinduoduoRead(z.object({ success: z.literal(true), result: z.object({ user_name: z.string() }) }), await read(USER_INFO_PATH), "读取登录账号");
+    const name = login.result.user_name.trim();
+    if (/^[\d*]+$/.test(name)) assertPinduoduoLoginPhone(name, options.accountPhone);
+    else {
+      const agency = parsePinduoduoRead(z.object({ success: z.literal(true), result: z.object({ agency_name: z.string() }) }), await read("/api/cafe/agency/base_info"), "核对机构信息");
+      if (!options.accountProfileName?.trim() || agency.result.agency_name.trim() !== options.accountProfileName.trim() || !options.config?.creatorName?.trim())
+        throw Error("当前拼多多机构与后端账号配置不一致，或缺少创作者名称，请核对机构与创作者配置后重新启动");
+    }
+  }
+  const creators = new Map<string, PinduoduoCreatorAccount>();
+  for (let pageNumber = 1; ; pageNumber++) {
+    const { result } = parsePinduoduoRead(creatorListSchema, await read(SIGNED_CREATORS_PATH, { ...creatorRequests.get(page), page: pageNumber }), "读取签约达人列表");
+    if (result.page !== pageNumber) throw Error("拼多多主播列表分页异常，已停止选择主播");
+    for (const creator of result.model) creators.set(String(creator.anchor_uid), creator);
+    if (result.page * result.page_size >= result.total) break;
+    if (!result.model.length) throw Error("拼多多主播列表分页为空，无法确认发布对象");
+  }
+  return selectPinduoduoCreator([...creators.values()], options.config?.creatorName);
+}
+
 /** Read the site's own signed requests; a plain fetch of this endpoint can fail. */
 export async function resolvePinduoduoCreator(
   context: BrowserContext,
@@ -68,6 +98,8 @@ export async function resolvePinduoduoCreator(
 ): Promise<PinduoduoCreatorAccount> {
   const page = taskPage ?? await context.newPage();
   try {
+    if (taskPage && creatorRequests.has(page) && page.url().startsWith(PINDUODUO_MCN_ORIGIN + "/home/"))
+      return await readCreatorOnPage(page, options);
     options.signal?.throwIfAborted();
     const creators = new Map<string, PinduoduoCreatorAccount>();
     let responsePromise = page.waitForResponse(isCreatorListResponse, { timeout: 30_000 });
@@ -133,6 +165,10 @@ export async function resolvePinduoduoCreator(
       });
     }
     const creator = selectPinduoduoCreator([...creators.values()], options.config?.creatorName);
+    try {
+      const body: unknown = (await responsePromise).request().postDataJSON();
+      creatorRequests.set(page, body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {});
+    } catch { creatorRequests.set(page, {}); }
     log(options, "info", "runtime", "resolved Pinduoduo creator from signed author list", {
       accountProfileName: options.accountProfileName,
       creatorName: creator.anchor_name,

@@ -5,7 +5,7 @@ import path from "node:path";
 export const debugHost = "127.0.0.1";
 
 // 单次 CDP/HTTP 请求超时时间，避免客户端无响应时长期卡住。
-export const requestTimeoutMs = 2500;
+export const requestTimeoutMs = 8_000;
 
 // 未显式传入下载目录时使用的本地默认下载目录。
 export const DEFAULT_BAIDU_NETDISK_DOWNLOAD_DIR = process.platform === "win32"

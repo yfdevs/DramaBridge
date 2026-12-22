@@ -75,7 +75,7 @@ function stateClassName(state: WechatMiniProgramCatalogUploadState) {
 function formatDateTime(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
-    ? "—"
+    ? ""
     : date.toLocaleString("zh-CN", {
         month: "2-digit",
         day: "2-digit",
@@ -474,7 +474,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
             </span>
             {workspace?.sync.running ? (
               <span className="text-muted-foreground">
-                同步第 {Math.min((workspace.sync.currentPage ?? 0) + 1, workspace.sync.totalPages ?? 1)}/{workspace.sync.totalPages ?? "—"} 页，已读取 {workspace.sync.syncedCount} 部
+                同步第 {Math.min((workspace.sync.currentPage ?? 0) + 1, workspace.sync.totalPages ?? 1)}/{workspace.sync.totalPages ?? ""} 页，已读取 {workspace.sync.syncedCount} 部
               </span>
             ) : workspace?.sync.lastSyncedAt ? (
               <span className="text-muted-foreground">
@@ -600,7 +600,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                           {task.dramaId}
                         </TableCell>
                         <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
-                          {task.wxDramaId ?? "—"}
+                          {task.wxDramaId ?? ""}
                         </TableCell>
                         <TableCell className="min-w-0 py-1.5">
                           <OverflowText as="div" className="truncate font-medium" title={task.dramaName}>
@@ -666,7 +666,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                                 ? "后台已有"
                                 : task.coverStatus === "uploaded"
                                   ? (task.coverFileName ?? "本次上传")
-                                  : "—"}
+                                  : ""}
                             </OverflowText>
                           </div>
                         </TableCell>
@@ -679,7 +679,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                         >
                           {publishStatusLabels[task.actualPublishStatus ?? ""] ??
                             task.actualPublishStatus ??
-                            "—"}
+                            ""}
                         </TableCell>
                         <TableCell className="py-1.5">
                           <FailureTooltip reason={error}><Badge
@@ -701,7 +701,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                           className={`truncate py-1.5 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}
                           title={error}
                         >
-                          {error ?? "—"}
+                          {error ?? ""}
                         </TableCell>
                         <TableCell className="py-1.5 text-xs tabular-nums text-muted-foreground">
                           {formatDateTime(task.updatedAt)}

@@ -15,6 +15,7 @@ import { RefreshIcon, UserSearchIcon, InfoIcon, LoaderIcon } from "@/components/
 import { toast } from "@/components/ui/notifications";
 import { StateView } from "@/components/ui/state-view";
 import { episodesService as api, type RepairAccount } from "@/platforms/pinduoduo-drama/episodes";
+import { RepairBrowserButton } from "./repair-browser";
 
 export function RepairAccounts() {
   const [open, setOpen] = useState(false);
@@ -173,6 +174,7 @@ export function RepairAccounts() {
                       </TableCell>
                       <TableCell className="pr-5">
                         <div className="flex items-center justify-end gap-2">
+                          <RepairBrowserButton accountKey={row.accountKey} />
                           <Button
                             variant="ghost"
                             size="sm"

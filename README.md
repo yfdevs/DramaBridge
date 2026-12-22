@@ -4,6 +4,8 @@ Multi-platform desktop automation app built with Electron, React, TypeScript, an
 
 从[项目结构与开发入口](docs/project-structure.md)了解页面、IPC、平台运行时、构建资源和本地缓存的位置。账号、素材、日志和失败截图的位置见[运行目录与升级说明](docs/run-layout.md)。
 
+[快手短剧采集接口](docs/platform-data/kuaishou-collection.md)包含短剧列表和播放量的上报示例、字段说明及上架状态枚举。
+
 macOS 相关说明见 [Apple Silicon 适配审查](docs/mac-apple-silicon-audit.md)和[视频处理优化](docs/mac-apple-silicon-optimization.md)。
 
 内置 AI 提示词按平台和功能整理在 [提示词索引](packages/platform-prompts/README.md)。

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { acquirePinduoduoAccountBrowser } from "../src/app/browser-session.js";
+import { acquirePinduoduoAccountBrowser, closeIdlePinduoduoBrowsers } from "../src/app/browser-session.js";
 
 test("same account shares Chrome across concurrent workflows and releases independently", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "pdd-browser-share-"));
@@ -35,4 +35,22 @@ test("same account shares Chrome across concurrent workflows and releases indepe
     await Promise.all(leases.map(lease => lease.release()));
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("service keep-alive retains the same pages until an explicit idle-browser release", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "pdd-browser-keepalive-"));
+  const options = { config: { browser: { headless: true } } };
+  try {
+    const first = await acquirePinduoduoAccountBrowser(dir, options, -1);
+    const page = await first.context.newPage();
+    await first.release();
+    assert.equal(page.isClosed(), false);
+    const second = await acquirePinduoduoAccountBrowser(dir, options, -1);
+    assert.equal(second.context, first.context);
+    await closeIdlePinduoduoBrowsers();
+    assert.equal(page.isClosed(), false, "an active lease must remain open");
+    await second.release();
+    await closeIdlePinduoduoBrowsers();
+    assert.equal(page.isClosed(), true);
+  } finally { await closeIdlePinduoduoBrowsers(); await rm(dir, { recursive: true, force: true }); }
 });

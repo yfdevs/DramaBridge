@@ -309,7 +309,7 @@ export function AccountSelection({
                   </TableCell>
                   {hasLoginAccount && (
                     <TableCell className="max-w-44">
-                      <OverflowText>{account.loginAccount || "—"}</OverflowText>
+                      <OverflowText>{account.loginAccount || ""}</OverflowText>
                     </TableCell>
                   )}
                   <TableCell>

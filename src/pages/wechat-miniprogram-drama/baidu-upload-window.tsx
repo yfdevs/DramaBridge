@@ -62,7 +62,7 @@ function stateVariant(state: WechatMiniProgramDirectUploadTaskState) {
 
 function formatDateTime(value: string) {
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "-";
+  if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString("zh-CN", {
     month: "2-digit",
     day: "2-digit",
@@ -109,7 +109,7 @@ function TaskProgress({ task }: { task: WechatMiniProgramDirectUploadTask }) {
   if (task.state === "completed") {
     return <span className="text-xs">{task.uploadTotalCount} 集已上传</span>;
   }
-  return <span className="text-xs text-muted-foreground">—</span>;
+  return <span className="text-xs text-muted-foreground"></span>;
 }
 
 export function WechatMiniProgramBaiduUploadWindow() {

@@ -29,6 +29,35 @@ const entry = z.object({
   order: z.array(id),
   title: z.string(),
   auditStatus: z.number().int().optional(),
+  dramaAuditStatus: z.number().int().optional(),
+  dramaAuditTopic: id.optional(),
+  dramaAuditCheckedAt: z.number().optional(),
+  dramaAuditNote: z.string().optional(),
+  dramaAuditReason: z.string().optional(),
+  automationCheckedAt: z.number().optional(),
+  recoveryCheckedAt: z.number().optional(),
+  recoveryAttempts: z.number().int().nonnegative().optional(),
+  recoveryState: z.enum(["waiting", "resumed", "editing", "confirmed"]).optional(),
+  recoveryNote: z.string().optional(),
+  recoveryIssues: z.array(z.object({ feedId: id, position, reason: z.string(), topic: id })).optional(),
+  replacementTargetOrder: z.array(id).optional(),
+  coverIssue: z.string().optional(),
+  coverCheckedAt: z.number().optional(),
+  coverNote: z.string().optional(),
+  coverRepair: z.object({
+    topic: id,
+    stage: z.enum(["generated", "saving", "saved"]),
+    originalCover: z.string(),
+    file: z.string(), sha: hash,
+    targetCover: z.string().optional(),
+    order: z.array(id),
+    updatedAt: z.number(),
+  }).optional(),
+  numberCheckAt: z.number().optional(),
+  numberCheckNote: z.string().optional(),
+  numberCheckPending: z.boolean().optional(),
+  cleanedAt: z.number().optional(),
+  cleanedBytes: z.number().optional(),
   allowRebuild: z.boolean().optional(),
   newTopic: id.optional(),
   desc: z.string().optional(),
@@ -66,6 +95,7 @@ const entry = z.object({
     })
     .optional(),
   time: z.number(),
+  createdAt: z.number().optional(),
   note: z.string().optional(),
   updatedAt: z.number().optional(),
   accountName: z.string().optional(),
@@ -102,7 +132,9 @@ export async function episodeRecords(journal: string) {
       delete item.editPlan;
       delete item.editPlanSha;
     }
-    records.set(item.feedId, item);
+    // Older journals reset `time` during editing and publishing. Keep the first record's time.
+    const createdAt = records.get(item.feedId)?.createdAt ?? item.createdAt ?? item.time;
+    records.set(item.feedId, { ...item, createdAt });
   }
   return records;
 }
@@ -246,6 +278,11 @@ export async function handoffEpisode(root: string, raw: unknown, retry = false) 
       allowRebuild: allowRebuild ?? ep.allowRebuild ?? false,
       note: undefined,
       batchId: undefined,
+      recoveryState: undefined,
+      recoveryNote: undefined,
+      recoveryIssues: undefined,
+      recoveryAttempts: 0,
+      recoveryCheckedAt: undefined,
     };
     pending.push(item);
     records.set(ep.feedId, item);
@@ -290,7 +327,95 @@ export async function processRepairQueue(
   run: (command: Record<string, unknown> & { action: string }) => Promise<unknown>,
   stopped: () => boolean,
 ) {
-  const rows = (await listEpisodeHistory(root)).reverse();
+  // Reconcile durable intents before considering another submission. Backoff is
+  // persisted so restarting the app cannot turn an uncertain result into a loop.
+  for (const drama of await listEpisodeHistory(root)) {
+    if (stopped()) return;
+    const affected = drama.episodes.filter(ep => ["upload_failed", "replacing"].includes(ep.stage) ||
+      (ep.stage === "rejected" && ep.recoveryState !== "editing") ||
+      (ep.stage === "approved" && ep.note?.includes("无法确认缺集位置")));
+    if (!affected.length) continue;
+    const attempts = Math.max(...affected.map(ep => ep.recoveryAttempts ?? 0));
+    const checked = Math.max(...affected.map(ep => ep.recoveryCheckedAt ?? ep.updatedAt ?? ep.time));
+    if (Date.now() - checked < Math.min(60 * 60_000, 120_000 * 2 ** Math.min(attempts, 5))) continue;
+    const journal = join(root, drama.accountKey, drama.uid, drama.topic, "history.jsonl");
+    // Stamp before entering the browser, including failures and process exits.
+    await appendEntries(journal, [...(await episodeRecords(journal)).values()].map(ep => ({
+      ...ep, recoveryCheckedAt: Date.now(), recoveryAttempts: attempts + 1,
+    })));
+    try {
+      await run({ accountKey: drama.accountKey, uid: drama.uid, topic: drama.topic, action: "recover_task" });
+    } catch (error) {
+      const note = (error instanceof Error ? error.message : String(error)).slice(0, 1000);
+      await appendEntries(journal, [...(await episodeRecords(journal)).values()].map(ep => ({
+        ...ep, recoveryState: "waiting", recoveryNote: "自动核对未完成：" + note,
+      })));
+    }
+  }
+  // Resolve existing held tasks serially. This step only downloads and records
+  // identity evidence; newly found problem episodes still require edit acceptance.
+  for (const drama of await listEpisodeHistory(root)) {
+    if (stopped()) return;
+    if (!drama.batch.hold?.includes("作品名称缺少明确集号") ||
+        (drama.rebuild && !["downloading", "checking", "prepared"].includes(drama.rebuild.phase)) ||
+        (!drama.numberCheckPending && Date.now() - Math.max(...drama.episodes.map(ep => ep.numberCheckAt ?? 0)) < 60 * 60_000)) continue;
+    const target = { accountKey: drama.accountKey, uid: drama.uid, topic: drama.topic };
+    let note: string;
+    try {
+      const result = z.object({ matched: z.number().int().nonnegative(), total: z.number().int().nonnegative(), results: z.array(z.object({ feedId: id, reason: z.string().optional() })) }).parse(
+        await run({ ...target, action: "discover_numbers" }),
+      );
+      if (stopped()) return;
+      let added: number[] = [];
+      if (result.matched || !result.total) {
+        const created = z.object({ added: z.array(position) }).parse(await run({ ...target, action: "create" }));
+        added = created.added;
+        if (stopped()) return;
+        if (added.length) await run({ ...target, action: "download", positions: added });
+      }
+      note = `自动识别 ${result.matched} / ${result.total} 条，新增 ${added.length} 集待修改验收。` +
+        result.results.filter(row => row.reason).slice(0, 3).map(row => `${row.feedId}：${row.reason}`).join("；");
+    } catch (error) {
+      note = "自动识别未完成：" + (error instanceof Error ? error.message : String(error));
+    }
+    const journal = join(root, drama.accountKey, drama.uid, drama.topic, "history.jsonl");
+    const current = await episodeRecords(journal);
+    await appendEntries(journal, [...current.values()].map(ep => ({ ...ep, numberCheckAt: Date.now(), numberCheckPending: false, numberCheckNote: note.slice(0, 1000) })));
+    // Let regular uploads/reviews proceed before downloading the next held drama.
+    break;
+  }
+  // Acceptance already fixes the file and edit plan; hand it off without a second click.
+  for (const drama of await listEpisodeHistory(root)) {
+    if (stopped()) return;
+    if (drama.batch.hold) continue;
+    for (const ep of drama.episodes) {
+      if (stopped()) return;
+      if (ep.stage !== "ready" || !ep.sha || !ep.editPlan || ep.editPlanSha !== ep.sha) continue;
+      // Removing a failed original still requires the version's rebuild authorization.
+      if (ep.auditStatus === 2 && ep.allowRebuild !== true) continue;
+      try {
+        await handoffEpisode(root, {
+          accountKey: drama.accountKey,
+          uid: drama.uid,
+          topic: drama.topic,
+          feedId: ep.feedId,
+          position: ep.position,
+          sha: ep.sha,
+          declaration: ep.declaration ?? 1,
+          allowRebuild: ep.allowRebuild ?? false,
+        });
+      } catch (error) {
+        const journal = join(root, drama.accountKey, drama.uid, drama.topic, "history.jsonl");
+        const latest = (await episodeRecords(journal)).get(ep.feedId);
+        if (latest?.stage === "ready" && latest.sha === ep.sha)
+          await appendEntry(journal, {
+            ...latest,
+            note: error instanceof Error ? error.message : String(error),
+          });
+      }
+    }
+  }
+  const rows = await listEpisodeHistory(root);
   for (const { accountKey, uid, topic, batch: progress } of rows) {
     if (stopped()) return;
     if (!progress.ready) continue;
@@ -317,7 +442,8 @@ export async function processRepairQueue(
           row.updatedAt !== records.get(feedId)?.updatedAt
         )
           continue;
-        failed.push({ ...row, stage: "upload_failed", batchId, note });
+        const reason = error && typeof error === "object" && "dramaAuditReason" in error && typeof error.dramaAuditReason === "string" ? error.dramaAuditReason : row.dramaAuditReason;
+        failed.push({ ...row, stage: "upload_failed", batchId, note, dramaAuditReason: reason });
       }
       await appendEntries(journal, failed);
     }
@@ -382,6 +508,91 @@ export async function processRepairQueue(
           note: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+  }
+  // Re-read after review so the last approval can immediately release the whole title.
+  for (const drama of await listEpisodeHistory(root)) {
+    if (stopped()) return;
+    const { accountKey, uid, topic } = drama;
+    const journal = join(root, accountKey, uid, topic, "history.jsonl");
+    const records = [...(await episodeRecords(journal)).values()];
+    const pending = records.filter((ep) => ep.stage !== "replaced");
+    if (
+      drama.rebuild ||
+      drama.recoveryState === "waiting" || drama.recoveryState === "editing" ||
+      drama.batch.hold ||
+      !pending.length ||
+      pending.some(
+        (ep) => ep.stage !== "approved" || !ep.newId || ep.hold || ep.auditStatus === 2,
+      ) ||
+      Date.now() - Math.max(...pending.map((ep) => ep.automationCheckedAt ?? 0)) < 120_000
+    )
+      continue;
+    const members = pending.map(({ feedId, position, newId }) => ({
+      feedId,
+      position,
+      newId: newId!,
+    }));
+    try {
+      const review = z
+        .object({
+          protocol: z
+            .object({ version: z.string(), ids: z.tuple([z.number(), z.number()]) })
+            .optional(),
+          order: z.array(id).optional(),
+        })
+        .parse(await run({ accountKey, uid, topic, action: "review_bindings", members }));
+      if (stopped()) return;
+      if (review.protocol && review.order)
+        await run({
+          accountKey,
+          uid,
+          topic,
+          action: "replace_batch",
+          members,
+          version: review.protocol.version,
+          ids: review.protocol.ids,
+          order: review.order,
+          agreed: true,
+        });
+    } catch (error) {
+      const latest = [...(await episodeRecords(journal)).values()];
+      await appendEntries(
+        journal,
+        latest
+          .filter((ep) => ep.stage === "approved")
+          .map((ep) => ({
+            ...ep,
+            automationCheckedAt: Date.now(),
+            note: error instanceof Error ? error.message : String(error),
+          })),
+      );
+    }
+  }
+  for (const drama of await listEpisodeHistory(root)) {
+    if (stopped()) return;
+    if (
+      !drama.episodes.every((ep) => ["replaced", "rebuilt"].includes(ep.stage)) ||
+      Date.now() - Math.max(...drama.episodes.map((ep) => ep.dramaAuditCheckedAt ?? 0)) < 10 * 60_000
+    )
+      continue;
+    try {
+      await run({
+        accountKey: drama.accountKey,
+        uid: drama.uid,
+        topic: drama.topic,
+        action: "review_drama",
+      });
+    } catch (error) {
+      const journal = join(root, drama.accountKey, drama.uid, drama.topic, "history.jsonl");
+      await appendEntries(
+        journal,
+        [...(await episodeRecords(journal)).values()].map((ep) => ({
+          ...ep,
+          dramaAuditCheckedAt: Date.now(),
+          dramaAuditNote: error instanceof Error ? error.message : String(error),
+        })),
+      );
     }
   }
 }
@@ -473,8 +684,26 @@ export async function listEpisodeHistory(root: string) {
           title: first.title,
           ...removalState(latest, rebuild),
           ...auditInfo(rebuild ? 2 : status),
+          dramaAuditStatus: first.dramaAuditStatus,
+          dramaAuditTopic: first.dramaAuditTopic,
+          dramaAuditCheckedAt: first.dramaAuditCheckedAt,
+          dramaAuditNote: first.dramaAuditNote,
+          dramaAuditReason: first.dramaAuditReason,
+          recoveryState: first.recoveryState,
+          recoveryNote: first.recoveryNote,
+          recoveryIssues: first.recoveryIssues,
+          coverIssue: first.coverIssue,
+          coverCheckedAt: first.coverCheckedAt,
+          coverNote: first.coverNote,
+          coverRepair: first.coverRepair,
+          numberCheckAt: Math.max(...episodes.map(ep => ep.numberCheckAt ?? 0)) || undefined,
+          numberCheckNote: first.numberCheckNote,
+          numberCheckPending: episodes.some(ep => ep.numberCheckPending),
+          cleanedAt: first.cleanedAt,
+          cleanedBytes: first.cleanedBytes,
           ...(rebuild ? { rebuild: rebuildProgress(rebuild) } : {}),
           count: Math.max(...episodes.map((e) => Math.max(e.count ?? e.order.length, e.position))),
+          createdAt: Math.min(...episodes.map((e) => e.createdAt ?? e.time)),
           batch,
           updatedAt: Math.max(
             rebuild?.updatedAt ?? 0,
@@ -488,5 +717,11 @@ export async function listEpisodeHistory(root: string) {
       }
     }
   }
-  return rows.sort((a, b) => b.updatedAt - a.updatedAt);
+  return rows.sort(
+    (a, b) =>
+      a.createdAt - b.createdAt ||
+      [a.accountKey, a.uid, a.topic]
+        .join("/")
+        .localeCompare([b.accountKey, b.uid, b.topic].join("/")),
+  );
 }

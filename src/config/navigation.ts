@@ -509,13 +509,13 @@ const platformNavigationGroups: NavigationGroup[] = [
   {
     title: "拼多多",
     items: [
-      { title: "改剧", route: "pinduoduo-drama/repair", icon: List },
-        { title: "视频分析", route: "pinduoduo-drama/script-ai", icon: FineTune },
       {
         title: "传剧",
         route: "pinduoduo-drama/service",
         icon: Terminal,
       },
+      { title: "改剧", route: "pinduoduo-drama/repair", icon: List },
+      { title: "视频分析", route: "pinduoduo-drama/script-ai", icon: FineTune },
       {
         title: "配置管理",
         route: "pinduoduo-drama/config",
@@ -538,7 +538,8 @@ export const navigationGroups: NavigationGroup[] = platformNavigationGroups.map(
   const { id, serviceRoute } = platformForPath(group.items[0].route);
   const items = [...group.items];
   const serviceIndex = items.findIndex(item => item.route === serviceRoute);
-  items.splice(serviceIndex + 1, 0, {
+  const collectionIndex = id === "pinduoduo-drama" ? serviceIndex + 2 : serviceIndex + 1;
+  items.splice(collectionIndex, 0, {
     title: "采集", route: `${id}/collection`, icon: UserSearchIcon,
   });
   items.push({ title: "实时日志", route: `${id}/logs`, icon: FileTerminalIcon });

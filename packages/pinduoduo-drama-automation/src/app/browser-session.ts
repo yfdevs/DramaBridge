@@ -1,10 +1,11 @@
-import { launchPlatformBrowserContext, releasePlatformBrowserContext, saveInstanceCredentials } from "@dramabridge/browser-window";
+import { launchPlatformBrowserContext, releasePlatformBrowserContext, saveInstanceCredentials, browserIsHidden, setBrowserVisibility } from "@dramabridge/browser-window";
 import { resolve } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 import { PINDUODUO_LOGIN_EXPIRED_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
 import type { PinduoduoDramaLoginState, PinduoduoDramaRuntimeOptions } from "../shared/types.js";
 import { pinduoduoBrowserLaunchOptions } from "../shared/browser-options.js";
+export { profileBrowser as profilePinduoduoBrowser, browserIsHidden as pinduoduoBrowserIsHidden, setBrowserVisibility as setPinduoduoBrowserVisibility } from "@dramabridge/browser-window";
 
 export async function launchPinduoduoBrowserContext(
   userDataDir: string,
@@ -17,7 +18,11 @@ export async function launchPinduoduoBrowserContext(
       credentialStatePath: options.credentialStatePath,
       reuseLogin: true,
       ...launchOptions,
+      hidden: options.config?.browser?.hidden,
     });
+    const hidden = options.config?.browser?.hidden;
+    if (process.platform === "win32" && launchOptions.headless === false && hidden !== undefined && browserIsHidden(context) !== hidden)
+      await setBrowserVisibility(context, userDataDir, !hidden);
     log(
       options,
       "info",
@@ -102,6 +107,7 @@ export async function acquirePinduoduoAccountBrowser(
     if (released) return current.closing;
     released = true;
     if (--current.users || accountBrowsers.get(key) !== current) return;
+    if (idleMs < 0) return;
     if (!idleMs) return closeBrowser(key, current);
     current.idle = setTimeout(() => {
       if (!current.users && accountBrowsers.get(key) === current)

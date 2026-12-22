@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium, type Page } from "playwright";
 import { assertPinduoduoDramaTitle, confirmPinduoduoDramaCreation, readPinduoduoCreatedTopicId } from "../../src/app/create-drama-result.js";
+import { PinduoduoSubmissionRejected } from "../../src/shared/submission.js";
 
 test("validates the native Chinese-as-two title limit without changing the title", () => {
   assert.doesNotThrow(() => assertPinduoduoDramaTitle("潜龙在渊：十年无花亦无悔"));
@@ -83,6 +84,18 @@ test("a network failure is ambiguous and never retries the create action", async
     const run = await fixture(page, send.replace("await fetch", "void fetch") + ";");
     await page.route("**/mms/gaia/topic/short_play/create", route => route.abort("connectionreset"));
     await assert.rejects(run, /创建请求网络异常.*禁止直接重复创建/);
+    assert.equal(await page.evaluate(() => (window as unknown as { createClicks: number }).createClicks), 1);
+  } finally { await browser.close(); }
+});
+
+test("HTTP 400 preserves an explicit platform rejection and never clicks create twice", async () => {
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  try {
+    const page = await browser.newPage();
+    const run = await fixture(page, send);
+    await page.route("**/mms/gaia/topic/short_play/create", route => route.fulfill({ status: 400,
+      json: { success: false, errorMsg: "当前账号未完成实名认证" } }));
+    await assert.rejects(run, error => error instanceof PinduoduoSubmissionRejected && /实名认证/.test(error.message));
     assert.equal(await page.evaluate(() => (window as unknown as { createClicks: number }).createClicks), 1);
   } finally { await browser.close(); }
 });

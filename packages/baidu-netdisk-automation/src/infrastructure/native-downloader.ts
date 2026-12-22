@@ -21,7 +21,7 @@ export async function readNativePage<T>(
   let lastError: unknown;
   for (const target of candidates.slice(0, 2)) {
     try {
-      const value = await withPage(target, read, 2_500);
+      const value = await withPage(target, read, 8_000);
       responsiveTargets.set(port, target.webSocketDebuggerUrl!);
       return value;
     } catch (error) {
@@ -47,7 +47,7 @@ export const baiduNativeDownloaderProbeExpression = `(() => {
 export async function assertBaiduNativeDownloaderReady(port: number, targets: CdpTarget[]) {
   await readNativePage(port, targets, async page => {
     const state = await page.evaluate<{ready: boolean; error?: string}>(
-      baiduNativeDownloaderProbeExpression, 2_500, "检查网盘下载组件",
+      baiduNativeDownloaderProbeExpression, 10_000, "检查网盘下载组件",
     );
     if (!state.ready) {
       throw new Error(

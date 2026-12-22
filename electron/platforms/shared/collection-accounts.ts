@@ -131,4 +131,5 @@ export function registerCollectionAccountHandlers(platform: PlatformId, resolveL
     if (!validAccountProfileId(account.accountId)) throw new Error("账号 ID 无效，无法打开登录窗口");
     await loginToCollectionAccount(platform, account, resolveLogin);
   });
+  return list;
 }

@@ -20,6 +20,7 @@ export type BaiduNetdiskCdpStatus = {
   port: number;
   appRunning: boolean;
   cdpRunning: boolean;
+  rechecking?: boolean;
   ready: boolean;
   executablePath?: string;
   targetCount: number;

@@ -4282,7 +4282,17 @@ async function downloadBaiduNetdiskSharePromise(
   // A live debugging port alone is insufficient: an in-place client update can
   // leave the old process reading invalid module offsets from the new archive.
   // Check before saving the share or creating any native download tasks.
-  await assertBaiduNativeDownloaderReady(port, await getTargets(port));
+  try {
+    await assertBaiduNativeDownloaderReady(port, await getTargets(port));
+  } catch (error) {
+    if (String(error).includes("BAIDU_NETDISK_CLIENT_RESTART_REQUIRED")) throw error;
+    // A reload can invalidate the target. Only retry the read-only preflight.
+    options.signal?.throwIfAborted();
+    await sleep(500);
+    options.signal?.throwIfAborted();
+    await assertBaiduNativeDownloaderReady(port, await getTargets(port));
+  }
+  options.signal?.throwIfAborted();
   log(`使用百度网盘 CDP 端口：${port}`);
 
   const listTarget = await openBaiduNetdiskSharePage(share, port);

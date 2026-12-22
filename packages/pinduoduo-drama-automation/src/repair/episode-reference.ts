@@ -27,7 +27,7 @@ const proof = z.object({
 });
 const proofFile = (dir: string, feedId: string) => join(dir, feedId, "母版", "音轨核对.json");
 
-async function audio(file: string) {
+export async function referenceAudio(file: string) {
   const { stdout } = await exec(
     resolveFfmpegExecutablePath(),
     [
@@ -52,6 +52,19 @@ async function audio(file: string) {
     { encoding: "buffer", windowsHide: true, timeout: 90000, maxBuffer: 32 * 1024 * 1024 },
   );
   return new Float32Array(stdout.buffer, stdout.byteOffset, Math.floor(stdout.byteLength / 4));
+}
+const audio = referenceAudio;
+
+export async function saveReferenceProof(dir: string, evidence: z.infer<typeof proof>) {
+  const next = proof.parse(evidence);
+  const path = proofFile(dir, next.feedId);
+  await mkdir(join(dir, next.feedId, "母版"), { recursive: true });
+  await writeFile(path, JSON.stringify(next), { flag: "wx" }).catch(async (error) => {
+    if (error.code !== "EEXIST") throw error;
+    const old = proof.parse(JSON.parse(await readFile(path, "utf8")));
+    for (const key of ["feedId", "position", "sourceSha", "masterSha", "published", "topic", "title"] as const)
+      if (old[key] !== next[key]) throw Error("母版核对记录有冲突，未覆盖历史证据");
+  });
 }
 
 // Use three disjoint windows to distinguish real matches from recurring
@@ -302,21 +315,7 @@ export async function checkReferences(
         published: feed.publish_time,
         scores,
       });
-      const path = proofFile(dir, feedId);
-      await writeFile(path, JSON.stringify(evidence), { flag: "wx" }).catch(async (e) => {
-        if (e.code !== "EEXIST") throw e;
-        const old = proof.parse(JSON.parse(await readFile(path, "utf8")));
-        if (
-          old.feedId !== feedId ||
-          old.position !== position ||
-          old.sourceSha !== evidence.sourceSha ||
-          old.masterSha !== masterSha ||
-          old.published !== feed.publish_time ||
-          old.topic !== drama.topic_id ||
-          old.title !== title
-        )
-          throw Error("母版核对记录有冲突，未覆盖历史证据");
-      });
+      await saveReferenceProof(dir, evidence);
     }
     results.push({ feedId, position, source, master, matched: !!scores, scores });
   }

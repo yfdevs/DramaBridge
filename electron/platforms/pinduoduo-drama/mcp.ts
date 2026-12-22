@@ -58,6 +58,7 @@ export function createPddTools(run: Runner): RegisterTools {
               },
             });
           if (action === "history") return output(await run({ ...args, action }));
+          if (action === "browser_visibility") return output(await run({ ...args, action }));
           if (active) throw Error("拼多多正在处理任务，请稍后再试");
           const request = { ...args, action };
           const jobId = randomUUID();
@@ -181,6 +182,22 @@ export function createPddTools(run: Runner): RegisterTools {
       },
       true,
     );
+    tool("browser_visibility", "browser_visibility",
+      "查询或控制指定改剧账号浏览器的显示/隐藏。省略 visible 查询，true 显示，false 隐藏；不重启、不刷新、不关闭标签，任务运行中也可调用。记住下次启动的显隐偏好。未运行时仅保存偏好，不启动队列。仅支持 Windows；真正无头的既有实例不能中途切换。",
+      { accountKey: hash, visible: z.boolean().optional() });
+    tool("cleanup_completed_drama", "cleanup_completed",
+      "清理已全部替换完成或重建完成的剧的任务目录内本地视频、音频及图片素材。默认只预览文件数量、空间和 revision；用户授权清理后传 confirmed=true 及本次预览 revision。保留任务记录、修改方案、审核、视频 ID 和共享网盘缓存。清理不可撤销，复剪需重新下载；不操作平台。未完成、进行中或结果待核对的剧禁止清理。",
+      { ...drama, confirmed: z.boolean().optional(), revision: hash.optional() });
+    tool(
+      "identify_blank_episodes",
+      "discover_numbers",
+      "下载无标题问题作品和网盘全集，按前中后三段音轨与所有母版比对。仅唯一匹配且集号无冲突时保存本地集号依据；不按列表位置猜号，不删除或发布。之后调用建任务补齐新识别的问题集，下载、剪辑并验收后才可交接。服务须已手动启动。",
+      { ...drama },
+      true,
+    );
+    tool("recover_repair_task", "recover_task",
+      "核对已有失败任务的发布回执、完整替换集序和重建进度，确认后自动续跑原验收版本。沿用原重建授权，不重复未知结果的创建、删除或发布。空白作品与母版比对，内容拒绝记录到 recoveryIssues 供 Codex 剪辑复看。服务须已手动启动。",
+      { ...drama }, true);
     tool(
       "check_login",
       "check_login",

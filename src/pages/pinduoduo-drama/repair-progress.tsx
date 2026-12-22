@@ -14,13 +14,17 @@ export function ReuseApprovedDialog({
   drama,
   busy,
   submit,
+  open,
+  onOpenChange,
 }: {
   drama: RepairDrama;
   busy: boolean;
   submit: () => void;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   return (
-    <Dialog>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger render={<Button size="sm" disabled={busy} />}>转入整剧重建</DialogTrigger>
       <DialogContent>
         <DialogTitle>将已过审的成片用于整剧重建</DialogTitle>
@@ -55,7 +59,7 @@ export function RebuildStatus({ drama }: { drama: RepairDrama }) {
       role="status"
       className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-muted/35 px-3 py-2 text-xs"
     >
-      <span className={failed ? "font-medium text-destructive" : "font-medium"}>
+      <span className={failed ? "font-medium text-destructive" : job?.phase === "done" ? "font-medium text-[#18794e] dark:text-[#71d3a4]" : "font-medium"}>
         {rebuildLabel(drama) || "整剧重建"}
       </span>
       {job && (

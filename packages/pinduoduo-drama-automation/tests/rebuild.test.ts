@@ -123,6 +123,7 @@ test(
       permission = false,
       extraIssue = false,
       mutate = false;
+    let publishBlocked = false;
     let modified = 10;
     let detailStatus = 2;
     let tip: string | undefined;
@@ -264,7 +265,8 @@ test(
           deleted = true;
           return ok(true);
         case "/home/creator/publish":
-          events.push("upload");
+          events.push(deleted ? "upload" : "preflight");
+          if (publishBlocked) return route.fulfill({ contentType: "text/html; charset=utf-8", body: "<div role='alert'>请先在手机端进入多多视频-个人主页-创作者中心，按要求完成实名认证即可发文</div>" });
           return route.fulfill({ contentType: "text/html", body: publishForm });
         case "/mms/gaia/topic/short_play/create":
           if (refuseCreate) {
@@ -294,6 +296,8 @@ test(
     tip = "1.短剧内违规视频占比较高，全剧不予分发。";
     extraIssue = true;
     await assert.rejects(run(), /未加入任务/);
+    tip = "1.与站内已有短剧重复，全剧不予分发。";
+    await assert.rejects(run(), /未加入任务/);
     tip = undefined;
     detailStatus = 2;
     extraIssue = true;
@@ -321,16 +325,22 @@ test(
     assert.deepEqual(events, ["resolve", "download", "resolve", "download"]);
     events.length = 0;
     mutate = false;
+    publishBlocked = true;
+    await assert.rejects(run(), /账号未完成实名认证/);
+    assert.equal(deleted, false, "a blocked publisher must retain the original drama");
+    assert.deepEqual(events, ["resolve", "download", "preflight"]);
+    publishBlocked = false;
+    events.length = 0;
     const start = Date.now();
     await assert.rejects(run(), /平台未允许删除/);
     assert.equal((await readRebuild(dir))?.phase, "prepared");
     assert.equal(deleted, false);
-    assert.deepEqual(events, ["resolve", "download", "refused-delete"]);
+    assert.deepEqual(events, ["resolve", "download", "preflight", "refused-delete"]);
     refuseDelete = false;
     events.length = 0;
     await assert.rejects(run(), /平台未通过建剧请求/);
     assert.equal((await readRebuild(dir))?.phase, "deleted");
-    assert.deepEqual(events, ["resolve", "download", "delete", "upload", "refused-create"]);
+    assert.deepEqual(events, ["resolve", "download", "preflight", "delete", "upload", "refused-create"]);
     refuseCreate = false;
     const result = await run();
     assert.ok(Date.now() - start >= 50000);
@@ -339,6 +349,7 @@ test(
     assert.deepEqual(events, [
       "resolve",
       "download",
+      "preflight",
       "delete",
       "upload",
       "refused-create",
@@ -377,6 +388,17 @@ test(
       [entry?.stage, entry?.newTopic, entry?.newId, entry?.editPlan],
       ["rebuilt", "81", "502", row.editPlan],
     );
+    const audit = await runEpisodeInBrowser({ context, release: async () => {} }, options, {
+      action: "review_drama",
+      uid,
+      topic,
+    });
+    assert.equal(audit.dramaAuditTopic, newTopic);
+    assert.equal(audit.dramaAuditStatus, 0);
+    const [monitored] = await listEpisodeHistory(root);
+    assert.equal(monitored?.dramaAuditTopic, newTopic);
+    assert.equal(monitored?.dramaAuditStatus, 0);
+    assert.equal(monitored?.episodes[0]?.stage, "rebuilt");
     assert.doesNotMatch(await readFile(join(dir, "rebuild.jsonl"), "utf8"), /fixture|https?:/);
     events.length = 0;
     await appendEntry(journal, row);

@@ -432,7 +432,7 @@ export function YoutubeAccountsPage() {
                     )}
                   </TableCell>
                   {category === "browser" && <TableCell className="truncate text-muted-foreground" title={account.browser?.googleAccount}>
-                    {account.browser?.googleAccount || "—"}
+                    {account.browser?.googleAccount || ""}
                   </TableCell>}
                   <TableCell>
                     <Badge variant="secondary" className={account.authorized ? "bg-[var(--youtube-success-bg)] text-[var(--youtube-success-text)]" : "text-muted-foreground"}>

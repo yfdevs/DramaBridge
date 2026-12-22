@@ -1,5 +1,13 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
-import type { TaskSweepResult } from "@dramabridge/automation-logging"
+import type { TaskSweepResult } from "@dramabridge/automation-logging";
+
+export async function collectKuaishouAccount(accountId: string): Promise<{
+  startDate: string; endDate: string; dramaCount: number; playCount: number;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("kuaishou-drama:collection:run", accountId);
+}
+
 export type KuaishouDramaAccount = {
   accountId: string;
   accountName: string;

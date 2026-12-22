@@ -10,7 +10,8 @@ export { findBaiduNetdiskExecutable } from "./executable-discovery.js";
 import { assertBaiduNativeDownloaderReady, nativeCoreTargets } from "../infrastructure/native-downloader.js";
 import { log } from "../infrastructure/logging.js";
 
-import { debugHost, requestTimeoutMs } from "../domain/constants.js";
+import { getJson } from "../infrastructure/utils.js";
+import { debugHost } from "../domain/constants.js";
 import {
   CdpConnectionError,
   UnsupportedPlatformError,
@@ -51,6 +52,8 @@ export type BaiduNetdiskCdpStatus = {
   port: number;
   appRunning: boolean;
   cdpRunning: boolean;
+  probeIssue?: "refused" | "identity" | "targets" | "component";
+  probeDetail?: string;
   ready: boolean;
   executablePath?: string;
   targetCount: number;
@@ -73,46 +76,35 @@ export type BaiduNetdiskCdpOptions = {
 
 export type StartBaiduNetdiskCdpOptions = BaiduNetdiskCdpOptions & {
   restart?: boolean;
+  automatic?: boolean;
   waitMs?: number;
   launcherCacheDir?: string;
   discoverySignal?: AbortSignal;
 };
 
-async function getJson<T>(url: string, timeoutMs = requestTimeoutMs) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-    return (await response.json()) as T;
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
 export async function getBaiduNetdiskCdpTargets(port = DEFAULT_BAIDU_NETDISK_CDP_PORT) {
   return getJson<BaiduNetdiskCdpTarget[]>(`http://${debugHost}:${port}/json/list`);
 }
 
+function readVersion(port: number) {
+  return getJson<{ "User-Agent"?: string }>(`http://${debugHost}:${port}/json/version`);
+}
+
+function hasBaiduTarget(targets: BaiduNetdiskCdpTarget[]) {
+  return targets.some(({ url }) => /BaiduNetdisk|core\.asar|pan\.baidu\.com/.test(url));
+}
+
 export async function isBaiduNetdiskCdpPort(port = DEFAULT_BAIDU_NETDISK_CDP_PORT) {
   try {
-    const version = await getJson<{ "User-Agent"?: string }>(
-      `http://${debugHost}:${port}/json/version`,
-    );
-    const userAgent = version["User-Agent"] ?? "";
-    if (/baidunetdisk/i.test(userAgent)) return true;
-    const targets = await getBaiduNetdiskCdpTargets(port);
-    const hasBaiduTarget = targets.some((target) =>
-      target.url.includes("BaiduNetdisk") ||
-      target.url.includes("core.asar") ||
-      target.url.includes("pan.baidu.com"),
-    );
-
-    return /baidunetdisk/i.test(userAgent) || hasBaiduTarget;
+    return /baidunetdisk/i.test((await readVersion(port))["User-Agent"] ?? "")
+      || hasBaiduTarget(await getBaiduNetdiskCdpTargets(port));
   } catch {
     return false;
   }
+}
+
+function refused(error: unknown) {
+  return error instanceof Error && (error.cause as NodeJS.ErrnoException | undefined)?.code === "ECONNREFUSED";
 }
 
 async function execText(file: string, args: string[]) {
@@ -251,23 +243,37 @@ async function checkBaiduNetdiskCdpStatusPromise(
     };
   }
 
-  const [targets, executablePath] = await Promise.all([
-    getBaiduNetdiskCdpTargets(port).catch(() => []),
-    // The title bar polls status even when automatic startup is disabled.
+  // A stalled page list does not mean the client's debugging port is closed.
+  const [[version, list], executablePath] = await Promise.all([
+    Promise.allSettled([readVersion(port), getBaiduNetdiskCdpTargets(port)]),
     findBaiduNetdiskExecutable(options.executablePath, {
       quickOnly: true, lastDetectedPath: options.lastDetectedPath,
     }).catch(() => undefined),
   ]);
-  const cdpRunning = targets.length > 0 && (await isBaiduNetdiskCdpPort(port));
-  // A live client should not need a PowerShell process scan on every poll.
+  const targets = list.status === "fulfilled" && Array.isArray(list.value)
+    ? list.value.filter(target => typeof target?.url === "string") : [];
+  const cdpRunning = version.status === "fulfilled" &&
+    (/baidunetdisk/i.test(version.value?.["User-Agent"] ?? "") || hasBaiduTarget(targets));
   const appRunning = cdpRunning || (await getRunningBaiduProcesses()).length > 0;
-  const coreTarget = nativeCoreTargets(port, targets)[0];
+  let probeIssue: BaiduNetdiskCdpStatus["probeIssue"];
+  let probeDetail: string | undefined;
   let componentError = "";
-  if (cdpRunning && coreTarget) {
+  if (!cdpRunning) {
+    probeIssue = version.status === "rejected" && list.status === "rejected"
+      && refused(version.reason) && refused(list.reason) ? "refused" : "identity";
+    probeDetail = version.status === "rejected" ? String(version.reason) : "客户端标识不匹配";
+  } else if (!nativeCoreTargets(port, targets).length) {
+    probeIssue = "targets";
+    probeDetail = list.status === "rejected" ? String(list.reason) : "主窗口尚未就绪";
+  } else {
     try { await assertBaiduNativeDownloaderReady(port, targets); }
-    catch (error) { componentError = error instanceof Error ? error.message : String(error); }
+    catch (error) {
+      probeIssue = "component";
+      componentError = error instanceof Error ? error.message : String(error);
+      probeDetail = componentError;
+    }
   }
-  const ready = appRunning && cdpRunning && !!coreTarget && !componentError;
+  const ready = !probeIssue;
 
   return {
     platform: "baidu-netdisk",
@@ -277,12 +283,15 @@ async function checkBaiduNetdiskCdpStatusPromise(
     port,
     appRunning,
     cdpRunning,
+    probeIssue,
+    probeDetail,
     ready,
     executablePath,
     targetCount: targets.length,
     checkedAt,
     message: ready
       ? "百度网盘已连接，可以自动下载素材"
+      : probeIssue === "identity" ? "暂时无法确认百度网盘连接，请检查客户端是否响应"
       : componentError || (cdpRunning ? "正在连接百度网盘，请等待客户端主窗口和下载功能就绪" : (appRunning
         ? '百度网盘已打开，但软件尚未连接。请点击“重启连接”，完成登录后再重试任务'
         : '百度网盘未启动。请点击“启动并连接”，完成登录后再重试任务')),
@@ -311,7 +320,9 @@ async function startBaiduNetdiskCdpPromise(
   }
 
   const currentStatus = await checkBaiduNetdiskCdpStatus({ ...options, port });
-  if (currentStatus.ready && !options.restart) {
+  // Recheck immediately before an automatic restart. A timeout is inconclusive.
+  if (options.automatic && currentStatus.probeIssue !== "refused" ||
+      currentStatus.ready && !options.restart) {
     return {
       status: currentStatus,
       executablePath: currentStatus.executablePath ?? "",

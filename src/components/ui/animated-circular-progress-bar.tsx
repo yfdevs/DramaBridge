@@ -40,7 +40,7 @@ export function AnimatedCircularProgressBar({
           />
         </g>
       </svg>
-      <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center">{known ? `${percent}%` : "—"}</span>
+      <span aria-hidden="true" className="absolute inset-0 flex items-center justify-center">{known ? `${percent}%` : ""}</span>
     </div>
   );
 }

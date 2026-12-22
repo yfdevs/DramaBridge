@@ -49,7 +49,7 @@ export function YoutubeEpisodeProgress({ task, loading }: { task: YoutubeTask; l
                   </TableCell>
                   <TableCell className={episode.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{status}</TableCell>
                   <TableCell className="tabular-nums">
-                    {done ? "100%" : typeof episode.percent === "number" ? `${Number(episode.percent.toFixed(1))}%` : "—"}
+                    {done ? "100%" : typeof episode.percent === "number" ? `${Number(episode.percent.toFixed(1))}%` : ""}
                   </TableCell>
                 </TableRow>
               );

@@ -51,8 +51,15 @@ export async function confirmPinduoduoDramaCreation(
       if (request.title !== title || !expectedUid || String(uid) !== expectedUid) {
         throw new Error("PINDUODUO_DRAMA_CREATE_REQUEST_MISMATCH: 创建请求的剧名或账号不匹配，请核对平台，禁止重复创建");
       }
-      if (!response.ok()) throw new Error(`PINDUODUO_DRAMA_CREATE_HTTP_ERROR: HTTP ${response.status()}，请先核对是否已创建`);
-      const id = readPinduoduoCreatedTopicId(await response.json());
+      const payload = await response.json().catch(() => undefined);
+      if (!response.ok()) {
+        // An explicit rejection is different from a lost/ambiguous receipt.
+        // Keep the platform's reason even for HTTP 400; never infer rejection
+        // from the status code alone.
+        if (payload?.success === false && payload.result == null) readPinduoduoCreatedTopicId(payload);
+        throw new Error(`PINDUODUO_DRAMA_CREATE_HTTP_ERROR: HTTP ${response.status()}，请先核对是否已创建`);
+      }
+      const id = readPinduoduoCreatedTopicId(payload);
       // A slow or stuck bind dialog must not lose a confirmed creation receipt.
       await options.onCreated?.(id);
       createdId = id;

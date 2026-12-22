@@ -402,7 +402,7 @@ export function YoutubeWorkspacePage() {
                         <TableCell>
                           <YoutubeTaskStatus status={task.status} running={status.running} reason={youtubeTaskFailure(task)?.reason} />
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{modes[task.payload.mode ?? "merge"] ?? "—"}</TableCell>
+                        <TableCell className="text-muted-foreground">{modes[task.payload.mode ?? "merge"] ?? ""}</TableCell>
                         {isYoutubeWeb ? (
                           <YoutubeWebTaskProgress task={task} running={status.running} table />
                         ) : (
@@ -415,7 +415,7 @@ export function YoutubeWorkspacePage() {
                         <TableCell className="tabular-nums text-muted-foreground">
                           {elapsed !== undefined && Number.isFinite(elapsed)
                             ? youtubeDuration(elapsed)
-                            : "—"}
+                            : ""}
                         </TableCell>
                         <TableCell>
                           <TaskActions

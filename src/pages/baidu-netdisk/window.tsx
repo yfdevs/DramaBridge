@@ -36,7 +36,7 @@ export function BaiduNetdiskPanel() {
   const [installPathError, setInstallPathError] = useState<string | null>(null);
 
   const shouldRestart = Boolean(status?.appRunning);
-  const showClientSetup = Boolean(statusError || (status && !status.ready));
+  const showClientSetup = Boolean(statusError || (status && !status.ready && !status.rechecking));
   const automatic = !installPath && !savedInstallPath;
   const detectedDirectory =
     automatic && !statusRefreshing && status?.executablePath
@@ -77,6 +77,12 @@ export function BaiduNetdiskPanel() {
   useEffect(() => {
     void refreshStatus();
   }, []);
+
+  useEffect(() => {
+    if (statusRefreshing || actionPending || !status || status.ready || !status.supported) return;
+    const timer = window.setTimeout(() => void refreshStatus(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [status, statusRefreshing, actionPending]);
 
   useEffect(() => {
     let disposed = false;
@@ -195,7 +201,7 @@ export function BaiduNetdiskPanel() {
     <DriveStep delay={0.25} className="border-t border-border/60 pt-3">
       <div className="grid gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {status ? (
+          {status && !status.rechecking ? (
             <Button
               type="button"
               size="xs"
@@ -221,6 +227,7 @@ export function BaiduNetdiskPanel() {
           </Button>
         </div>
 
+        {status && !status.ready && <p className="text-xs text-muted-foreground">{status.message}</p>}
         {status?.os === "darwin" ? (
           <p className="text-xs text-muted-foreground">
             首次连接需联网准备组件；客户端打开后，如提示登录，请先完成登录

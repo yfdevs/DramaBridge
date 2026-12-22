@@ -68,7 +68,7 @@ export function YoutubeWebTaskProgress({
         aria-valuetext={percent === null ? task.status === "failed" ? "本次未记录进度" : "正在准备，等待进度数据" : undefined}
       />
       <span className="w-10 shrink-0 text-right tabular-nums text-muted-foreground">
-        {percent === null ? "—" : `${Number(percent.toFixed(1))}%`}
+        {percent === null ? "" : `${Number(percent.toFixed(1))}%`}
       </span>
     </div>
   );
@@ -91,7 +91,7 @@ export function YoutubeWebTaskProgress({
 
 export function youtubeWebCreatedTime(value: string) {
   const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return "—";
+  if (!Number.isFinite(date.getTime())) return "";
   const pad = (part: number) => String(part).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }

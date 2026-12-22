@@ -100,11 +100,11 @@ function stageText(stage: string | undefined) {
 }
 
 function failureReason(record: PinduoduoUploadRecord) {
-  if (!["FAILED", "REJECTED", "CONFIRM_REQUIRED"].includes(record.status ?? "")) return "—";
+  if (!["FAILED", "REJECTED", "CONFIRM_REQUIRED"].includes(record.status ?? "")) return "";
   const stage = stageText(record.stage);
   const message = record.errorMessage?.trim() ?? "";
   if (stage && message) return `${stage}：${message}`;
-  return stage || message || "—";
+  return stage || message || "";
 }
 
 function resourceSourceText(record: PinduoduoUploadRecord) {
@@ -124,10 +124,10 @@ function resourceSourceTitle(record: PinduoduoUploadRecord) {
 }
 
 function formatDateTime(value: string | undefined) {
-  if (!value) return "—";
+  if (!value) return "";
 
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "";
 
   return date.toLocaleString("zh-CN", {
     month: "2-digit",
@@ -421,9 +421,9 @@ export function PinduoduoDramaUploadRecordsPage() {
                     <TableCell className="max-w-0 py-1.5">
                       <OverflowText className="font-medium">{record.title}</OverflowText>
                     </TableCell>
-                    <TableCell>{record.episodeCount || "—"}</TableCell>
+                    <TableCell>{record.episodeCount ?? ""}</TableCell>
                     <TableCell className="max-w-0 text-muted-foreground">
-                      <OverflowText>{record.accountProfileName || "—"}</OverflowText>
+                      <OverflowText>{record.accountProfileName || ""}</OverflowText>
                     </TableCell>
                     <TableCell className="py-1.5">
                       <FailureTooltip reason={["FAILED", "REJECTED"].includes(record.status ?? "") ? failureReason(record) : undefined}><StatusBadge status={record.status} /></FailureTooltip>
@@ -479,7 +479,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                           {retryingRecordId === (record.accountTaskId ?? record.platformApplyId) ? "重试中…" : "重试此剧"}
                         </Button>
                       ) : (
-                        <span className="text-xs text-muted-foreground">—</span>
+                        <span className="text-xs text-muted-foreground"></span>
                       )}
                     </TableCell>
                   </TableRow>

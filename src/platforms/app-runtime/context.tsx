@@ -51,7 +51,7 @@ export function useAppRuntime() {
 }
 
 export function formatRuntimeDuration(startedAt: number | null | undefined, now: number) {
-  if (!startedAt) return "—";
+  if (!startedAt) return "";
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;

@@ -18,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import type { PlatformId, PlatformNavigationItem } from "@/config/navigation";
 import { collectionAccounts, type CollectionAccount } from "@/platforms/shared/collection-accounts";
+import { collectKuaishouAccount } from "@/platforms/kuaishou-drama/service";
 import { collectionSchedule, collectionSchedules } from "@/platforms/shared/collection-schedules";
 import { managementTableClass } from "./management-layout";
 import { ManagementTableSkeleton } from "./management-skeleton";
@@ -142,9 +143,9 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
                 <>
                   <span>{schedule.intervalDays && (account?.anchorDate ? `从 ${account.anchorDate} 起` : "从保存日起")}{schedule.detail}</span>
                   <span>Cron <code className="select-text">{schedule.cron}</code></span>
-                  <span>暂不自动执行</span>
+                  <span>{platform.id === "kuaishou-drama" && schedule !== legacySchedule ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
                 </>
-              ) : "仅保存账号，手动采集暂未开放"}
+              ) : platform.id === "kuaishou-drama" ? "登录后可手动采集短剧列表和近 7 个完整自然日的播放量" : "仅保存账号，手动采集暂未开放"}
             </p>
           </fieldset>
           {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
@@ -163,6 +164,20 @@ function CollectionActions({ platform, account, onChange, onLogin }: AccountActi
   onLogin: () => void;
 }) {
   const [opening, setOpening] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+  const collect = async () => {
+    setCollecting(true);
+    try {
+      const result = await collectKuaishouAccount(account.accountId);
+      toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部短剧`, {
+        description: `${result.startDate} 至 ${result.endDate} 共播放 ${result.playCount} 次`,
+      });
+    } catch (cause) {
+      toast.error("快手采集失败", { description: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setCollecting(false);
+    }
+  };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -194,22 +209,26 @@ function CollectionActions({ platform, account, onChange, onLogin }: AccountActi
 
   return (
     <div className="flex items-center gap-1.5">
-      <Tooltip>
+      {platform.id === "kuaishou-drama" ? (
+        <Button size="xs" variant="outline" disabled={collecting} onClick={() => void collect()}>
+          {collecting ? "采集中…" : "手动采集"}
+        </Button>
+      ) : <Tooltip>
         <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
           <Button size="xs" variant="outline" disabled>手动采集</Button>
         </TooltipTrigger>
         <TooltipContent>手动采集暂未开放</TooltipContent>
-      </Tooltip>
-      <Button size="xs" variant="outline" disabled={opening} onClick={() => void login()}>
+      </Tooltip>}
+      <Button size="xs" variant="outline" disabled={opening || collecting} onClick={() => void login()}>
         {opening ? "打开中…" : "登录"}
       </Button>
-      <AccountDialog platform={platform} account={account} disabled={opening} onChange={onChange} />
+      <AccountDialog platform={platform} account={account} disabled={opening || collecting} onChange={onChange} />
       <AlertDialog open={confirmDelete} onOpenChange={next => {
         if (deleting) return;
         setDeleteError("");
         setConfirmDelete(next);
       }}>
-        <AlertDialogTrigger render={<Button size="xs" variant="destructive" disabled={opening} />}>删除</AlertDialogTrigger>
+        <AlertDialogTrigger render={<Button size="xs" variant="destructive" disabled={opening || collecting} />}>删除</AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>删除采集账号？</AlertDialogTitle>
@@ -294,7 +313,7 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
                     </TooltipTrigger>
                     <TooltipContent className="flex-wrap">
                       {account.intervalDays && <span>从 {account.anchorDate} 起每 {account.intervalDays} 天</span>}
-                      <span>Cron <code>{account.cron}</code>，暂不自动执行</span>
+                      <span>Cron <code>{account.cron}</code>，{platform.id === "kuaishou-drama" && collectionSchedule(account.cron, account.intervalDays) ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
                     </TooltipContent>
                   </Tooltip>
                 ) : "仅手动"}

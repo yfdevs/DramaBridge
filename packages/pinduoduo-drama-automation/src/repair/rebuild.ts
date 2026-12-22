@@ -10,6 +10,7 @@ import { assertResolved, type RepairDrama } from "./episode-works.js";
 import { readRebuild, saveRebuild, startedDeletion, type RebuildState } from "./rebuild-log.js";
 import { restoreStagedDrama, stageFullDrama, type RebuildResources } from "./rebuild-media.js";
 import { publishRebuiltDrama, verifyCatalogAfterDelete } from "./rebuild-publish.js";
+import { assertPinduoduoPublishAllowed } from "../app/publish-blocker.js";
 
 export type CatalogDrama = RepairDrama & { catalog: CatalogItem };
 type Upload = Parameters<typeof uploadDramaBatch>[0];
@@ -26,7 +27,7 @@ export function blocksSupplement(detail: Pick<CatalogDrama, "short_play_audit_st
 }
 
 // The failed catalog tab uses 2 for both cases. A distribution rejection
-// additionally needs the matching catalog reason, never detail code 4 alone.
+// additionally needs an explicit whole-drama rejection, never detail code 4 alone.
 function confirmsFailure(catalog: CatalogItem, detailStatus: number | null | undefined) {
   return (
     catalog.status === 2 &&
@@ -34,7 +35,7 @@ function confirmsFailure(catalog: CatalogItem, detailStatus: number | null | und
       (detailStatus === 4 &&
         [catalog.tip, catalog.failure].some(
           (tip) =>
-            typeof tip === "string" && /短剧内违规视频占比较高[，,]\s*全剧不予分发/.test(tip),
+            typeof tip === "string" && /(?:短剧内违规视频占比较高|与站内已有短剧重复)[，,]\s*全剧不予分发/.test(tip),
         )))
   );
 }
@@ -220,6 +221,11 @@ export async function rebuildFailedDrama(options: RebuildOptions) {
       live.topic_cover !== original!.topic_cover
     )
       throw Error("下载期间原剧发生变化，已停止删除");
+    // Check account-level publish restrictions before removing the failed original.
+    retain(page);
+    await page.goto(origin + "/home/creator/publish?uid=" + uid, { waitUntil: "load" });
+    await assertPinduoduoPublishAllowed(page);
+    retain();
     await page.goto(manage, { waitUntil: "load" });
     await checkCurrent();
     const last = await exactTopics(page, uid, title);

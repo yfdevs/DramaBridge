@@ -2,6 +2,8 @@
 
 快手短剧自动化运行时包。
 
+短剧列表和播放量的上报参数见[快手短剧采集接口](../../docs/platform-data/kuaishou-collection.md)。
+
 2026-12-07起上传流程使用新版React站点：`/page/content/content-management/create/basic-info?seriesContentType=2`。
 固定选择“非系列连载剧”“无备案号”，按基础信息、剧集信息、售卖信息提交；裁剪沿用旧版尽量保留
 完整构图的策略，适配新裁剪器。新标题上限20字，简介上限200字。旧版实现可在 Git 历史中查阅。

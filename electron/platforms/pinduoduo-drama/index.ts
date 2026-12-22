@@ -508,6 +508,7 @@ async function readRepairAccounts(statusOnly: boolean) {
   }
   return Promise.all(repairAccountCache.accounts.map(async account => {
     const target = storagePaths({ ...config, accountProfileName: account.phone });
+    repairBrowserDirectories.set(repairAccountKey(account), target.userDataDir);
     const key = target.userDataDir;
     const status = await collectionLoginStatus("pinduoduo-drama", account.phone, () => target, repairLoginStates.get(key));
     if (status.state === "not-logged-in") repairLoginStates.delete(key);
@@ -524,17 +525,57 @@ async function readRepairAccounts(statusOnly: boolean) {
 }
 
 type RepairCommand = Record<string,unknown> & {action:string};
+let windowStore: Store<{ hiddenByAccount: Record<string, boolean> }>;
+const repairBrowserDirectories = new Map<string, string>();
+let lastRepairAccountKey: string | undefined;
+function repairWindowStore() {
+  return windowStore ??= createValidatedStore<{ hiddenByAccount: Record<string, boolean> }>({ name: "pinduoduo-repair-windows", defaults: { hiddenByAccount: {} } });
+}
+async function repairBrowserState(accountKey: string) {
+  const { profilePinduoduoBrowser: profileBrowser, pinduoduoBrowserIsHidden: browserIsHidden } = await import("@dramabridge/pinduoduo-drama-automation");
+  const directory = repairBrowserDirectories.get(accountKey);
+  const browser = directory ? profileBrowser(directory) : undefined;
+  return { supported: process.platform === "win32", running: !!browser, headless: !!browser && browser.headless,
+    visible: browser ? !browser.headless && !browserIsHidden(browser.context) : !(repairWindowStore().get("hiddenByAccount")[accountKey] ?? readConfig().headless === "true") };
+}
+async function controlRepairBrowser(request: RepairCommand) {
+  if (typeof request.accountKey !== "string" || !/^[a-f0-9]{64}$/.test(request.accountKey)) throw Error("请选择有效的改剧账号");
+  if (request.visible === undefined && repairBrowserDirectories.has(request.accountKey)) return { accountKey: request.accountKey, ...await repairBrowserState(request.accountKey) };
+  const account = (await getUploadRecordsRepository().accounts()).find(item => repairAccountKey(item) === request.accountKey);
+  if (!account) throw Error("账号配置已变化，请刷新改剧账号");
+  const directory = storagePaths({ ...readConfig(), accountProfileName: account.phone }).userDataDir;
+  repairBrowserDirectories.set(request.accountKey, directory);
+  if (request.visible !== undefined) {
+    const { profilePinduoduoBrowser: profileBrowser, setPinduoduoBrowserVisibility: setBrowserVisibility } = await import("@dramabridge/pinduoduo-drama-automation");
+    if (typeof request.visible !== "boolean") throw Error("visible 必须为 true 或 false");
+    if (process.platform !== "win32") throw Error("浏览器窗口显示/隐藏目前仅支持 Windows");
+    const browser = profileBrowser(directory);
+    if (browser?.headless) throw Error("此实例以真正的无头模式启动，请停止该实例后再启动改剧服务，不能在任务中途重启浏览器");
+    if (browser) {
+      await setBrowserVisibility(browser.context, directory, request.visible);
+      if (request.visible) {
+        const pages = browser.context.pages().filter(page => !page.isClosed());
+        await pages[pages.length - 1]?.bringToFront().catch(() => undefined);
+      }
+    }
+    const hidden = repairWindowStore().get("hiddenByAccount");
+    repairWindowStore().set("hiddenByAccount", { ...hidden, [request.accountKey]: !request.visible });
+  }
+  return { accountKey: request.accountKey, ...await repairBrowserState(request.accountKey) };
+}
 let episodeBusy = false;
 let workerBusy=false;
 let workerCommand: RepairCommand | undefined;
 let workerStopped=false;
+let workerEnabled=false;
+let repairWorkerTimer: ReturnType<typeof setInterval> | undefined;
 
 function sameRepairTask(a: Record<string, unknown>, b: Record<string, unknown>) {
   return a.accountKey === b.accountKey && a.uid === b.uid && a.topic === b.topic;
 }
 
 async function drainRepairs(){
-  if(workerBusy||workerStopped||episodeBusy)return;
+  if(workerBusy||workerStopped||!workerEnabled||episodeBusy)return;
   workerBusy=true;
   try {
     const config=readConfig();
@@ -546,21 +587,45 @@ async function drainRepairs(){
       workerCommand = command;
       try{return await executeRepair(command,undefined,root)}
       finally { workerCommand = undefined; }
-    },()=>workerStopped||episodeBusy);
+    },()=>workerStopped||!workerEnabled||episodeBusy);
   }catch(error){
     logMain("error","改剧后台队列检查失败",error);
-  }finally{workerBusy=false}
+  }finally{
+    workerBusy=false;
+    if (!workerEnabled) {
+      const { closeIdlePinduoduoBrowsers } = await import("@dramabridge/pinduoduo-drama-automation");
+      await closeIdlePinduoduoBrowsers().catch(error => logMain("warn", "关闭空闲改剧浏览器失败", error));
+    }
+  }
 }
 
-function startRepairWorker(){
-  const timer=setInterval(()=>void drainRepairs(),30000);
-  timer.unref();
-  app.once("before-quit",()=>{workerStopped=true;clearInterval(timer)});
-  void drainRepairs();
+function initializeRepairWorker(){
+  app.once("before-quit",()=>{workerStopped=true;clearInterval(repairWorkerTimer)});
 }
 
 export async function runPddEpisodeCommand(request:RepairCommand,selectedFile?:string):Promise<Record<string,unknown>> {
+  if (request.action === "browser_visibility") return controlRepairBrowser(request);
+  if (["worker_status", "worker_start", "worker_stop"].includes(request.action)) {
+    if (request.action === "worker_start") {
+      if (workerStopped) throw Error("应用正在退出，无法启动改剧服务");
+      await repairDirectories();
+      workerEnabled = true;
+      repairWorkerTimer ??= setInterval(() => void drainRepairs(), 30000);
+      repairWorkerTimer.unref();
+      setImmediate(() => void drainRepairs());
+    } else if (request.action === "worker_stop") {
+      workerEnabled = false;
+      clearInterval(repairWorkerTimer);
+      repairWorkerTimer = undefined;
+      const { closeIdlePinduoduoBrowsers } = await import("@dramabridge/pinduoduo-drama-automation");
+      await closeIdlePinduoduoBrowsers();
+    }
+    const accountKey = typeof workerCommand?.accountKey === "string" ? workerCommand.accountKey : lastRepairAccountKey;
+    return { running: workerEnabled && !workerStopped, busy: workerBusy, accountKey, browser: accountKey ? await repairBrowserState(accountKey) : undefined };
+  }
   if(request.action==="paths")return repairDirectories();
+  if (!workerEnabled && ["recover_task", "discover_numbers", "create", "download", "prepare", "next", "handoff", "upload", "retry", "queue_rebuild", "replace", "replace_batch", "correct_numbers"].includes(request.action))
+    throw Error("改剧服务未启动，请先在改剧页点击「启动服务」");
   if(request.action==="history"){
     const {repairsDir}=await repairDirectories();
     const {listEpisodeHistory}=await import("@dramabridge/pinduoduo-drama-automation");
@@ -572,7 +637,7 @@ export async function runPddEpisodeCommand(request:RepairCommand,selectedFile?:s
     // Show live work without persisting a stale "uploading" state across restarts.
     return { rows: rows.map(row => {
       if (!sameRepairTask(row, active)) return row;
-      return { ...row, deleteBlocked: "后台正在处理该剧，暂不能删除任务", episodes: row.episodes.map(ep =>
+      return { ...row, activeAction: active.action, deleteBlocked: "后台正在处理该剧，暂不能删除任务", episodes: row.episodes.map(ep =>
         ep.stage === "pending_upload" && !!ep.sha && uploading.get(ep.feedId) === ep.sha
           ? { ...ep, stage: "uploading" } : ep
       ) };
@@ -580,10 +645,16 @@ export async function runPddEpisodeCommand(request:RepairCommand,selectedFile?:s
   }
   if(episodeBusy)throw Error("改剧任务正在运行，请等待完成");
   if(workerCommand && sameRepairTask(request, workerCommand) &&
-      ["delete_task","create","download","prepare","review","replace","retry","record_plan","queue_rebuild","references","verify_uploads","correct_numbers","review_bindings","replace_batch"].includes(request.action))
+      ["cleanup_completed","delete_task","discover_numbers","get","create","download","prepare","review","replace","retry","record_plan","queue_rebuild","references","verify_uploads","correct_numbers","review_bindings","replace_batch"].includes(request.action))
     throw Error("该剧正在后台上传或查审，请稍后再核对");
   episodeBusy=true;
+  const serviceWasRunning = workerEnabled;
   try{
+    if (request.action === "cleanup_completed") {
+      if (workerBusy && !workerCommand) throw Error("后台正在更新改剧记录，请稍后再清理");
+      const { cleanupCompletedDrama } = await import("@dramabridge/pinduoduo-drama-automation");
+      return await cleanupCompletedDrama((await repairDirectories()).repairsDir, request);
+    }
     if (request.action === "delete_task") {
       // Between commands the worker may still be writing the previous result.
       if (workerBusy && !workerCommand) throw Error("后台正在更新改剧队列，请稍后再试");
@@ -603,7 +674,13 @@ export async function runPddEpisodeCommand(request:RepairCommand,selectedFile?:s
     const result=await executeRepair(request,selectedFile);
     if(request.action==="queue_rebuild")setImmediate(()=>void drainRepairs());
     return result;
-  }finally{episodeBusy=false}
+  }finally{
+    episodeBusy=false;
+    if (serviceWasRunning && !workerEnabled && !workerBusy) {
+      const { closeIdlePinduoduoBrowsers } = await import("@dramabridge/pinduoduo-drama-automation");
+      await closeIdlePinduoduoBrowsers().catch(error => logMain("warn", "关闭空闲改剧浏览器失败", error));
+    }
+  }
 }
 
 async function executeRepair(request:RepairCommand,selectedFile?:string,workerRoot?:string):Promise<Record<string,unknown>> {
@@ -619,10 +696,18 @@ async function executeRepair(request:RepairCommand,selectedFile?:string,workerRo
       await loginToCollectionAccount("pinduoduo-drama", {
         accountId: account.phone, accountName: account.name, cron: null,
       }, pddLoginTarget);
+      if (process.platform === "win32") {
+        const { profilePinduoduoBrowser, setPinduoduoBrowserVisibility } = await import("@dramabridge/pinduoduo-drama-automation");
+        const target = pddLoginTarget(account.phone).userDataDir;
+        const browser = profilePinduoduoBrowser(target);
+        if (browser && !browser.headless) await setPinduoduoBrowserVisibility(browser.context, target, true);
+      }
       return { opened: true, message: "请在浏览器完成登录和验证，随后检查改剧账号。" };
     }
     const config=readConfig();
     const paths=storagePaths({...config,accountProfileName:account.phone});
+    repairBrowserDirectories.set(repairAccountKey(account), paths.userDataDir);
+    lastRepairAccountKey = repairAccountKey(account);
     const outputRoot=(await repairDirectories()).repairsDir;
     if(workerRoot&&workerRoot!==outputRoot)throw Error("运行目录已变更，请核对改剧文件");
     ensureStorageDirectories(paths);
@@ -630,6 +715,7 @@ async function executeRepair(request:RepairCommand,selectedFile?:string,workerRo
     const result = await runEpisodeCommand({
       accountKey:repairAccountKey(account),outputRoot,
       accountPhone:account.phone,accountProfileName:account.name,userDataDir:paths.userDataDir,
+      keepBrowserOpen: workerEnabled,
       credentialStatePath:paths.credentialStatePath,
       resolveFullDrama: title => fullResourceSource().resolve(title),
       downloadedOriginal: (resourceName,shareText) => {
@@ -637,7 +723,8 @@ async function executeRepair(request:RepairCommand,selectedFile?:string,workerRo
         return video?.state==="completed" && video.localPath && existsSync(video.localPath) ? video.localPath : undefined;
       },
       ensureBaiduNetdiskResource: request => ensureBaiduNetdiskShareDownloaded({...request,requesterPlatform:"pinduoduo-drama"}),
-      config:{creatorName:account.creatorName,browser: pddBrowserConfig(config),
+      config:{creatorName:account.creatorName,browser: { ...pddBrowserConfig(config), ...(process.platform === "win32" ? { headless: false,
+        hidden: repairWindowStore().get("hiddenByAccount")[repairAccountKey(account)] ?? config.headless === "true" } : {}) },
         video: {
           localEpisodeVideoRoot: config.localEpisodeVideoRoot,
           baiduNetdiskDownloadRetryAttempts:config.baiduNetdiskDownloadRetryAttempts,
@@ -655,7 +742,7 @@ async function executeRepair(request:RepairCommand,selectedFile?:string,workerRo
 }
 
 export function registerPinduoduoDramaPlatformHandlers() {
-  startRepairWorker();
+  initializeRepairWorker();
   ipcMain.handle("pinduoduo-drama:episodes:run",async(event,request:Record<string,unknown>&{action:string})=>{
     if (request.action === "repair-accounts") return readRepairAccounts(request.statusOnly === true);
     if(request.action==="open"){
@@ -665,6 +752,7 @@ export function registerPinduoduoDramaPlatformHandlers() {
       return openExistingPath(sub?path.join(repairsDir,accountKey,uid,topic):repairsDir);
     }
     if(request.action!=="choose")return runPddEpisodeCommand(request);
+    if (!workerEnabled) throw Error("改剧服务未启动，请先点击「启动服务」");
     const parent=BrowserWindow.fromWebContents(event.sender);
     const options:Electron.OpenDialogOptions={title:"选择第"+String(request.position)+"集的修改成片",filters:[{name:"视频",extensions:["mp4"]}],properties:["openFile"]};
     const selected=await(parent?dialog.showOpenDialog(parent,options):dialog.showOpenDialog(options));

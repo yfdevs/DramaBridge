@@ -1,7 +1,6 @@
 import type { MouseEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import appLogo from "@/assets/dramabridge-logo.png";
 import {
   ActivityIcon as Activity,
   CloudDownloadIcon as CloudDownload,
@@ -282,9 +281,8 @@ export function AppTitlebarMemory() {
   const [baiduRechecking, setBaiduRechecking] = useState(false);
   const [baiduQuota, setBaiduQuota] = useState<BaiduNetdiskQuota | null>(null);
   type Drive = "storage" | "netdisk";
-  const [opened, setOpened] = useState<{ drive: Drive; pinned: boolean } | null>(null);
+  const [opened, setOpened] = useState<{ drive: Drive; pinned: boolean; trigger: HTMLButtonElement } | null>(null);
   const drive = opened?.drive;
-  const trigger = useRef<HTMLButtonElement | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
   const baiduReady = baiduStatus?.ready === true && !baiduError;
 
@@ -310,15 +308,13 @@ export function AppTitlebarMemory() {
         if (drive === target || opened?.pinned) return;
         const button = event.currentTarget;
         hoverTimer.current = window.setTimeout(() => {
-          trigger.current = button;
-          setOpened({ drive: target, pinned: false });
+          setOpened({ drive: target, pinned: false, trigger: button });
         }, 150);
       },
       onMouseLeave: leaveDrive,
       onClick(event: MouseEvent<HTMLButtonElement>) {
         cancelHover();
-        trigger.current = event.currentTarget;
-        setOpened(pinned ? null : { drive: target, pinned: true });
+        setOpened(pinned ? null : { drive: target, pinned: true, trigger: event.currentTarget });
       },
     };
   }
@@ -327,7 +323,7 @@ export function AppTitlebarMemory() {
     cancelHover();
     setOpened(null);
     if (document.activeElement?.closest("#drive-focus")) {
-      trigger.current?.focus({ preventScroll: true });
+      opened?.trigger.focus({ preventScroll: true });
     }
   }
 
@@ -441,12 +437,7 @@ export function AppTitlebarMemory() {
           } else {
             misses += 1;
           }
-          setBaiduRechecking(
-            !nextStatus.ready &&
-              nextStatus.supported &&
-              misses < 3 &&
-              (recentlyConnected || nextStatus.cdpRunning),
-          );
+          setBaiduRechecking(Boolean(nextStatus.rechecking));
           setBaiduStatus(nextStatus);
           setBaiduError(null);
         }
@@ -535,10 +526,6 @@ export function AppTitlebarMemory() {
 
   return createPortal(
     <div className="flex h-7 translate-y-0.5 items-center gap-1.5 overflow-hidden whitespace-nowrap px-1 text-[11px] leading-none text-muted-foreground">
-      <div className="mac:hidden flex shrink-0 select-none items-center gap-1.5 pr-2 text-xs font-semibold text-foreground [-webkit-app-region:drag]">
-        <img src={appLogo} alt="" draggable={false} className="size-5" />
-        dramabridge
-      </div>
       <div className="flex h-6 items-center gap-1">
         <TitlebarMetric
           ariaLabel={`系统内存：${memoryText}`}
@@ -589,10 +576,11 @@ export function AppTitlebarMemory() {
         <AnimatePresence>
           {drive && (
             <DriveFocus
+              trigger={opened.trigger}
               pinned={opened.pinned}
               onEnter={cancelHover}
               onLeave={leaveDrive}
-              onPin={() => setOpened({ drive, pinned: true })}
+              onPin={() => setOpened({ ...opened, pinned: true })}
               onClose={closeDrive}
               title={drive === "storage" ? "素材盘" : "百度网盘"}
             >

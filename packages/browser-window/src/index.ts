@@ -1,5 +1,8 @@
 import type { chromium, BrowserContext, Page } from "playwright";
 import { openInstanceProfile, openLoginProfile, type AccountLogin } from "./profiles.js";
+import { applyBrowserVisibility, registerBrowserVisibility, browserIsHidden } from "./visibility.js";
+export { browserIsHidden, setBrowserVisibility } from "./visibility.js";
+export { profileBrowser } from "./profiles.js";
 
 export { saveAccountCredentials, saveInstanceCredentials } from "./credentials.js";
 export { readLoginSignals } from "./login-state.js";
@@ -11,7 +14,7 @@ type LaunchOptions = NonNullable<Parameters<typeof chromium.launchPersistentCont
 /** Every platform instance and interactive login uses the same profile owner. */
 export async function launchPlatformBrowserContext(
   userDataDir: string,
-  options: LaunchOptions & { reuseLogin?: boolean; credentialStatePath?: string; onCredentialWarning?: (message: string) => void } = {},
+  options: LaunchOptions & { hidden?: boolean; reuseLogin?: boolean; credentialStatePath?: string; onCredentialWarning?: (message: string) => void } = {},
 ): Promise<BrowserContext> {
   const { reuseLogin, credentialStatePath, onCredentialWarning, ...launchOptions } = options;
   return openInstanceProfile(userDataDir, launchOptions.headless !== false, credentialStatePath,
@@ -29,19 +32,22 @@ export function openAccountLogin(login: AccountLogin) {
 /** Size platform windows to two thirds of the available width and three quarters of the height. */
 async function launchBrowser(
   userDataDir: string,
-  options: LaunchOptions,
+  options: LaunchOptions & { hidden?: boolean },
 ): Promise<BrowserContext> {
   // A shared desktop chunk can be loaded before a platform configures its browser root.
   // Playwright captures that root on import, so load it only at the runtime boundary.
   const { chromium } = await import("playwright");
+  const { hidden, ...browserOptions } = options;
   const context = await chromium.launchPersistentContext(userDataDir, {
-    ...options,
+    ...browserOptions,
+    ...(hidden && process.platform === "win32" ? { args: [...(options.args ?? []), "--start-minimized"] } : {}),
     // Use the full bundled Chromium for background jobs as well as visible windows.
     channel: options.channel ?? (options.executablePath ? undefined : "chromium"),
     ...(options.headless === false ? { viewport: null } : {}),
   });
   // Playwright defaults to headless. Background checks need no native window.
   if (options.headless !== false) return context;
+  registerBrowserVisibility(context, userDataDir, process.platform === "win32" && (hidden ?? false));
 
   try {
     const page = context.pages()[0] ?? (await context.newPage());
@@ -65,6 +71,10 @@ async function launchBrowser(
         let pending = windows.get(windowId);
         if (!pending) {
           pending = (async () => {
+            if (browserIsHidden(context)) {
+              await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+              return;
+            }
             // A profile may restore a maximized/minimized window. Chromium
             // requires restoring it before setting position and dimensions.
             await session.send("Browser.setWindowBounds", {
@@ -76,6 +86,7 @@ async function launchBrowser(
           windows.set(windowId, pending);
         }
         await pending;
+        await applyBrowserVisibility(context);
       } finally {
         await session.detach().catch(() => undefined);
       }

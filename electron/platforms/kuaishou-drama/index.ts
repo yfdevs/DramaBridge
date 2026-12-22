@@ -1,5 +1,6 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { registerKuaishouCollection } from "./collection";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { seedUnconfirmedClaims, staleTaskMonitor } from "../shared/stale-task-monitor";
@@ -595,8 +596,15 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
   };
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerKuaishouDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("kuaishou-drama", id => storagePaths(readConfig(), id));
+  const list = registerCollectionAccountHandlers("kuaishou-drama", id => storagePaths(readConfig(), id));
+  stopCollection = registerKuaishouCollection(list, id => {
+    const config = readConfig();
+    process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    return { ...storagePaths(config, id), apiBaseUrl: config.apiBaseUrl };
+  });
   registerAccountControl({ platform: "kuaishou-drama", controller: runtimeController, start: startRuntime, status, onStarted: () => getStore().set("selectedAccountIds", runtimeController.current?.getStatus().accounts.filter(account => account.launched).map(account => account.accountId) ?? []) });
   taskMonitor();
   ipcMain.handle("kuaishou-drama:tasks:cleanup", () => taskMonitor().sweep());
@@ -741,6 +749,7 @@ export function stopKuaishouDramaPlatformRuntime() {
 }
 
 export async function stopKuaishouDramaPlatformService() {
+  stopCollection?.();
   await stopKuaishouAccountSync();
   await stopKuaishouRecreation();
   await runtimeController.stop();

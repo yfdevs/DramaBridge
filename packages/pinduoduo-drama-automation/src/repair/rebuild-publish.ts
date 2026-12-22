@@ -16,7 +16,7 @@ import {
   confirmDraftBatch,
   exactTopics,
   publishBatch,
-  readTopic,
+  readNamedTopic,
   uploadDraftBatch,
   type Topic,
 } from "./episode-api.js";
@@ -102,7 +102,7 @@ async function readPublished(run: RebuildRun) {
     run.signal?.throwIfAborted();
     let detail: Topic;
     try {
-      detail = await readTopic(run.page, uid, newTopic);
+      detail = await readNamedTopic(run.page, uid, newTopic);
       if (!awaitingTopicSync(detail, state)) return verifyCreatedEpisodes(detail, state, run.stage);
     } catch (error) {
       if (++failures >= 5 || Date.now() >= deadline) throw error;

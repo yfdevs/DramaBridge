@@ -146,7 +146,7 @@ test("collection follows service, isolates accounts, validates schedules and off
       const routes = await page.getByRole("tab").evaluateAll(nodes => nodes.map(node => node.getAttribute("href")));
       const service = routes.indexOf(`#/${platform}/service`);
       assert.ok(service >= 0);
-      assert.equal(routes[service + 1], `#/${platform}/collection`);
+      assert.equal(routes[service + (platform === "pinduoduo-drama" ? 2 : 1)], `#/${platform}/collection`);
       await table.getByText("暂无采集账号").waitFor();
       await add.click();
       const hint = await dialog.locator("#collection-account-id-hint").innerText();
@@ -174,7 +174,12 @@ test("collection follows service, isolates accounts, validates schedules and off
         if (anchorDates.has(platform)) assert.ok((await tooltip.innerText()).includes(anchorDates.get(platform)!));
       }
       const manual = row.getByRole("button", { name: "手动采集", exact: true });
-      assert.ok(await manual.isDisabled());
+      assert.equal(await manual.isEnabled(), platform === "kuaishou-drama");
+      if (platform === "kuaishou-drama") {
+        await assert.rejects(page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke(
+          "kuaishou-drama:collection:run", "未添加的账号",
+        )), /采集账号无效/);
+      }
       assert.ok(await row.getByRole("button", { name: "登录", exact: true }).isEnabled());
       await row.getByText("未登录", { exact: true }).waitFor();
       assert.ok(await row.getByRole("button", { name: "编辑", exact: true }).isEnabled());

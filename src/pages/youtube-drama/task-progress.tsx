@@ -115,7 +115,7 @@ export function YoutubeTaskProgress({
             title={[retry,stage,episodes,failure?`${failure.reason}\n${failure.action}`:progress?.message,transfer,speed].filter(Boolean).join("\n")}
             className={`min-w-0 flex-1 truncate ${task.error ? "text-destructive" : "text-muted-foreground"} ${shimmerStage ? "motion-safe:shimmer" : ""}`}
           >
-            {label || "—"}
+            {label || ""}
           </OverflowText>
     );
   }

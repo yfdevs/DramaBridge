@@ -39,7 +39,7 @@ export async function ensureBaiduCdpPort(port: number) {
   let lastProbeError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (await isBaiduCdpPort(port, error => { lastProbeError = error; })) return;
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500));
+    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
   }
   throw new CdpConnectionError({
     message: 'BAIDU_NETDISK_CLIENT_RESTART_REQUIRED: 无法连接百度网盘客户端，暂时不能下载素材。请点击软件顶部的“网盘”状态，打开连接管理，点击“启动并连接”；若客户端已打开，点击“重启连接”。完成网盘登录，确认显示“已连接”后，再重试失败任务。无需修改发布账号',

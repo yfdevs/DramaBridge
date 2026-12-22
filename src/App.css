@@ -401,21 +401,20 @@ body:has(
 }
 
 .drive-overlay {
-  --drive-inset: 0px;
+  --drive-width: 376px;
+  --drive-padding: 1.25rem;
+  --drive-start: calc(var(--drive-left) - var(--drive-padding));
+  --drive-inset: clamp(0px, var(--drive-start), 100% - var(--drive-width));
 }
-.platform-win .drive-overlay {
-  /* Leave room for the app name and keep both titlebar triggers above the hover area. */
-  --drive-inset: clamp(0px, 100% - 376px, 108px);
+.platform-mac .drive-overlay {
+  --drive-start: calc(var(--drive-right) + var(--drive-padding) - var(--drive-width));
 }
 .drive-depth {
-  --drive-focus: ellipse clamp(590px, 65vw, 960px) max(820px, 105vh) at calc(var(--drive-inset) + 148px) 0;
+  --drive-focus: ellipse clamp(590px, 65vw, 960px) max(820px, 105vh) at calc((var(--drive-left) + var(--drive-right)) / 2) 0;
   position: absolute;
   /* Extend only the filters through the titlebar, leaving its drag area intact. */
   inset: calc(-1 * var(--app-titlebar-height)) 0 0;
   pointer-events: none;
-}
-.platform-mac .drive-depth {
-  --drive-focus: ellipse clamp(590px, 65vw, 960px) max(820px, 105vh) at right 148px top 0;
 }
 .app-chrome-control[aria-controls="drive-focus"][aria-expanded="true"] {
   background: var(--chrome-selected);
