@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { chromium } from "playwright";
-import { captureScreenshots, prepare } from "../src/studio.js";
+import { captureScreenshots, prepare, startPreview } from "../src/studio.js";
 
 test("partial asset response still produces five distinct named page captures", async t => {
   const dir = await mkdtemp(path.join(tmpdir(), "studio-capture-"));
@@ -44,8 +44,10 @@ test("partial asset response still produces five distinct named page captures", 
           document.body.style.background = 'hsl(' + n*60 + ',50%,80%)';
           const view = document.querySelector('.canvas-viewport');
           view.innerHTML = '<div data-video-shot="s'+n+'"><video></video><button data-canvas-preview>预览</button></div>';
+          const start = performance.now();
           Object.defineProperties(view.querySelector('video'), {
-            currentTime: {value: 2}, paused: {value: false}, duration: {value: 7}
+            currentTime: {get: () => 2 + (performance.now() - start) / 1000},
+            paused: {value: false}, duration: {value: 7}, readyState: {value: 4}
           });
         }
       </script>` });
@@ -61,4 +63,33 @@ test("partial asset response still produces five distinct named page captures", 
   assert.deepEqual(files.sort(), ["剧创_人物资产.png", "剧创_第1集.png", "剧创_第2集.png", "剧创_第3集.png", "剧创_第4集.png"].sort());
   const images = await Promise.all(files.map(file => readFile(path.join(dir, file), "base64")));
   assert.equal(new Set(images).size, 5);
+});
+
+test("a replaced paused preview must play real frames before capture, and broken media reports the reason", async t => {
+  const browser = await chromium.launch({ headless: true, ...(process.platform === "win32" ? { channel: "msedge" } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(`
+    <button data-canvas-action="width">宽度</button>
+    <div class="canvas-viewport" style="height:600px">
+      <div data-video-shot="shot"><video></video><button data-canvas-preview>预览</button></div>
+    </div>
+    <script>
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      setInterval(() => { ctx.fillText(String(Date.now()), 1, 20); }, 60);
+      document.querySelector('button[data-canvas-preview]').onclick = () => {
+        const v = document.createElement('video');
+        document.querySelector('video').replaceWith(v);
+        v.srcObject = canvas.captureStream(15);
+      };
+    </script>`);
+  const video = await startPreview(page, "shot");
+  assert.ok(await video.evaluate((v: HTMLVideoElement) => v.muted && !v.paused && v.currentTime > 0));
+  await page.evaluate(() => {
+    document.querySelector<HTMLButtonElement>("[data-canvas-preview]")!.onclick = () => {
+      Object.defineProperty(document.querySelector("video"), "error", { value: { code: 3 } });
+    };
+  });
+  await assert.rejects(startPreview(page, "shot"), /视频解码失败/);
 });

@@ -30,9 +30,11 @@ class DeviceTests(unittest.TestCase):
     def test_cpu_wheel_and_unavailable_cuda_are_not_ready(self, _):
         with patch.object(torch.version, "cuda", None), patch.object(torch, "__version__", "2.10.0+cpu"):
             self.assertEqual(runtime_status(), "cu128")
+            self.assertEqual(runtime_status(allow_cpu=True), "cpu")
         with patch.object(torch.version, "cuda", "12.8"), patch.object(torch, "__version__", "2.10.0+cu128"), \
                 patch("torch.cuda.is_available", return_value=False):
             self.assertEqual(runtime_status(), "unavailable")
+            self.assertEqual(runtime_status(allow_cpu=True), "unavailable")
 
     @patch("setup_runtime.query", return_value="CUDA UMD Version: 13.3")
     @patch("torch.cuda.get_device_capability", return_value=(12, 0))

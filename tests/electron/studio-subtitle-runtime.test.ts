@@ -39,6 +39,20 @@ test("Windows Store Python errors have an actionable diagnosis", () => {
   }
 });
 
+test("pip errors point to the failing resource without exposing a package URL", () => {
+  for (const [detail, expected] of [
+    ["[Errno 28] No space left", /磁盘空间不足/],
+    ["[WinError 5] Access denied", /权限/],
+    ["CERTIFICATE_VERIFY_FAILED", /证书/],
+    ["ReadTimeoutError", /超时/],
+    ["No matching distribution found for torch", /No matching distribution/],
+  ] as const) {
+    const message = pythonFailure("Command failed\npip 安装失败，ERROR: " + detail + " https://host/token").message;
+    assert.match(message, expected);
+    assert.doesNotMatch(message, /token|Command failed/);
+  }
+});
+
 test("missing Python triggers setup before any media work and reports offline failure", async t => {
   const runtimeRoot = await mkdtemp(path.join(tmpdir(), "studio-runtime-"));
   t.after(() => rm(runtimeRoot, { recursive: true, force: true }));
@@ -90,4 +104,38 @@ test("a previously installed CPU environment is repaired in place once and STTN 
   assert.deepEqual((await readFile(path.join(env, "trace"), "utf8")).trim().split(/\r?\n/), [
     "--repair-cuda cu128", "--install-ocr", "--verify-sttn " + model, "--verify-sttn " + model,
   ]);
+});
+
+test("a failed CUDA download uses a verified CPU wheel once per session and rejects unusable CUDA", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "studio-cpu-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const environmentRoot = path.join(root, "user-data");
+  const env = path.join(environmentRoot, ".venv");
+  const scripts = path.join(root, "python");
+  await mkdir(scripts);
+  await mkdir(path.join(root, "models"));
+  for (const file of ["python/worker.py", "python/av.py", "python/rapidocr_onnxruntime.py", "models/generator.py", "models/sttn.pth"])
+    await writeFile(path.join(root, file), "");
+  await writeFile(path.join(scripts, "engine.py"), "class Engine: pass\n");
+  await execFileAsync(process.platform === "win32" ? "python" : "python3", ["-m", "venv", "--without-pip", env]);
+  await writeFile(path.join(scripts, "setup_runtime.py"), [
+    "from pathlib import Path",
+    "def runtime_status(allow_cpu=False): return 'unavailable' if Path('broken').exists() else 'cpu' if allow_cpu else 'cu128'",
+    "def needs_cuda_ocr(): return False",
+    "if __name__ == '__main__':",
+    "    with open('attempts', 'a') as f: f.write('1')",
+    "    print('CUDA_FALLBACK cu128 ReadTimeoutError')",
+  ].join("\n"));
+  const messages: string[] = [];
+  const options = {
+    runtimeRoot: root, environmentRoot, candidates: [],
+    prepareInstaller: async () => { throw new Error("unexpected Python installation"); },
+    progress: (message: string) => messages.push(message),
+  };
+  await prepareSubtitleRuntime(options);
+  await prepareSubtitleRuntime(options);
+  assert.equal(await readFile(path.join(scripts, "attempts"), "utf8"), "1");
+  assert.ok(messages.some(message => /CPU.*超时/.test(message)));
+  await writeFile(path.join(scripts, "broken"), "");
+  await assert.rejects(prepareSubtitleRuntime(options), /未能使用 NVIDIA/);
 });

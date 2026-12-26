@@ -63,7 +63,8 @@ export function planTour(project: Project, draw: (limit: number) => number = ran
   const screenshots = firstFour(project).map((e) => {
     const shot = e.shots.find((s) => s.end - s.start >= 5) ?? e.shots.find((s) => s.end > s.start);
     if (!shot) throw new Error("第 " + e.number + " 集缺少可截图的分镜");
-    return { number: e.number, shot };
+    const backup = e.shots.find(s => s.id !== shot.id && s.end - s.start >= 5);
+    return { number: e.number, shot, backup };
   });
   const playable = screenshots.filter(({ shot }) => shot.end - shot.start >= 5);
   if (playable.length < 2) throw new Error("前四集中至少需要两集包含可播放 5 秒的分镜");
@@ -173,7 +174,11 @@ async function openProject(page: Page, id: string) {
 export async function prepare(page: Page, folder: string, progress: (text: string, stageFraction?: number) => void, log: StudioLog, signal?: AbortSignal) {
   await page.waitForFunction(() =>
     document.querySelector("#importDialog[open], .workspace:not([inert]) [data-episode]"),
-  );
+    undefined, { polling: 250, timeout: 60000 },
+  ).catch(error => {
+    if (error.name !== "TimeoutError") throw error;
+    throw new Error("工作台加载超过 60 秒，未显示导入窗口或剧集列表，请检查大狗熊能否正常打开项目");
+  });
   if (!(await page.locator("#importDialog").isVisible()))
     await page.locator("#chooseProjectButton").click();
   await page.locator("#importFolder").fill(folder);
@@ -224,7 +229,13 @@ export async function prepare(page: Page, folder: string, progress: (text: strin
   return plan;
 }
 
-async function startPreview(page: Page, id: string, pointer?: StudioPointer) {
+export class PreviewError extends Error {
+  constructor(readonly episode: number, reason: unknown) {
+    super("第 " + episode + " 集分镜预览失败，" + studioMessage(reason));
+  }
+}
+
+export async function startPreview(page: Page, id: string, pointer?: StudioPointer) {
   const media = page.locator('[data-video-shot="' + id + '"]');
   const video = media.locator("video");
   await media.waitFor();
@@ -253,23 +264,51 @@ async function startPreview(page: Page, id: string, pointer?: StudioPointer) {
   const play = media.locator("[data-canvas-preview]");
   if (pointer) await pointer.click(play, 60000);
   else await play.click({ timeout: 60000 });
+  // Leaving the card can pause a hover preview. Keep the recording pointer
+  // near the edge and re-resolve the video if the workbench replaces it.
   const box = await media.boundingBox();
-  if (!pointer) await page.mouse.move(1, 1);
-  else if (box)
-    await pointer.move(box.x - randomInt(17, 44), box.y + (box.height * randomInt(25, 76)) / 100);
-  await page.waitForFunction(
-    (shotId) => {
-      const v = document.querySelector<HTMLVideoElement>(
-        '[data-video-shot="' + shotId + '"] video',
-      );
-      if (v?.error) throw new Error("分镜小窗播放失败");
-      return v && !v.paused && v.currentTime > 0;
-    },
-    id,
-    { timeout: 15000 },
-  );
-
-  return video;
+  if (pointer && box) await pointer.move(box.x + box.width * 0.08, box.y + box.height * 0.8);
+  const started = Date.now();
+  let previous = -1, retried = false, resumed = false;
+  let reason = "视频尚未加载";
+  while (Date.now() - started < 30000) {
+    const state = await video.evaluate((v: HTMLVideoElement) => ({
+      source: !!(v.currentSrc || v.src || v.srcObject || v.querySelector("source[src]")),
+      time: v.currentTime, paused: v.paused, ended: v.ended, ready: v.readyState,
+      error: v.error?.code,
+    }), undefined, { timeout: 5000 });
+    if (state.error) {
+      reason = ["", "加载中断", "视频读取失败", "视频解码失败", "视频格式或路径不可用"][state.error] || "视频加载失败";
+    } else if (!state.paused && !state.ended && state.ready >= 2 && state.time > previous && previous >= 0) {
+      return video;
+    } else {
+      reason = !state.source ? "未加载视频源" : state.paused ? "播放器已暂停"
+        : state.ready < 2 ? "视频缓冲超时" : "播放进度停在 " + state.time.toFixed(1) + " 秒";
+    }
+    previous = state.time;
+    const elapsed = Date.now() - started;
+    if (!retried && (state.error || (!state.source && elapsed >= 1500))) {
+      retried = true;
+      if (state.source) await video.evaluate((v: HTMLVideoElement) => v.load());
+      else await play.click({ timeout: 5000 });
+      resumed = false;
+    } else if (state.error) {
+      break;
+    } else if (!resumed && state.source && (state.paused || state.ended) && elapsed >= 400) {
+      resumed = true;
+      await video.evaluate((v: HTMLVideoElement) => {
+        v.muted = true;
+        if (v.ended) v.currentTime = 0;
+        void v.play().catch(() => {});
+      });
+    } else if (!retried && elapsed >= 8000 && state.source) {
+      retried = true;
+      await video.evaluate((v: HTMLVideoElement) => v.load());
+      resumed = false;
+    }
+    await sleep(125);
+  }
+  throw new Error(reason + "，请检查该集分镜视频能否在工作台中播放");
 }
 
 export function screenshotName(episode?: number) {
@@ -305,18 +344,24 @@ export async function captureScreenshots(
     );
   });
   await page.screenshot({ path: path.join(dir, screenshotName()) });
-  for (const [i, { number, shot }] of plan.screenshots.entries()) {
+  for (const [i, { number, shot, backup }] of plan.screenshots.entries()) {
     const name = screenshotName(number);
     progress("正在截图 " + (i + 2) + "/5 " + name, (i + 2) / 6);
     await page.locator('[data-episode="' + number + '"]').click();
     await page.locator('.episode-row.active[data-episode="' + number + '"]').waitFor();
-    const video = await startPreview(page, shot.id);
+    const video = await startPreview(page, shot.id).catch(async error => {
+      if (!backup) throw new PreviewError(number, error);
+      progress("第 " + number + " 集预览异常，正在切换分镜截图", (i + 2) / 6);
+      return startPreview(page, backup.id).catch(reason => { throw new PreviewError(number, reason); });
+    });
     await video.evaluate(
       async (v: HTMLVideoElement) => {
         const time = Math.min(1.5, v.duration / 2);
+        const deadline = performance.now() + 15000;
         while (v.currentTime < time && !v.ended) {
-          if (v.error || !v.isConnected) throw new Error("分镜截图时播放中断");
-          await new Promise(requestAnimationFrame);
+          if (v.error || !v.isConnected || performance.now() > deadline)
+            throw new Error("分镜截图时播放中断");
+          await new Promise(resolve => setTimeout(resolve, 50));
         }
       },
       undefined,
@@ -367,7 +412,7 @@ async function playOnCanvas(page: Page, id: string, pointer: StudioPointer) {
             sent = 0;
           }
         }
-        await new Promise(requestAnimationFrame);
+        await new Promise(resolve => setTimeout(resolve, 16));
       }
       v.pause();
     },
@@ -402,6 +447,11 @@ export async function tour(page: Page, plan: ReturnType<typeof planTour>, pointe
   }
   for (const { number, shot } of plan.episodes) {
     await pointer.click(page.locator('[data-episode="' + number + '"]'));
-    await playOnCanvas(page, shot.id, pointer);
+    await page.locator('.episode-row.active[data-episode="' + number + '"]').waitFor();
+    try {
+      await playOnCanvas(page, shot.id, pointer);
+    } catch (error) {
+      throw new PreviewError(number, error);
+    }
   }
 }

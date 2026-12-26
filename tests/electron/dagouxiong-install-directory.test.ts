@@ -85,11 +85,32 @@ test("studio checks the saved installation before asking for footage", {
         await page.getByRole("alertdialog").getByRole("button", { name: "确认删除" }).click();
         await remove.waitFor({ state: "detached" });
         assert.equal(await table.getByRole("button", { name: "剧目乙" }).count(), 1);
-        await page.getByRole("button", { name: "清空处理记录" }).click();
-        await record.click();
+        await page.getByRole("button", { name: "添加本地目录", exact: true }).click();
         await page.getByText(/未找到大狗熊启动程序/).first().waitFor();
         await page.evaluate(() => { location.hash = "/wechat-drama/logs"; });
         await page.getByText(/剧创.*任务未完成.*未找到大狗熊启动程序/).first().waitFor();
+      }
+    } finally {
+      await app.close();
+    }
+  }
+  // Restart the whole desktop, not just the renderer. Only the undeleted
+  // directory should come back, even though the studio isn't installed.
+  for (const cleared of [false, true]) {
+    const app = await launch();
+    try {
+      const page = await app.firstWindow();
+      await page.waitForURL("**/wechat-drama/service");
+      await page.getByRole("link", { name: "大狗熊", exact: true }).click();
+      const jobs = () => page.evaluate(() =>
+        (window as unknown as IpcWindow).ipcRenderer.invoke("wechat-drama:studio:list"));
+      if (cleared) {
+        assert.deepEqual(await jobs(), []);
+      } else {
+        await page.getByRole("button", { name: "剧目乙" }).waitFor();
+        assert.deepEqual((await jobs()).map((job: { root: string }) => job.root), ["剧目乙"]);
+        await page.getByRole("button", { name: "清空处理记录" }).click();
+        await page.getByRole("button", { name: "选择剧目并开始" }).waitFor();
       }
     } finally {
       await app.close();

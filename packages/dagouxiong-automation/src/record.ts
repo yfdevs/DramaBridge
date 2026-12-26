@@ -1,8 +1,50 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm, rmdir } from "node:fs/promises";
+import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "playwright";
+import { installPointer } from "./pointer.js";
+import { type planTour, PreviewError, tour } from "./studio.js";
+
+export async function recordTour(
+  page: Page, plan: ReturnType<typeof planTour>, ffmpeg: string, output: string,
+  progress: (message: string) => void, signal?: AbortSignal,
+) {
+  const outputDir = path.dirname(output);
+  const project = await page.locator("#projectSelect").inputValue();
+  await mkdir(outputDir);
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      signal?.throwIfAborted();
+      const pointer = await installPointer(page);
+      progress("后台录制资产和第 " + plan.episodes.map((e) => e.number).join("、") + " 集");
+      try {
+        await record(page, ffmpeg, output, () => tour(page, plan, pointer), signal);
+        return;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!(error instanceof PreviewError) || attempt > 0) throw error;
+        // Discard the stalled recording. Reopen the existing project without
+        // importing or submitting another paid generation request.
+        progress(error.message + "，正在重新录制");
+        const episode = plan.episodes.find(e => e.number === error.episode);
+        if (episode?.backup) {
+          episode.shot = episode.backup;
+          episode.backup = undefined;
+        }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
+        await page.locator("[data-episode]").first().waitFor();
+        if (await page.locator("#projectSelect").inputValue() !== project)
+          throw new Error("重新录制时工作台项目不匹配");
+      }
+    }
+  } catch (error) {
+    // Only remove an empty output directory created by this attempt.
+    await rmdir(outputDir).catch(() => {});
+    throw error;
+  }
+}
 
 // Chromium pushes changed frames. Hold the last frame while the studio is still.
 export async function record(

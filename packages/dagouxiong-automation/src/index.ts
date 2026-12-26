@@ -1,15 +1,14 @@
 import { launchBackgroundStudio } from "./background.js";
 import { prepareSubtitleRuntime, type Installer } from "@dramabridge/subtitle-removal";
-import { mkdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { eraseClips, eraseFirstFour, splitFirstFour, withSeriesCuts, type EraseOptions, type SeriesSplit } from "./episodes.js";
 export { screenshotName } from "./studio.js";
 export { findVideos } from "./episodes.js";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type Page } from "playwright";
-import { captureScreenshots, prepare, tour } from "./studio.js";
-import { record } from "./record.js";
-import { installPointer } from "./pointer.js";
+import { captureScreenshots, prepare } from "./studio.js";
+import { recordTour } from "./record.js";
 import { ensureStudioKey } from "./settings.js";
 import { studioMessage, type StudioLog } from "./log.js";
 export { studioMessage, type StudioLog } from "./log.js";
@@ -87,11 +86,8 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
     progress("正在导入擦除后的四集");
     const plan = await prepare(page, folder, progress, log, media.signal);
     media.signal?.throwIfAborted();
-    const pointer = await installPointer(page);
-    await mkdir(outputDir);
     options.onStage?.(3);
-    progress("后台录制资产和第 " + plan.episodes.map((e) => e.number).join("、") + " 集");
-    await record(page, options.ffmpeg, output, () => tour(page, plan, pointer), media.signal);
+    await recordTour(page, plan, options.ffmpeg, output, progress, media.signal);
     media.signal?.throwIfAborted();
     log("info", "录屏已保存到 " + output);
     try {

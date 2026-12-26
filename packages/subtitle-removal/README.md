@@ -38,6 +38,7 @@ macOS/Linux 的解释器路径为 `.venv/bin/python`。setup 从 [VSR 固定版�
 首次安装或换电脑后运行一次 `pnpm run setup`。安装器在包内创建或复用 .venv，处理视频时不下载依赖。
 
 - NVIDIA 通过 nvidia-smi 检查驱动支持的 CUDA 版本，选择 [PyTorch 2.10 官方 CUDA 12.8 或 12.6 包](https://pytorch.org/get-started/previous-versions/)。安装文件可能需要数 GB 空间。
+- Windows x64 的 Python 3.12 环境直接下载对应的 PyTorch 安装包并校验 SHA-256，下载出错时会尝试另一处官方下载地址。普通依赖沿用 pip 配置的源。CUDA 安装失败时，桌面端会检查可用的 CPU 版本并提示降速。同一次运行的后续任务会复用检查通过的 CPU 环境，重启应用后可再次尝试安装 CUDA。
 - Windows Intel 显卡使用 OpenVINO。AMD 显卡尝试 DirectML，属于实验支持。运行时依次尝试检测 CUDA、OpenVINO GPU、DirectML，均不可用时使用 CPU。
 - 首次使用 OpenVINO 或 DirectML 时在内存中编译，按输入尺寸在同一批次内复用。切镜和末尾不足 6 帧的小组用 CPU。显卡推理失败会重做当前组，后续使用 CPU。结果的 devices 列出实际参与修复的设备，fallback 记录降级原因。
 

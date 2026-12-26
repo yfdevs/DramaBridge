@@ -9,10 +9,20 @@ const execute = promisify(execFile);
 const windows = process.platform === "win32";
 const binary = windows ? "Scripts/python.exe" : "bin/python";
 const flags = ["-E", "-s", "-B", "-X", "utf8"];
+// Don't retry a multi-GB download for every drama in the same desktop session.
+const cpuFallbacks = new Map<string, string>();
 
 export type Installer = (root: string, signal: AbortSignal, log: (text: string) => void) => Promise<string>;
 
 export function pythonFailure(message: string) {
+  const pip = message.match(/pip 安装失败，([^\r\n]+)/)?.[1];
+  if (pip) {
+    if (/Errno 28\b|WinError 112\b|no space left/i.test(pip)) return new Error("磁盘空间不足，请清理用户目录和临时目录所在磁盘后重试。");
+    if (/Errno 13\b|WinError (5|32)\b|permission denied/i.test(pip)) return new Error("依赖目录无写入权限或文件被占用，请关闭占用程序并检查目录权限。");
+    if (/CERTIFICATE_VERIFY_FAILED/i.test(pip)) return new Error("下载依赖时证书验证失败，请检查系统时间和网络代理。");
+    if (/timed out|ReadTimeout|ConnectionError|Max retries exceeded/i.test(pip)) return new Error("下载依赖时连接中断或超时，请检查网络和代理后重试。");
+    return new Error("pip 安装失败，" + pip.replace(/https?:\/\/\S+/gi, "[下载地址]").slice(0, 410));
+  }
   if (/Python was not found|Microsoft Store|spawn .*ENOENT/i.test(message))
     return new Error("未找到可用的 Python 3.12，请联网重试自动安装，或安装 64 位 Python 3.12 后重启应用。");
   if (/ModuleNotFoundError|DLL load failed/i.test(message))
@@ -48,7 +58,8 @@ export async function prepareSubtitleRuntime(options: {
   const local = path.join(environmentRoot, ".venv", binary);
   const probe = async (file: string) => (await run(file, [...flags, "-c",
     "import av, rapidocr_onnxruntime; from engine import Engine; from setup_runtime import runtime_status, needs_cuda_ocr; " +
-    "state = runtime_status(); print('cuda-ocr' if state == 'cuda' and needs_cuda_ocr() else state)",
+    (cpuFallbacks.has(file) ? "state = runtime_status(allow_cpu=True); " : "state = runtime_status(); ") +
+    "print('cuda-ocr' if state == 'cuda' and needs_cuda_ocr() else state)",
   ])).split(/\r?\n/).pop();
   const inspect = async (file: string) => existsSync(file) ? probe(file).catch(() => undefined) : undefined;
   const install = async (file: string, args: string[], label: string) => {
@@ -58,7 +69,12 @@ export async function prepareSubtitleRuntime(options: {
       progress(`${label}，已用 ${Math.floor((Date.now() - started) / 1000)} 秒`);
     }, 10000);
     try {
-      await run(file, [...flags, "setup_runtime.py", ...args], 3600000);
+      const output = await run(file, [...flags, "setup_runtime.py", ...args], 3600000);
+      const fallback = output.match(/^CUDA_FALLBACK cu12[68] (.*)$/m);
+      if (fallback) {
+        const reason = pythonFailure("pip 安装失败，" + fallback[1]).message;
+        cpuFallbacks.set(python, reason);
+      }
     } finally {
       clearInterval(timer);
     }
@@ -114,7 +130,9 @@ export async function prepareSubtitleRuntime(options: {
       }
       status = "cuda";
     }
-    if (status !== "cuda" && (repair || status !== "ready")) {
+    if (status === "cpu") {
+      progress("CUDA 安装未完成，已验证 CPU 可用，本次擦除会较慢。" + cpuFallbacks.get(python));
+    } else if (status !== "cuda" && (repair || status !== "ready")) {
       stage = "复检字幕擦除 CUDA 环境";
       throw new Error("CUDA 版 PyTorch 未能使用 NVIDIA 显卡，请检查驱动和显卡状态后重试。");
     }
@@ -135,6 +153,8 @@ export async function prepareSubtitleRuntime(options: {
   } catch (error) {
     signal?.throwIfAborted();
     const detail = error instanceof Error ? pythonFailure(error.message).message : String(error);
+    if (error instanceof Error && error.message.includes("pip 安装失败，"))
+      throw new Error(stage + "失败，" + detail);
     const hint = /验证 STTN|复检/.test(stage) ? "请检查 NVIDIA 驱动和可用显存。" : "请检查网络和磁盘空间后重试。";
     throw new Error(stage + "失败，" + hint + "\n" + detail.slice(-500));
   }

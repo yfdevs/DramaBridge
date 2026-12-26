@@ -1,5 +1,6 @@
-import { app, BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
+import { app, BrowserWindow, dialog, safeStorage, shell, type OpenDialogOptions } from "electron";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import PQueue from "p-queue";
 import type { AutomationLogger } from "@dramabridge/automation-logging";
@@ -12,7 +13,9 @@ import { getDagouxiongInstallDir, getGlobalMaterialDirectory, getStudioArkKey } 
 import { splitEditingSeries } from "@dramabridge/video-separation";
 import { preparePythonInstaller } from "../../../packages/youtube-automation/src/python-bootstrap";
 import { emitIpcEvent, trpcIpc } from "../../ipc";
-import { StudioQueue } from "./studio-queue";
+import { openAutomationDatabase } from "../../storage/database";
+import { StudioJobRepository } from "../../storage/dagouxiong-jobs";
+import { StudioQueue, type RecordVideo } from "./studio-queue";
 import { ensureBaiduNetdiskShareDownloaded, type BaiduNetdiskDownloadRecord } from "../baidu-netdisk";
 
 // Manual recordings and WeChat material preparation use the same workbench.
@@ -46,7 +49,23 @@ export const prepareTaskStudio: MaterialHost["studio"] = (folder, clips, log, si
   });
 
 export function registerStudioVideo(createLogger: () => AutomationLogger) {
-  const queue = new StudioQueue(studioWorker, async ({ id, root, shareText, signal, erasedFolder, onErased }, progress) => {
+  let queue: StudioQueue | undefined;
+  function getQueue() {
+    if (queue) return queue;
+    const { database } = openAutomationDatabase();
+    try {
+      const repository = new StudioJobRepository(database, safeStorage);
+      queue = new StudioQueue(studioWorker, record, jobs => emitIpcEvent("wechat-drama:studio:jobs", jobs), repository);
+      app.once("before-quit", () => queue?.shutdown());
+      app.once("will-quit", () => database.close());
+      return queue;
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+  }
+
+  const record: RecordVideo = async ({ id, root, shareText, signal, erasedFolder, onErased }, progress) => {
     const logger = createLogger().child({ context: { taskId: id } });
     let download: BaiduNetdiskDownloadRecord | undefined;
     try {
@@ -69,13 +88,13 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
       const output = await makeStudioVideo({
         log: (level, message) => { if (!signal.aborted) logger[level]("剧创 · " + message); },
         ...studioOptions(getDagouxiongInstallDir(), root),
-        signal, erasedFolder, onErased,
+        signal, erasedFolder: erasedFolder && existsSync(erasedFolder) ? erasedFolder : undefined, onErased,
         onStage: (next) => { stage = next; },
         progress: (message, fraction) => progress(stage, message, fraction),
       });
       signal.throwIfAborted();
       logger.info("剧创 · 整剧切片、工作台录屏和 5 张截图已完成", { output });
-      if (!queue.list().some(job => job.status === "queued")) shell.showItemInFolder(output);
+      if (!getQueue().list().some(job => job.status === "queued")) shell.showItemInFolder(output);
       return output;
     } catch (error) {
       if (signal.aborted) logger.info("剧创 · 任务已停止", { directory: root });
@@ -85,15 +104,15 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
       releaseLocalMaterial(download);
       await logger.flush().catch(() => {});
     }
-  }, jobs => emitIpcEvent("wechat-drama:studio:jobs", jobs));
+  };
 
-  trpcIpc.handle("wechat-drama:studio:list", () => queue.list());
-  trpcIpc.handle("wechat-drama:studio:pause", (_, id: string) => queue.pause(id));
-  trpcIpc.handle("wechat-drama:studio:resume", (_, id: string) => queue.resume(id));
-  trpcIpc.handle("wechat-drama:studio:remove", (_, id: string) => queue.remove(id));
-  trpcIpc.handle("wechat-drama:studio:retry", (_, id: string) => queue.retry(id));
-  trpcIpc.handle("wechat-drama:studio:clear-history", () => queue.clearHistory());
-  trpcIpc.handle("wechat-drama:studio:reveal", (_, id: string) => shell.showItemInFolder(queue.output(id)));
+  trpcIpc.handle("wechat-drama:studio:list", () => getQueue().list());
+  trpcIpc.handle("wechat-drama:studio:pause", (_, id: string) => getQueue().pause(id));
+  trpcIpc.handle("wechat-drama:studio:resume", (_, id: string) => getQueue().resume(id));
+  trpcIpc.handle("wechat-drama:studio:remove", (_, id: string) => getQueue().remove(id));
+  trpcIpc.handle("wechat-drama:studio:retry", (_, id: string) => getQueue().retry(id));
+  trpcIpc.handle("wechat-drama:studio:clear-history", () => getQueue().clearHistory());
+  trpcIpc.handle("wechat-drama:studio:reveal", (_, id: string) => shell.showItemInFolder(getQueue().output(id)));
   trpcIpc.handle("wechat-drama:studio:add-baidu", async (_, input: { shareText: string; title: string }) => {
     if (typeof input?.shareText !== "string" || typeof input.title !== "string") throw new Error("请输入百度网盘分享链接");
     if (!input.title.trim()) throw new Error("请输入剧名");
@@ -105,7 +124,7 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
     const title = safeFileName(input.title, { replacement: "_" });
     const root = path.resolve(getGlobalMaterialDirectory(), "dagouxiong", shareId, title);
     await checkTaskStudio();
-    return queue.addBaidu(root, url.href);
+    return getQueue().addBaidu(root, url.href);
   });
 
   let selecting = false;
@@ -120,7 +139,7 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
         properties: ["openDirectory", "multiSelections"],
       };
       const result = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options));
-      return queue.add(result.canceled ? [] : result.filePaths);
+      return getQueue().add(result.canceled ? [] : result.filePaths);
     } catch (error) {
       const reason = studioMessage(error);
       const logger = createLogger();

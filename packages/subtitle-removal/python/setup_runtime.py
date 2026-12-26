@@ -1,4 +1,5 @@
 """Install and recheck the subtitle package's private virtualenv."""
+import platform
 import re
 import subprocess
 import sys
@@ -10,6 +11,16 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV = (Path(sys.argv[1]) if __name__ == "__main__" and len(sys.argv) > 1
        and not sys.argv[1].startswith("--") else ROOT) / ".venv"
 PYTHON = ENV / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+# Digests from the official PyTorch wheel indexes for CPython 3.12, Windows x64.
+WINDOWS_TORCH = {
+    "cu128": "fbde8f6a9ec8c76979a0d14df21c10b9e5cab6f0d106a73ca73e2179bc597cae",
+    "cu126": "95d8409b8a15191de4c2958e86ca47f3ea8f9739b994ee4ca0e7586f37336413",
+}
+
+
+class InstallError(RuntimeError):
+    pass
 
 
 def query(*command):
@@ -32,18 +43,53 @@ def cuda_build(status):
 
 
 def install(*packages, python=PYTHON):
-    subprocess.run([str(python), "-E", "-s", "-m", "pip", "install", "--disable-pip-version-check",
-                    "--no-cache-dir", "--progress-bar", "off", *packages], check=True)
+    result = subprocess.run([str(python), "-E", "-s", "-X", "utf8", "-m", "pip", "install",
+                             "--disable-pip-version-check", "--no-cache-dir", "--progress-bar", "off",
+                             "--timeout", "60", "--retries", "2", *packages],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    if result.returncode:
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        reasons = [line for line in lines if re.search(
+            r"^ERROR:|Error:|timed out|CERTIFICATE_VERIFY_FAILED|WinError|Errno", line, re.I)]
+        detail = " ".join((reasons or lines)[-3:]) or f"pip 退出码 {result.returncode}"
+        raise InstallError(re.sub(r"https?://\S+", "[下载地址]", detail)[:700])
+
+
+def windows_cuda_wheel(build):
+    return (sys.platform == "win32" and sys.version_info[:2] == (3, 12)
+            and platform.machine().lower() in ("amd64", "x86_64") and build in WINDOWS_TORCH)
 
 
 def install_cuda(build, python):
-    if build not in ("cu126", "cu128"):
+    if build not in WINDOWS_TORCH:
         raise ValueError("无效的 CUDA 安装版本")
-    install(f"torch==2.10.0+{build}", "--index-url", f"https://download.pytorch.org/whl/{build}",
-            python=python)
+    if not windows_cuda_wheel(build):
+        install(f"torch==2.10.0+{build}", "--index-url", f"https://download.pytorch.org/whl/{build}",
+                python=python)
+        return
+    # Keep ordinary dependencies on pip's configured index. Only torch needs
+    # the PyTorch CDN. Both official hosts serve the same wheel.
+    wheel = f"whl/{build}/torch-2.10.0%2B{build}-cp312-cp312-win_amd64.whl#sha256={WINDOWS_TORCH[build]}"
+    try:
+        install(f"https://download.pytorch.org/{wheel}", python=python)
+    except InstallError as error:
+        if re.search(r"Errno (28|13)\b|WinError (5|32|112)\b", str(error)):
+            raise
+        install(f"https://download-r2.pytorch.org/{wheel}", python=python)
 
 
-def runtime_status():
+def try_cuda(build, python):
+    try:
+        install_cuda(build, python)
+    except InstallError as error:
+        if not windows_cuda_wheel(build):
+            raise
+        # The standard Windows torch wheel in requirements.txt runs on CPU.
+        # The desktop will check the actual installed package before using it.
+        print(f"CUDA_FALLBACK {build} {error}", flush=True)
+
+
+def runtime_status(allow_cpu=False):
     import torch
     build = cuda_build(query("nvidia-smi"))
     if torch.version.cuda and torch.cuda.is_available():
@@ -53,6 +99,8 @@ def runtime_status():
             return "cuda"
     if build and torch.__version__.endswith("+" + build):
         return "unavailable"
+    if allow_cpu and torch.version.cuda is None and torch.ones(1).item() == 1:
+        return "cpu"
     return build or "ready"
 
 
@@ -94,7 +142,7 @@ def setup():
         venv.create(ENV, with_pip=True)
     build = cuda_build(query("nvidia-smi"))
     if build and query(str(PYTHON), "-c", "import torch; print(torch.cuda.is_available())").strip() != "True":
-        install_cuda(build, PYTHON)
+        try_cuda(build, PYTHON)
     install("-r", str(ROOT / "python" / "requirements.txt"))
     if sys.platform == "win32":
         names = query("powershell.exe", "-NoProfile", "-Command",
@@ -107,11 +155,11 @@ def setup():
                 install("onnx>=1.17,<2")
                 install("--target", str(ENV / "directml"), "--no-deps", "--upgrade",
                         "onnxruntime-directml>=1.20,<2")
-        except subprocess.CalledProcessError:
+        except InstallError:
             print("可选显卡依赖安装失败，未启用的设备将使用 CPU", file=sys.stderr)
 
 
-if __name__ == "__main__":
+def main():
     if sys.argv[1:2] in (["--repair-cuda"], ["--install-ocr"]):
         # This process must not import torch before pip replaces its DLLs on Windows.
         if sys.prefix == sys.base_prefix or Path(sys.prefix).name != ".venv":
@@ -120,8 +168,15 @@ if __name__ == "__main__":
             Path(sys.prefix, "cuda-ocr").mkdir(exist_ok=True)
             install_ocr()
         else:
-            install_cuda(sys.argv[2], sys.executable)
+            try_cuda(sys.argv[2], sys.executable)
     elif sys.argv[1:2] == ["--verify-sttn"]:
         verify_sttn(sys.argv[2])
     else:
         setup()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except InstallError as error:
+        sys.exit(f"pip 安装失败，{error}")
