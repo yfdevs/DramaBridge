@@ -2,11 +2,13 @@ import { formatISO } from "date-fns";
 import type Store from "electron-store";
 import cron from "node-cron";
 import { z } from "zod";
-import type { CollectionAccount, CollectionAccountInput } from "../../../src/platforms/shared/collection-accounts";
+import type { CollectionAccount, CollectionAccountInput, CollectionResult } from "../../../src/platforms/shared/collection-accounts";
 import { supportsPlaybackDays } from "../../../src/platforms/shared/collection-accounts";
 import { collectionSchedule } from "../../../src/platforms/shared/collection-schedules";
 import { createValidatedStore } from "../../core/config-store";
 import { emitIpcEvent, trpcIpc } from "../../ipc";
+import { logMain } from "../../main-logger";
+import { collectionAccountHint, collectionErrorMessage } from "./collection-trace";
 import type { PlatformId } from "../registry";
 import { loginToCollectionAccount, renameCollectionLogin, type ResolveLogin } from "./collection-login";
 import { collectionLoginStatus } from "./collection-login-status";
@@ -15,7 +17,12 @@ import { sameAccountProfileId, validAccountProfileId } from "./account-profiles"
 const lastStatesSchema = z.array(z.tuple([
   z.string(), z.enum(["logged-in", "login-required", "verification-required"]),
 ])).catch([]);
-type AccountStore = { accounts: CollectionAccount[]; lastStates: z.infer<typeof lastStatesSchema> };
+const resultSchema = z.object({
+  accountId: z.string(), outcome: z.enum(["success", "failed", "skipped"]),
+  finishedAt: z.int().positive(), lastSuccessAt: z.int().positive().optional(),
+  runId: z.uuid(), stage: z.string(), message: z.string().optional(),
+});
+type AccountStore = { accounts: CollectionAccount[]; lastStates: z.infer<typeof lastStatesSchema>; results: CollectionResult[] };
 const accountSchema = z.object({
   accountId: z.string().trim().min(1),
   accountName: z.string().trim().min(1),
@@ -73,7 +80,7 @@ function createAccountService(platform: PlatformId, resolveLogin: ResolveLogin) 
   let store: Store<AccountStore> | undefined;
   const getStore = () => store ??= createValidatedStore<AccountStore>({
     name: `${platform}-collection-accounts`,
-    defaults: { accounts: [], lastStates: [] },
+    defaults: { accounts: [], lastStates: [], results: [] },
   });
   const list = () => {
     const result = accountListSchema.safeParse(getStore().get("accounts"));
@@ -81,6 +88,22 @@ function createAccountService(platform: PlatformId, resolveLogin: ResolveLogin) 
     return result.data;
   };
   const lastStates = () => lastStatesSchema.parse(getStore().get("lastStates", []));
+  const results = () => z.array(resultSchema).catch([]).parse(getStore().get("results", []));
+  function recordResult(input: Omit<CollectionResult, "finishedAt" | "lastSuccessAt">) {
+    try {
+      if (!list().some(item => item.accountId === input.accountId)) return;
+      const previous = results();
+      const finishedAt = Date.now();
+      const lastSuccessAt = input.outcome === "success" ? finishedAt
+        : previous.find(item => item.accountId === input.accountId)?.lastSuccessAt;
+      const result = { ...input, finishedAt, lastSuccessAt };
+      getStore().set("results", [result, ...previous.filter(item => item.accountId !== input.accountId)]);
+      emitIpcEvent(`${platform}:collection-accounts:result`, result);
+    } catch {
+      // A local history write must never cause a successful backend import to be replayed.
+      logMain("warn", platform + " 采集结果保存失败", { runId: input.runId }, "collection");
+    }
+  }
   const find = (accounts: CollectionAccount[], id: unknown) => {
     const index = accounts.findIndex(item => item.accountId === id);
     if (index === -1) throw new Error("当前平台没有这个采集账号");
@@ -176,7 +199,8 @@ function createAccountService(platform: PlatformId, resolveLogin: ResolveLogin) 
     const current = list();
     const accounts = current.filter(account => !ids.has(account.accountId));
     if (current.length - accounts.length !== ids.size) throw new Error("当前平台没有这个采集账号，请刷新后重试");
-    getStore().set({ accounts, lastStates: lastStates().filter(([accountId]) => !ids.has(accountId)) });
+    getStore().set({ accounts, lastStates: lastStates().filter(([accountId]) => !ids.has(accountId)),
+      results: results().filter(item => !ids.has(item.accountId)) });
     for (const id of ids) confirmedUntil.delete(id);
     emitIpcEvent(`${platform}:collection-accounts:changed`);
     return accounts;
@@ -187,17 +211,33 @@ function createAccountService(platform: PlatformId, resolveLogin: ResolveLogin) 
     if (!validAccountProfileId(account.accountId)) throw new Error("账号 ID 无效，无法打开登录窗口");
     let pending = false;
     let last = "";
+    const accountHint = collectionAccountHint(account.accountId);
     return loginToCollectionAccount(platform, account, resolveLogin, () => {
       if (pending) return;
       pending = true;
       void status(account.accountId).then(([result]) => {
         const key = result.state + ":" + result.active;
-        if (last !== key) emitIpcEvent(`${platform}:collection-accounts:login-state`, result);
+        if (last !== key) {
+          logMain("info", platform + " 采集登录状态变化", {
+            accountHint, loginState: result.state, active: result.active,
+          }, "collection");
+          emitIpcEvent(`${platform}:collection-accounts:login-state`, result);
+        }
         last = key;
       }).catch(() => undefined).finally(() => { pending = false; });
     });
   }
-  async function login(id: unknown) { await openLogin(id); }
+  async function login(id: unknown) {
+    const accountHint = collectionAccountHint(typeof id === "string" ? id : undefined);
+    logMain("info", platform + " 采集账号手动登录", { accountHint }, "collection");
+    try {
+      const close = await openLogin(id);
+      logMain("info", platform + (close ? " 采集登录页已新建" : " 采集登录页已复用"), { accountHint }, "collection");
+    } catch (error) {
+      logMain("error", platform + " 采集登录页打开失败", { accountHint, message: collectionErrorMessage(error) }, "collection");
+      throw error;
+    }
+  }
   function rememberLogin(id: string, state: "logged-in" | "login-required" | "verification-required" | "unknown" = "logged-in") {
     const history = new Map(lastStates());
     if (!list().some(row => row.accountId === id)) return;
@@ -211,7 +251,7 @@ function createAccountService(platform: PlatformId, resolveLogin: ResolveLogin) 
     }
     emitIpcEvent(`${platform}:collection-accounts:login-state`, { accountId: id, state });
   }
-  return { list, status, add, update, remove, removeMany, login, openLogin, rememberLogin, setProgress };
+  return { list, status, results, recordResult, add, update, remove, removeMany, login, openLogin, rememberLogin, setProgress };
 }
 
 const services = new Map<PlatformId, ReturnType<typeof createAccountService>>();
@@ -222,6 +262,7 @@ export function registerCollectionAccountHandlers(platform: PlatformId, resolveL
   services.set(platform, service);
   trpcIpc.handle(`${platform}:collection-accounts:list`, service.list);
   trpcIpc.handle(`${platform}:collection-accounts:status`, () => service.status());
+  trpcIpc.handle(`${platform}:collection-accounts:results`, service.results);
   trpcIpc.handle(`${platform}:collection-accounts:add`, (_, input: unknown) => service.add(input));
   trpcIpc.handle(`${platform}:collection-accounts:update`, (_, id: unknown, input: unknown) => service.update(id, input));
   trpcIpc.handle(`${platform}:collection-accounts:delete`, (_, id: unknown) => service.remove(id));

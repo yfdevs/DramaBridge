@@ -8,7 +8,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { OverflowText } from "@/components/ui/overflow-text";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { StateView } from "@/components/ui/state-view";
 import { AccountActions, type AccountControls } from "./account-actions";
 
@@ -22,28 +22,16 @@ export function RuntimeCells({
   return (
     <>
       <TableCell>
-        <Badge
-          variant="secondary"
-          data-state={state}
-          className="instance-status text-xs font-normal"
-        >
+        <StatusTag data-state={state} tone={state === "idle" ? "neutral" : state === "paused" ? "paused" : "active"}>
           {state === "idle" ? "未启动" : state === "paused" ? "已暂停领取" : "运行中"}
-        </Badge>
+        </StatusTag>
       </TableCell>
-      <TableCell
-        className={
-          login === "login-required"
-            ? "text-amber-600 dark:text-amber-400"
-            : "text-muted-foreground"
-        }
-      >
-        {login === "logged-in"
-          ? "已登录"
-          : login === "login-required"
-            ? "等待登录"
-            : runtime?.launched
-              ? "未知"
-              : ""}
+      <TableCell>
+        {runtime?.launched && (
+          <StatusTag tone={login === "logged-in" ? "success" : login === "login-required" ? "waiting" : "neutral"}>
+            {login === "logged-in" ? "已登录" : login === "login-required" ? "等待登录" : "未知"}
+          </StatusTag>
+        )}
       </TableCell>
       <TableCell className="tabular-nums">
         {runtime?.launched ? (runtime.pageCount ?? "") : ""}

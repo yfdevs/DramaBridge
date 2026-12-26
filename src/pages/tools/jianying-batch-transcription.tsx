@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableCaption } from "@/components/ui/table";
@@ -89,7 +91,7 @@ export function JianyingBatchTranscription({ onRunningChange }: { onRunningChang
             <TableCell><Checkbox aria-label={`选择 ${item.name}`} checked={item.selected} disabled={blocked} onCheckedChange={checked => edit(item.id, { selected: checked === true })} /></TableCell>
             <TableCell><Input aria-label={`${item.name} 的集数编号`} type="number" min={1} max={9999} step={1} value={item.episode || ""} disabled={blocked} aria-invalid={item.selected && (duplicates.has(item.episode) || item.episode < 1 || item.episode > 9999)} className="w-20" onChange={event => edit(item.id, { episode: Number(event.target.value), detected: true, status: "waiting", message: undefined, subtitlePath: undefined, textPath: undefined })} /></TableCell>
             <TableCell className="max-w-80 truncate" title={item.source}>{item.name}</TableCell>
-            <TableCell><span className={item.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{item.selected ? labels[item.status] : "未选择"}</span>{item.selected && item.message && <p className="mt-1 break-all text-xs text-muted-foreground">{item.message}</p>}</TableCell>
+            <TableCell><StatusTag tone={item.selected ? taskStatusTone(item.status) : "neutral"}>{item.selected ? labels[item.status] : "未选择"}</StatusTag>{item.selected && item.message && <p className="mt-1 break-all text-xs text-muted-foreground">{item.message}</p>}</TableCell>
             <TableCell>{item.subtitlePath && <Button size="sm" variant="ghost" disabled={pending} onClick={() => void action(() => jianying.revealEpisodeSubtitle(item.id))}>定位字幕</Button>}</TableCell>
           </TableRow>)}</TableBody>
         </Table>

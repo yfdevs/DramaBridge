@@ -20,13 +20,26 @@ export type CollectionAccount = CollectionAccountInput & { anchorDate?: string }
 export type CollectionLoginState = "not-logged-in" | "login-required" | "verification-required" | "rate-limited"
   | "logged-in" | "last-logged-in" | "unknown";
 export type CollectionLoginStatus = { accountId: string; state: CollectionLoginState; active: boolean; progress?: string };
+export type CollectionResult = {
+  accountId: string;
+  outcome: "success" | "failed" | "skipped";
+  finishedAt: number;
+  lastSuccessAt?: number;
+  runId: string;
+  stage: string;
+  message?: string;
+};
 
-async function invoke<T>(platform: PlatformId, action: "list" | "add" | "update" | "delete" | "delete-many" | "login" | "status" | "open-reports", ...args: unknown[]): Promise<T> {
+async function invoke<T>(platform: PlatformId, action: "list" | "add" | "update" | "delete" | "delete-many" | "login" | "status" | "results" | "open-reports", ...args: unknown[]): Promise<T> {
   if (!window.ipcRenderer) throw new Error("请在桌面应用中管理采集账号");
   return window.ipcRenderer.invoke(`${platform}:collection-accounts:${action}`, ...args);
 }
 
 export const collectionAccounts = {
+  results: (platform: PlatformId) => invoke<CollectionResult[]>(platform, "results"),
+  onResult(platform: PlatformId, receive: (result: CollectionResult) => void) {
+    return window.ipcRenderer?.subscribe(`${platform}:collection-accounts:result`, receive) ?? (() => {});
+  },
   onLoginState(platform: PlatformId, receive: (status: Pick<CollectionLoginStatus, "accountId" | "state">) => void) {
     return window.ipcRenderer?.subscribe(`${platform}:collection-accounts:login-state`, receive) ?? (() => {});
   },

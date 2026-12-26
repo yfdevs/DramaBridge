@@ -7,7 +7,8 @@ import { RefreshIcon, CheckCircleIcon as CheckCircle, DangerTriangleIcon as Dang
 import { toast } from "@/components/ui/notifications";
 
 import { WorkspaceActions, useWorkspacePageActive } from "@/components/workspace-toolbar";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -50,15 +51,6 @@ const stateLabels: Record<WechatMiniProgramDirectUploadTaskState, string> = {
   failed: "失败",
   interrupted: "已中断",
 };
-
-function stateVariant(state: WechatMiniProgramDirectUploadTaskState) {
-  if (state === "completed") return "secondary" as const;
-  if (state === "failed" || state === "interrupted") return "destructive" as const;
-  if (["inspecting", "downloading", "processing", "waiting-login", "uploading"].includes(state)) {
-    return "default" as const;
-  }
-  return "outline" as const;
-}
 
 function formatDateTime(value: string) {
   const date = new Date(value);
@@ -342,7 +334,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                   <TableHead>剧目</TableHead>
                   <TableHead className="w-36">目标小程序</TableHead>
                   <TableHead className="w-16">集数</TableHead>
-                  <TableHead className="w-22">状态</TableHead>
+                  <TableHead className="w-28">状态</TableHead>
                   <TableHead className="w-44">进度</TableHead>
                   <TableHead className="w-28">更新时间</TableHead>
                   <TableHead className="w-28">操作</TableHead>
@@ -386,7 +378,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                         {task.uploadTotalCount ? `${task.uploadTotalCount} 集` : task.inferredEpisodeCount ? `${task.inferredEpisodeCount} 集` : "自动识别"}
                       </TableCell>
                       <TableCell>
-                        <FailureTooltip reason={task.error}><Badge variant={stateVariant(task.state)}>
+                        <FailureTooltip reason={task.error}><StatusTag tone={task.state === "waiting-login" ? "waiting" : taskStatusTone(task.state)}>
                           {active && !["failed", "completed", "interrupted"].includes(task.state) ? (
                             <Spinner className="size-3" />
                           ) : task.state === "completed" ? (
@@ -395,7 +387,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                             <DangerTriangle className="size-3" />
                           ) : null}
                           {stateLabels[task.state]}
-                        </Badge></FailureTooltip>
+                        </StatusTag></FailureTooltip>
                       </TableCell>
                       <TableCell>
                         <TaskProgress task={task} />
@@ -500,7 +492,7 @@ export function WechatMiniProgramBaiduUploadWindow() {
                           ? [...new Set([...selected, account.id])]
                           : selected.filter(id => id !== account.id))} />
                       <span className="min-w-0 break-words text-xs">{account.name}</span>
-                      {account.current ? <Badge variant="outline" className="ml-auto shrink-0">当前</Badge> : null}
+                      {account.current ? <StatusTag tone="active" className="ml-auto">当前</StatusTag> : null}
                     </label>)}
                   </div>
                 </div> : null}

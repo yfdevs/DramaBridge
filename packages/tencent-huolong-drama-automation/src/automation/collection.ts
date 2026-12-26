@@ -163,7 +163,8 @@ export async function keepHuolongAlive(session: APIRequestContext) {
   }
 }
 
-export async function collectHuolong(session: APIRequestContext) {
+export async function collectHuolong(session: APIRequestContext, progress?: (label: string) => void) {
+  progress?.("打开专辑管理");
   const browser = await launchHuolongBrowser();
   try {
     const page = await browser.newPage({ storageState: await session.storageState(), locale: "zh-CN" });
@@ -176,6 +177,7 @@ export async function collectHuolong(session: APIRequestContext) {
     list.searchParams.set("page_size", "20");
     list.searchParams.set("keyword", "");
     list.searchParams.set("sort_type", "0");
+    progress?.("读取专辑统计");
     const analysis = await pageRequest(page, "/kairos/analysis/cid/list", center + "QueryKairosCidDataList");
     analysis.searchParams.set("keyword", "");
     const { pagination } = z.object({ pagination: z.object({ total: count }) }).parse(await requestData(api, analysis));
@@ -187,18 +189,23 @@ export async function collectHuolong(session: APIRequestContext) {
       return requestData(api, url, data);
     };
     const fileName = "专辑列表-" + Date.now() + "-" + randomUUID().slice(0, 8);
+    progress?.("导出专辑报表");
     await rpc(center + "Download", {
       template_id: "T_ex0164itr5p36008", query_string: JSON.stringify({ keyword: "" }), is_async: true, file_name: fileName,
     });
     const dramas = await readHuolongAlbums(async index => {
+      progress?.(`专辑第 ${index} 页`);
       list.searchParams.set("page", String(index));
       return requestData(api, list);
     });
     const deadline = Date.now() + 10 * 60_000;
+    progress?.("等待站内信通知");
     do {
       const task = await findHuolongTask(fileName, data => rpc(inbox, data));
       if (task) {
+        progress?.("下载专辑报表");
         const bytes = await reportFile(api, () => rpc(center + "QueryAsyncDownloadUrl", { task_id: task }));
+        progress?.("解析专辑报表");
         const playbacks = await parseHuolongReport(bytes, pagination.total);
         return { dramas, playbacks, collectedOn: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) };
       }

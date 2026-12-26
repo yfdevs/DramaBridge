@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { Checkbox } from "@/components/ui/checkbox";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import { useNotification } from "@/hooks/use-notification";
@@ -65,9 +65,9 @@ export function TiktokNetdiskTransferPage() {
   return (
     <main className="flex h-full min-h-0 flex-col overflow-auto">
       <WorkspaceActions label="TikTok 二创操作">
-        <Badge variant="secondary">
+        <StatusTag tone={state?.stopping ? "waiting" : state?.running ? "active" : "neutral"}>
           {state?.stopping ? "正在停止" : state?.running ? "运行中" : "未运行"}
-        </Badge>
+        </StatusTag>
         <Button
           size="sm"
           disabled={!state || busy || state.stopping || (!state.running && !selected.length)}
@@ -108,13 +108,13 @@ export function TiktokNetdiskTransferPage() {
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-medium">{mode}% 二创</h2>
-                  <Badge variant="secondary">
+                  <StatusTag tone={state.modes[mode].stopping ? "waiting" : state.modes[mode].running ? "active" : "neutral"}>
                     {state.modes[mode].stopping
                       ? "正在停止"
                       : state.modes[mode].running
                         ? "运行中"
                         : "未运行"}
-                  </Badge>
+                  </StatusTag>
                   <span className="text-xs text-muted-foreground">
                     完成 {state.modes[mode].completed} · 失败 {state.modes[mode].failed}
                   </span>

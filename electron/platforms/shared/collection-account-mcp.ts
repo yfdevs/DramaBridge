@@ -96,9 +96,19 @@ export function createCollectionAccountTools(services: typeof collectionAccountS
     });
 
     server.registerTool("collection_account_status", {
-      description: "检查一个或该平台全部采集账号，不启动浏览器。active 表示浏览器正在运行，progress 仅在采集排队或执行期间显示当前步骤。logged-in 为当前已登录，last-logged-in 仅代表上次已登录，not-logged-in 未登录，login-required 需要登录，verification-required 需要验证，rate-limited 表示验证过于频繁，请暂停操作，unknown 无法判断。",
+      description: "检查一个或该平台全部采集账号，不启动浏览器。active 表示浏览器正在运行，progress 仅在排队或执行期间显示当前步骤。lastCollection 提供最近结果和上次成功时间 lastSuccessAt（毫秒时间戳）。logged-in 为当前已登录，last-logged-in 仅代表上次已登录，not-logged-in 未登录，login-required 需要登录，verification-required 需要验证，rate-limited 表示验证过于频繁，请暂停操作，unknown 无法判断。",
       annotations: { readOnlyHint: true },
       inputSchema: z.strictObject({ platform, accountId: accountId.optional() }),
-    }, async ({ platform, accountId }) => output({ platform, statuses: await service(platform).status(accountId) }));
+    }, async ({ platform, accountId }) => {
+      const accounts = service(platform);
+      const statuses = await accounts.status(accountId);
+      const results = new Map(accounts.results().map(result => [result.accountId, result]));
+      return output({ platform, statuses: statuses.map(status => {
+        const result = results.get(status.accountId);
+        if (!result) return status;
+        const { outcome, runId, finishedAt, lastSuccessAt } = result;
+        return { ...status, lastCollection: { outcome, runId, finishedAt, lastSuccessAt } };
+      }) });
+    });
   };
 }

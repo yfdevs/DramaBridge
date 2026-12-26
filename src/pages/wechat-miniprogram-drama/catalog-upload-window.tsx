@@ -9,7 +9,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircleIcon as CheckCircle, DangerTriangleIcon as DangerTriangle } from "@/components/ui/solar-icons";
 import { toast } from "@/components/ui/notifications";
 
-import { Badge } from "@/components/ui/badge";
+import { StatusTag, type StatusTone } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { Button } from "@/components/ui/button";
 import { ListFilterMenu } from "@/components/list-filter-menu";
 import { BasicSelect } from "@/components/ui/basic-select";
@@ -52,26 +53,6 @@ const stateLabels: Record<WechatMiniProgramCatalogUploadState, string> = {
   interrupted: "已中断",
 };
 
-function stateVariant(state: WechatMiniProgramCatalogUploadState) {
-  if (state === "completed") return "secondary" as const;
-  if (["failed", "interrupted"].includes(state)) return "destructive" as const;
-  if (["downloading", "uploading"].includes(state)) return "default" as const;
-  return "outline" as const;
-}
-
-function stateClassName(state: WechatMiniProgramCatalogUploadState) {
-  if (state === "completed") {
-    return "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-  }
-  if (["downloading", "uploading"].includes(state)) {
-    return "bg-sky-500/10 text-sky-700 dark:text-sky-300";
-  }
-  if (state === "missing-source") {
-    return "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-  }
-  return undefined;
-}
-
 function formatDateTime(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -95,6 +76,12 @@ const lifecycleLabels: Record<string, string> = {
   REJECTED: "审核驳回",
   PUBLISHED: "已发布",
   REMOTE_SYNCED: "已同步",
+};
+
+const lifecycleTones: Record<string, StatusTone> = {
+  MATERIAL_PENDING: "waiting", READY_TO_SUBMIT: "waiting", PENDING_PUBLISH: "waiting",
+  SUBMITTING: "active", UNDER_REVIEW: "active", REJECTED: "error",
+  APPROVED: "success", PUBLISHED: "success", REMOTE_SYNCED: "success",
 };
 
 const publishStatusLabels: Record<string, string> = {
@@ -138,6 +125,11 @@ const sourceFilterOptions: SelectOption<SourceFilter>[] = [
   { value: "missing", label: "无链接" },
 ];
 
+function matchesMaterial(filters: string[], complete: boolean, failed: boolean) {
+  return !filters.length || filters.some(value =>
+    value === "complete" ? complete : value === "failed" ? failed : !complete && !failed);
+}
+
 function episodesComplete(task: WechatMiniProgramCatalogUploadTask) {
   return (
     task.hasFirstFourEpisodes ||
@@ -174,9 +166,9 @@ export function WechatMiniProgramCatalogUploadWindow() {
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [autoSyncSeconds, setAutoSyncSeconds] = useState(15);
   const [keyword, setKeyword] = useState("");
-  const [stateFilter, setStateFilter] = useState<StateFilter>("all");
-  const [episodeFilter, setEpisodeFilter] = useState<MaterialFilter>("all");
-  const [coverFilter, setCoverFilter] = useState<MaterialFilter>("all");
+  const [stateFilter, setStateFilter] = useState<string[]>([]);
+  const [episodeFilter, setEpisodeFilter] = useState<string[]>([]);
+  const [coverFilter, setCoverFilter] = useState<string[]>([]);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [pageSize, setPageSize] = useState(20);
   const [currentPage, setCurrentPage] = useState(1);
@@ -280,17 +272,12 @@ export function WechatMiniProgramCatalogUploadWindow() {
   const filteredTasks = useMemo(() => {
     const normalizedKeyword = keyword.trim().toLocaleLowerCase("zh-CN");
     return (workspace?.tasks ?? []).filter((task) => {
-      if (stateFilter !== "all" && task.state !== stateFilter) return false;
+      if (stateFilter.length && !stateFilter.includes(task.state)) return false;
       const episodeComplete = episodesComplete(task);
       const episodeFailed = episodesFailed(task);
       const isCoverComplete = coverComplete(task);
-      if (episodeFilter === "complete" && !episodeComplete) return false;
-      if (episodeFilter === "pending" && (episodeComplete || episodeFailed)) return false;
-      if (episodeFilter === "failed" && !episodeFailed) return false;
-      if (coverFilter === "complete" && !isCoverComplete) return false;
-      if (coverFilter === "pending" && (isCoverComplete || task.coverStatus === "failed"))
-        return false;
-      if (coverFilter === "failed" && task.coverStatus !== "failed") return false;
+      if (!matchesMaterial(episodeFilter, episodeComplete, episodeFailed)) return false;
+      if (!matchesMaterial(coverFilter, isCoverComplete, task.coverStatus === "failed")) return false;
       if (sourceFilter === "available" && !task.baiduNetdiskUrl) return false;
       if (sourceFilter === "missing" && task.baiduNetdiskUrl) return false;
       if (!normalizedKeyword) return true;
@@ -324,9 +311,9 @@ export function WechatMiniProgramCatalogUploadWindow() {
 
   const resetFilters = () => {
     setKeyword("");
-    setStateFilter("all");
-    setEpisodeFilter("all");
-    setCoverFilter("all");
+    setStateFilter([]);
+    setEpisodeFilter([]);
+    setCoverFilter([]);
     setSourceFilter("all");
   };
 
@@ -507,39 +494,33 @@ export function WechatMiniProgramCatalogUploadWindow() {
       </header>
 
       <section className="flex min-h-0 flex-1 flex-col">
-        <FilterToolbar label="剧目筛选" className="shrink-0 px-4 py-1.5">
-          <FilterSearchField
-            label="搜索剧目"
-            placeholder="搜索剧名、剧 ID 或网盘链接"
-            value={keyword}
-            onChange={setKeyword}
-          />
+        <FilterToolbar label="剧目筛选" className="shrink-0 pl-2.5 pr-4 py-1.5">
           <ListFilterMenu
             label="筛选剧目"
             groups={[
               {
                 key: "state",
                 label: "任务状态",
-                value: stateFilter,
+                values: stateFilter,
                 defaultValue: "all",
                 options: stateFilterOptions,
-                onChange: (value) => setStateFilter(value as StateFilter),
+                onValuesChange: setStateFilter,
               },
               {
                 key: "episodes",
                 label: "前四集",
-                value: episodeFilter,
+                values: episodeFilter,
                 defaultValue: "all",
                 options: materialFilterOptions,
-                onChange: (value) => setEpisodeFilter(value as MaterialFilter),
+                onValuesChange: setEpisodeFilter,
               },
               {
                 key: "cover",
                 label: "封面",
-                value: coverFilter,
+                values: coverFilter,
                 defaultValue: "all",
                 options: materialFilterOptions,
-                onChange: (value) => setCoverFilter(value as MaterialFilter),
+                onValuesChange: setCoverFilter,
               },
               {
                 key: "source",
@@ -551,6 +532,12 @@ export function WechatMiniProgramCatalogUploadWindow() {
               },
             ]}
           />
+          <FilterSearchField
+            label="搜索剧目"
+            placeholder="搜索剧名、剧 ID 或网盘链接"
+            value={keyword}
+            onChange={setKeyword}
+          />
           <span className="ml-auto text-xs tabular-nums text-muted-foreground">
             显示 {filteredTasks.length} / {workspace?.tasks.length ?? 0} 部
           </span>
@@ -560,7 +547,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
             <div className="min-h-0 flex-1 overflow-hidden">
               <Table stickyActions aria-busy={initialLoading}
                 containerClassName="h-full overflow-auto overscroll-contain"
-                className="min-w-[1280px] table-fixed"
+                className="min-w-[1420px] table-fixed"
               >
                 <TableHeader>
                   <TableRow>
@@ -568,12 +555,12 @@ export function WechatMiniProgramCatalogUploadWindow() {
                     <TableHead className="w-24">微信 ID</TableHead>
                     <TableHead>剧目</TableHead>
                     <TableHead className="w-16">总集数</TableHead>
-                    <TableHead className="w-20">网盘资源</TableHead>
-                    <TableHead className="w-32">前四集</TableHead>
-                    <TableHead className="w-32">封面</TableHead>
-                    <TableHead className="w-22">生命周期</TableHead>
-                    <TableHead className="w-20">发布状态</TableHead>
-                    <TableHead className="w-24">处理状态</TableHead>
+                    <TableHead className="w-24">网盘资源</TableHead>
+                    <TableHead className="w-36">前四集</TableHead>
+                    <TableHead className="w-36">封面</TableHead>
+                    <TableHead className="w-28">生命周期</TableHead>
+                    <TableHead className="w-24">发布状态</TableHead>
+                    <TableHead className="w-36">处理状态</TableHead>
                     <TableHead>异常信息</TableHead>
                     <TableHead className="w-28">最近更新</TableHead>
                     <TableHead className="w-20">操作</TableHead>
@@ -611,30 +598,15 @@ export function WechatMiniProgramCatalogUploadWindow() {
                           {task.episodeCount}
                         </TableCell>
                         <TableCell className="py-1.5">
-                          <div
-                            className={`flex items-center gap-1.5 text-xs ${task.baiduNetdiskUrl ? "text-muted-foreground" : "text-amber-700 dark:text-amber-300"}`}
-                            title={task.baiduNetdiskUrl}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className={`size-1.5 shrink-0 rounded-full ${task.baiduNetdiskUrl ? "bg-emerald-500" : "bg-amber-500"}`}
-                            />
+                          <StatusTag tone={task.baiduNetdiskUrl ? "success" : "waiting"} title={task.baiduNetdiskUrl}>
                             {task.baiduNetdiskUrl ? "已关联" : "缺少链接"}
-                          </div>
+                          </StatusTag>
                         </TableCell>
                         <TableCell className="py-1.5">
                           <div className="flex items-center gap-1.5 text-xs">
-                            <span
-                              className={
-                                episodeComplete
-                                  ? "text-emerald-700 dark:text-emerald-300"
-                                  : episodeFailed
-                                    ? "text-destructive"
-                                    : "text-foreground"
-                              }
-                            >
+                            <StatusTag tone={episodeComplete ? "success" : episodeFailed ? "error" : "waiting"}>
                               {episodeComplete ? "已入库" : episodeFailed ? "上传失败" : "待入库"}
-                            </span>
+                            </StatusTag>
                             <span className="tabular-nums text-muted-foreground">
                               {Math.min(task.uploadedEpisodeCount, task.targetEpisodeCount)}/
                               {task.targetEpisodeCount} 集
@@ -643,21 +615,9 @@ export function WechatMiniProgramCatalogUploadWindow() {
                         </TableCell>
                         <TableCell className="py-1.5">
                           <div className="flex min-w-0 items-center gap-1.5 text-xs">
-                            <span
-                              className={
-                                isCoverComplete
-                                  ? "text-emerald-700 dark:text-emerald-300"
-                                  : task.coverStatus === "failed"
-                                    ? "text-destructive"
-                                    : "text-foreground"
-                              }
-                            >
-                              {isCoverComplete
-                                ? "已入库"
-                                : task.coverStatus === "failed"
-                                  ? "上传失败"
-                                  : "待入库"}
-                            </span>
+                            <StatusTag tone={isCoverComplete ? "success" : task.coverStatus === "failed" ? "error" : "waiting"}>
+                              {isCoverComplete ? "已入库" : task.coverStatus === "failed" ? "上传失败" : "待入库"}
+                            </StatusTag>
                             <OverflowText as="span"
                               className="truncate text-muted-foreground"
                               title={task.coverFileName}
@@ -671,20 +631,23 @@ export function WechatMiniProgramCatalogUploadWindow() {
                           </div>
                         </TableCell>
                         <TableCell className="truncate py-1.5 text-xs" title={task.lifecycleStatus}>
-                          {lifecycleLabel(task.lifecycleStatus)}
+                          <StatusTag tone={lifecycleTones[task.lifecycleStatus?.toUpperCase() ?? ""] ?? "neutral"}>
+                            <OverflowText>{lifecycleLabel(task.lifecycleStatus)}</OverflowText>
+                          </StatusTag>
                         </TableCell>
                         <TableCell
                           className="truncate py-1.5 text-xs"
                           title={task.actualPublishStatus}
                         >
-                          {publishStatusLabels[task.actualPublishStatus ?? ""] ??
-                            task.actualPublishStatus ??
-                            ""}
+                          {task.actualPublishStatus && (
+                            <StatusTag tone={task.actualPublishStatus === "ONLINE" ? "success" : "neutral"}>
+                              <OverflowText>{publishStatusLabels[task.actualPublishStatus] ?? task.actualPublishStatus}</OverflowText>
+                            </StatusTag>
+                          )}
                         </TableCell>
                         <TableCell className="py-1.5">
-                          <FailureTooltip reason={error}><Badge
-                            variant={stateVariant(task.state)}
-                            className={stateClassName(task.state)}
+                          <FailureTooltip reason={error}><StatusTag
+                            tone={["discovered", "missing-source"].includes(task.state) ? "waiting" : taskStatusTone(task.state)}
                             title={task.retryCount > 0 ? `已重试 ${task.retryCount} 次` : undefined}
                           >
                             {active ? (
@@ -695,7 +658,7 @@ export function WechatMiniProgramCatalogUploadWindow() {
                               <DangerTriangle className="size-3" />
                             ) : null}
                             {taskStateLabel(task)}
-                          </Badge></FailureTooltip>
+                          </StatusTag></FailureTooltip>
                         </TableCell>
                         <TableCell
                           className={`truncate py-1.5 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}

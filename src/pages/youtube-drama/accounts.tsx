@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/notifications";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import googleMark from "@/assets/google-mark.svg";
@@ -307,16 +307,7 @@ export function YoutubeAccountsPage() {
           </section>
         )}
         <section aria-label="YouTube 账号列表" aria-busy={model.loading} className="youtube-list flex min-h-0 min-w-0 flex-1 flex-col">
-          <FilterToolbar label="账号筛选" className="shrink-0 border-b px-4 py-1.5">
-            <FilterSearchField
-              label="搜索账号"
-              placeholder="搜索账号名称"
-              value={keyword}
-              onChange={(value) => {
-                setKeyword(value);
-                list.reset();
-              }}
-            />
+          <FilterToolbar label="账号筛选" className="shrink-0 border-b pl-2.5 pr-4 py-1.5">
             <ListFilterMenu
               label="筛选账号"
               groups={[
@@ -348,11 +339,20 @@ export function YoutubeAccountsPage() {
                 },
               ]}
             />
+            <FilterSearchField
+              label="搜索账号"
+              placeholder="搜索账号名称"
+              value={keyword}
+              onChange={(value) => {
+                setKeyword(value);
+                list.reset();
+              }}
+            />
             {isYoutubeWeb && accountActions}
             <YoutubeListPagination list={list} />
           </FilterToolbar>
           {category==="browser"&&model.browserLogins.length>0&&<div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-2">
-            <Badge variant="secondary">当前 Google 登录</Badge>
+            <StatusTag tone="success">当前 Google 登录</StatusTag>
             <span className="break-all text-sm">{model.browserLogins[0]?.googleAccount||`Google 登录 ${model.browserLogins[0]?.profileId.slice(0,8)}`}</span>
             <span className="text-xs text-muted-foreground">所有频道共用此登录</span>
           </div>}
@@ -435,11 +435,11 @@ export function YoutubeAccountsPage() {
                     {account.browser?.googleAccount || ""}
                   </TableCell>}
                   <TableCell>
-                    <Badge variant="secondary" className={account.authorized ? "bg-[var(--youtube-success-bg)] text-[var(--youtube-success-text)]" : "text-muted-foreground"}>
+                    <StatusTag tone={account.authorized ? "success" : "waiting"}>
                       {account.uploadMethod === "browser"
                         ? account.authorized ? "已同步" : "待登录"
                         : account.authorized ? "已授权" : "未授权"}
-                    </Badge>
+                    </StatusTag>
                   </TableCell>
                   <TableCell>
                     {account.uploadMethod !== "browser" ? <span className="text-xs text-muted-foreground">Google API 授权频道</span> : (

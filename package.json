@@ -1,6 +1,6 @@
 {
   "name": "dramabridge",
-  "version": "0.2.246",
+  "version": "0.2.248",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",

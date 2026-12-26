@@ -41,21 +41,22 @@ function emptyCounts() {
 export function filterLogs(
   entries: ViewerEntry[],
   query: string,
-  level: LevelFilter,
-  source: string,
+  level: LevelFilter | string[],
+  source: string | string[],
 ) {
   const counts = emptyCounts();
-  const sources = new Set<string>();
+  const selectedSources = typeof source === "string" ? (source ? [source] : []) : source;
+  const selectedLevels = typeof level === "string" ? (level === "all" ? [] : [level]) : level;
+  const sources = new Set(selectedSources);
   const matches: ViewerEntry[] = [];
   for (const entry of entries) {
     if (entry.scope) sources.add(entry.scope);
-    if (source && source !== entry.scope) continue;
+    if (selectedSources.length && !selectedSources.includes(entry.scope ?? "")) continue;
     if (query && !searchableText(entry).includes(query)) continue;
     counts.all++;
     counts[entry.level]++;
-    if (level === "all" || level === entry.level) matches.push(entry);
+    if (!selectedLevels.length || selectedLevels.includes(entry.level)) matches.push(entry);
   }
-  if (source) sources.add(source);
   return { counts, matches, sources: [...sources].sort() };
 }
 

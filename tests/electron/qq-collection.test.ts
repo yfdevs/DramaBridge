@@ -6,6 +6,26 @@ import test from "node:test";
 import { qqDramaBrowserLaunchOptions } from "../../packages/qq-drama-automation/src/automation/browser-session";
 import { QQ_DRAMA_ADD_URL } from "../../packages/qq-drama-automation/src/shared/constants";
 import { desktopEntry, isolatedDesktop, type IpcWindow } from "./isolated-desktop";
+import type { ElectronApplication, Page } from "playwright";
+
+async function readCollectionTrace(app: ElectronApplication, page: Page, keyword: string) {
+  const { urls } = await page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke("app:mcp:status"));
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+  });
+  const response = await fetch(urls[0], {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "diagnostic_errors",
+      arguments: { platform: "app", includeWarnings: true, includeCollectionInfo: true, keyword, limit: 100 } } }),
+  });
+  const { result } = await response.json();
+  assert.ok(result.structuredContent, JSON.stringify(result.content));
+  return result.structuredContent.entries as Array<{
+    runId: string; message: string; stage: string; loginState: string; elapsedMs: number; stageMs: number;
+    dramaCount: number; playbackCount: number; trigger: string; reason: string;
+  }>;
+}
 
 test("QQ waits for the workspace before probing even when login cookies change", {
   skip: !existsSync(desktopEntry), timeout: 45_000,
@@ -87,7 +107,29 @@ test("QQ waits for the workspace before probing even when login cookies change",
     ]));
     await resumed;
     assert.equal(await fixture.evaluate(s => s.probes), 1);
+    await fixture.evaluate(s => s.context!.pages()[0].evaluate(() => {
+      location.hash = "/login";
+      document.body.innerText = "手机号登录";
+    }));
+    const interrupted = assert.rejects(invoke("collection:run", "demo"), /登录窗口已关闭/);
+    void interrupted.catch(() => undefined);
+    for (let retry = 0; retry < 30; retry++) {
+      if ((await invoke("collection-accounts:status", undefined))[0].progress === "待登录") break;
+      await page.waitForTimeout(150);
+    }
+    assert.equal((await invoke("collection-accounts:status", undefined))[0].progress, "待登录");
     await fixture.evaluate(s => s.context!.close());
+    await interrupted;
+    const logs = await readCollectionTrace(app, page, "QQ 漫剧采集");
+    const failure = logs.find(item => item.reason?.includes("登录窗口已关闭"));
+    assert.ok(failure?.runId);
+    const attempt = logs.filter(item => item.runId === failure.runId);
+    assert.ok(attempt.some(item => item.message.includes("已复用登录页")));
+    const closed = attempt.find(item => /登录浏览器已关闭或断开|登录页已关闭或解绑/.test(item.message));
+    assert.ok(closed?.loginState);
+    assert.equal(closed.loginState, attempt.find(item => item.message.endsWith("登录页状态变化"))?.loginState);
+    assert.ok(attempt.some(item => item.loginState === "login-required"));
+    assert.ok(!attempt.some(item => item.stage.includes("上报")));
   } finally {
     await app.close();
   }
@@ -168,7 +210,7 @@ test("QQ IPC switches from seven days to a single day after editing an account",
   skip: !existsSync(desktopEntry), timeout: 60_000,
 }, async t => {
   const { launch } = await isolatedDesktop(t);
-  const app = await launch();
+  let app = await launch();
   try {
     const page = await app.firstWindow();
     await page.waitForSelector(".app-workspace");
@@ -238,29 +280,51 @@ test("QQ IPC switches from seven days to a single day after editing an account",
     assert.equal(result.platform, "qq-drama");
     assert.equal(result.notifications, 1, "a finished collection must not receive later login events");
     assert.deepEqual(result.stages, [
-      "排队中…", "检测中…", "连接中…", "采集中…", "读取剧目", "查播放量", "导出报表",
-      "解析报表", "上报中…", "上报剧目", "上报播放量", "idle",
+      "排队中…", "检查登录", "连接采集服务", "准备读取数据", "读取剧目", "查播放量", "导出报表",
+      "解析报表", "准备上报", "上报剧目", "上报播放量", "idle",
     ]);
 
     const service = page.locator('.app-sidebar-content a[href="#/qq-drama/service"]');
     const collection = page.getByRole("tab", { name: "采集", exact: true });
     const manual = page.getByRole("button", { name: "手动采集", exact: true });
-    const uploading = page.getByRole("button", { name: "上报播放量", exact: true });
+    const uploading = page.getByRole("cell").getByText("上报播放量", { exact: true });
     await service.click();
     await collection.click();
     await manual.click();
     await uploading.waitFor({ timeout: 5000 });
-    assert.ok(await uploading.isDisabled());
+    assert.ok(await manual.isDisabled());
+    assert.equal(await uploading.evaluate(node => getComputedStyle(node).animationName), "pulse");
     await service.click();
     await uploading.waitFor({ state: "hidden" });
     await collection.click();
     await uploading.waitFor({ timeout: 5000 });
     await gate.evaluate(wait => wait.resolve());
-    await manual.waitFor({ timeout: 5000 });
+    await page.getByRole("cell", { name: "采集成功", exact: true }).waitFor({ timeout: 5000 });
     assert.ok(await manual.isEnabled());
+    assert.match(await page.locator("td time").innerText(), /^\d{4}-\d\d-\d\d \d\d:\d\d$/);
+    const logs = await readCollectionTrace(app, page, "QQ 漫剧采集");
+    const successes = logs.filter(item => item.message === "QQ 漫剧采集导入成功");
+    assert.equal(new Set(successes.map(item => item.runId)).size, 3);
+    const success = successes[0];
+    assert.equal(success.trigger, "手动");
+    assert.equal(success.dramaCount, 1);
+    assert.equal(success.playbackCount, 1);
+    const run = logs.filter(item => item.runId === success.runId).reverse();
+    assert.ok(run.every(item => item.elapsedMs >= item.stageMs && item.stageMs >= 0));
+    assert.deepEqual(run.filter(item => item.message.endsWith("上报已确认")).map(item => item.stage), ["上报剧目", "上报播放量"]);
+    assert.ok(run.some(item => item.message.includes("已读取剧目页")));
+    assert.doesNotMatch(JSON.stringify(run), /csrf_token|Authorization|file_data|示例/);
     await page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke("qq-drama:collection:run", "demo"));
     await manual.waitFor({ timeout: 5000 });
     assert.ok(await manual.isEnabled());
+    const [saved] = await page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke("qq-drama:collection-accounts:results"));
+    assert.equal(saved.lastSuccessAt, saved.finishedAt);
+    await app.close();
+    app = await launch();
+    const restored = await app.firstWindow();
+    await restored.waitForSelector(".app-workspace");
+    assert.deepEqual(await restored.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke("qq-drama:collection-accounts:results")), [saved]);
+    assert.deepEqual(await restored.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke("weibo-drama:collection-accounts:results")), []);
   } finally {
     await app.close();
   }

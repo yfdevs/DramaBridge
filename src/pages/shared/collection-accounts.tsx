@@ -1,3 +1,4 @@
+import { StatusTag } from "@/components/ui/status-tag";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -20,7 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import type { PlatformId, PlatformNavigationItem } from "@/config/navigation";
-import { collectionAccounts, supportsPlaybackDays, type PlaybackDays, type CollectionAccount } from "@/platforms/shared/collection-accounts";
+import { collectionAccounts, supportsPlaybackDays, type PlaybackDays, type CollectionAccount, type CollectionResult } from "@/platforms/shared/collection-accounts";
 import { collectKuaishouAccount } from "@/platforms/kuaishou-drama/service";
 import { collectIqiyiAccount, exportIqiyiCollection } from "@/platforms/iqiyi-drama/service";
 import { collectDouyinAccount } from "@/platforms/douyin-drama/service";
@@ -33,7 +34,9 @@ import { collectTaobaoAccount } from "@/platforms/taobao-drama/service";
 import { collectionSchedule, collectionSchedules } from "@/platforms/shared/collection-schedules";
 import { managementTableClass } from "./management-layout";
 import { ManagementTableSkeleton } from "./management-skeleton";
-import { LoginStatus } from "./collection-login-status";
+import { FilterSearchField, FilterToolbar } from "@/components/filter-controls";
+import { ListFilterMenu, type ListFilterGroup } from "@/components/list-filter-menu";
+import { LoginStatus, loginLabels } from "./collection-login-status";
 import { useCollectionLoginStates } from "./use-collection-login-states";
 
 function collector(platform: PlatformId) {
@@ -283,6 +286,37 @@ function DeleteAccounts({ platform, targets, batch, disabled, onChange }: Accoun
   );
 }
 
+function collectionTime(timestamp: number) {
+  const date = new Date(timestamp);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function CollectionStatus({ available, step, result }: { available: boolean; step?: string; result?: CollectionResult }) {
+  if (!available) return <StatusTag tone="neutral">暂未开放</StatusTag>;
+  if (step) return (
+    <StatusTag tone={["排队中…", "待登录", "待验证"].includes(step) ? "waiting" : "active"}
+      className="tabular-nums" aria-live="polite" aria-atomic="true">
+      <OverflowText className="motion-safe:animate-pulse">{step}</OverflowText>
+    </StatusTag>
+  );
+  if (!result) return <StatusTag tone="waiting">待采集</StatusTag>;
+  const success = result.outcome === "success";
+  const skipped = result.outcome === "skipped";
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<StatusTag tabIndex={0} tone={success ? "success" : skipped ? "waiting" : "error"} className="cursor-help" />}>
+        {success ? "采集成功" : skipped ? "已跳过" : "采集失败"}
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm flex-col items-start whitespace-normal break-words">
+        <span>{collectionTime(result.finishedAt)}{!success && `　${result.stage}`}</span>
+        {result.message && <span>{result.message}</span>}
+        <span>采集编号 {result.runId}</span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 export function CollectionAccountsPage({ platform }: { platform: PlatformNavigationItem }) {
   const hasPeriod = supportsPlaybackDays(platform.id);
   const [accounts, setAccounts] = useState<CollectionAccount[]>();
@@ -290,8 +324,55 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
   const [selected, setSelected] = useState(new Set<string>());
   const [activity, updateActivity] = useState(new Map<string, string>());
   const [batchProgress, setBatchProgress] = useState("");
-  const targets = accounts?.filter(item => selected.has(item.accountId)) ?? [];
-  const allSelected = targets.length > 0 && targets.length === accounts?.length;
+  const collection = collector(platform.id);
+  const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<Record<string, string[]>>({});
+  const rows = (accounts ?? []).map(account => {
+    const id = account.accountId;
+    const local = activity.get(id);
+    const opening = local === "opening";
+    const progress = login.progress.get(id) ?? (opening ? undefined : local === "exporting" ? "准备导出" : local);
+    const result = login.results.get(id);
+    const frequency = collectionSchedule(account.cron, account.intervalDays)?.detail
+      ?? (account.cron === "0 0 * * *" ? "每天 00:00" : account.cron ?? "仅手动");
+    const fields = {
+      login: login.states.get(id) ?? "checking",
+      collection: progress ? "running" : result?.outcome ?? "pending",
+      frequency,
+      period: account.playbackDays === 1 ? "昨天" : "近 7 天",
+    };
+    return { account, local, opening, progress, result, fields };
+  });
+  function group(key: keyof typeof rows[number]["fields"], label: string, labels: Record<string, string>): ListFilterGroup {
+    const counts = new Map<string, number>();
+    for (const { fields } of rows) counts.set(fields[key], (counts.get(fields[key]) ?? 0) + 1);
+    return {
+      key, label, searchable: key === "frequency", defaultValue: "", values: filters[key] ?? [],
+      onValuesChange: values => {
+        setFilters(previous => ({ ...previous, [key]: values }));
+        if (!batchProgress) setSelected(new Set());
+      },
+      options: [
+        { value: "", label: "全部", count: rows.length },
+        ...Object.entries(labels).map(([value, label]) => ({ value, label, count: counts.get(value) ?? 0 })),
+      ],
+    };
+  }
+  const frequencies = new Set([...rows.map(row => row.fields.frequency), ...(filters.frequency ?? [])]);
+  const groups = [
+    group("login", "登录状态", Object.fromEntries(Object.entries(loginLabels).map(([key, item]) => [key, item.label]))),
+    ...(collection ? [group("collection", "采集状态", {
+      pending: "待采集", running: "采集中", success: "采集成功", failed: "采集失败", skipped: "已跳过",
+    })] : []),
+    group("frequency", "采集频率", Object.fromEntries([...frequencies].map(label => [label, label]))),
+    ...(hasPeriod ? [group("period", "统计周期", { "昨天": "昨天", "近 7 天": "近 7 天" })] : []),
+  ];
+  const keyword = query.trim().toLowerCase();
+  const visible = rows.filter(({ account, fields }) =>
+    `${account.accountName} ${account.accountId}`.toLowerCase().includes(keyword) &&
+    Object.entries(fields).every(([key, value]) => !filters[key]?.length || filters[key].includes(value)));
+  const targets = visible.filter(({ account }) => selected.has(account.accountId)).map(row => row.account);
+  const allSelected = targets.length > 0 && targets.length === visible.length;
   const busy = Boolean(batchProgress) || targets.some(item => activity.has(item.accountId) || login.progress.has(item.accountId));
   const setActivity = (id: string, value?: string) => {
     updateActivity(previous => {
@@ -329,10 +410,9 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
       setActivity(accountId);
     }
   };
-  const collection = collector(platform.id);
   const collect = async (account: CollectionAccount, batch = false) => {
     if (!collection) return false;
-    setActivity(account.accountId, "检测中…");
+    setActivity(account.accountId, "准备采集");
     try {
       const result = await collection.run(account.accountId);
       if (batch) return true;
@@ -376,7 +456,7 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
       }
       return true;
     } catch (cause) {
-      toast.error(`${platform.title} · ${account.accountName} 采集失败`, { description: cause instanceof Error ? cause.message : String(cause) });
+      toast.error(`${platform.title} ${account.accountName} 采集失败`, { description: cause instanceof Error ? cause.message : String(cause) });
       return false;
     } finally {
       setActivity(account.accountId);
@@ -387,6 +467,11 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
     if (!collection || busy || !targets.length) return;
     const failed = new Set<string>();
     let finished = 0;
+    updateActivity(previous => {
+      const next = new Map(previous);
+      for (const item of targets) next.set(item.accountId, "排队中…");
+      return next;
+    });
     setBatchProgress(`已完成 0/${targets.length}`);
     await runCollectionBatch(targets, async account => {
       if (!await collect(account, true)) failed.add(account.accountId);
@@ -421,15 +506,16 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
     <main className={`${managementTableClass} h-full`} aria-label={`${platform.title}采集账号`}>
       <WorkspaceActions label="采集账号操作">
         {accounts && <>
-          {targets.length > 0 && !loadError && <>
+          {batchProgress && <span role="status" className="text-xs tabular-nums">{batchProgress}</span>}
+          {targets.length > 0 && !batchProgress && !loadError && <>
             <span role="status" className="text-xs tabular-nums">已选 {targets.length} 个</span>
             {collection && <Button size="sm" disabled={busy} onClick={() => void collectSelected()}>
-              {batchProgress || "批量手动采集"}
+              批量手动采集
             </Button>}
             <DeleteAccounts platform={platform} batch targets={targets} disabled={busy} onChange={setAccounts} />
             <Button size="sm" variant="ghost" disabled={Boolean(batchProgress)} onClick={() => setSelected(new Set())}>取消选择</Button>
           </>}
-          {collection && !targets.length && (
+          {collection && !batchProgress && !targets.length && (
             <Button size="sm" variant="outline" title="打开最近三天的采集请求 JSON 和 cURL"
               onClick={() => void collectionAccounts.openReports(platform.id).catch(error =>
                 toast.error("无法打开采集请求目录", { description: String(error) }))}>
@@ -439,45 +525,62 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
           <AccountDialog platform={platform} onChange={setAccounts} />
         </>}
       </WorkspaceActions>
-      <Table aria-label="采集账号列表" className={hasPeriod || platform.id === "iqiyi-drama" ? "min-w-[860px] table-fixed" : "min-w-[760px] table-fixed"} stickyActions>
+      <FilterToolbar label="采集账号筛选" className="shrink-0 border-b pl-2.5 pr-4 py-1.5">
+        <ListFilterMenu label="筛选采集账号" groups={groups} />
+        <FilterSearchField label="搜索采集账号" placeholder="搜索账号名称或 ID" value={query}
+          onChange={value => { setQuery(value); if (!batchProgress) setSelected(new Set()); }} />
+        <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+          {accounts && !loadError && `显示 ${visible.length} / ${accounts.length} 个账号`}
+        </span>
+      </FilterToolbar>
+      <Table aria-label="采集账号列表" className={hasPeriod || platform.id === "iqiyi-drama" ? "min-w-[1024px] table-fixed" : "min-w-[944px] table-fixed"} stickyActions>
         <TableHeader>
           <TableRow>
-            <TableHead>
+            <TableHead className="w-35">
               <div className="flex items-center gap-3">
                 <Checkbox aria-label="全选采集账号" checked={allSelected}
                   indeterminate={targets.length > 0 && !allSelected}
-                  disabled={!accounts?.length || Boolean(batchProgress || loadError)}
-                  onCheckedChange={() => setSelected(new Set(allSelected ? [] : accounts?.map(item => item.accountId)))} />
+                  disabled={!visible.length || Boolean(batchProgress || loadError)}
+                  onCheckedChange={() => setSelected(new Set(allSelected ? [] : visible.map(row => row.account.accountId)))} />
                 账号 ID
               </div>
             </TableHead>
             <TableHead>账号名称</TableHead>
-            <TableHead className="w-36">采集频率</TableHead>
-            {hasPeriod && <TableHead className="w-24">统计周期</TableHead>}
+            <TableHead className="w-28">采集频率</TableHead>
+            {hasPeriod && <TableHead className="w-19">统计周期</TableHead>}
             <TableHead className="w-28">登录状态</TableHead>
-            <TableHead className={platform.id === "iqiyi-drama" ? "w-88" : platform.id === "qq-drama" ? "w-72" : "w-64"}>操作</TableHead>
+            <TableHead className="w-36">采集状态</TableHead>
+            <TableHead className="w-36" title="最近一次全部上报成功的本机时间">上次采集</TableHead>
+            <TableHead className={platform.id === "iqiyi-drama" ? "w-80" : "w-58"}>操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {loadError ? (
             <TableRow>
-              <TableCell colSpan={hasPeriod ? 6 : 5}>
+              <TableCell colSpan={hasPeriod ? 8 : 7}>
                 <StateView variant="error" title="读取采集账号失败" description={loadError}
                   action={<Button size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>重试</Button>} />
               </TableCell>
             </TableRow>
           ) : !accounts ? (
-            <ManagementTableSkeleton columns={["w-28", "w-24", "w-24", ...(hasPeriod ? ["w-16"] : []), "w-16", "w-48"]} />
+            <ManagementTableSkeleton columns={["w-24", "w-24", "w-24", ...(hasPeriod ? ["w-16"] : []), "w-16", "w-20", "w-28", "w-48"]} />
           ) : !accounts.length ? (
             <TableRow>
-              <TableCell colSpan={hasPeriod ? 6 : 5}><StateView variant="account" title="暂无采集账号" /></TableCell>
+              <TableCell colSpan={hasPeriod ? 8 : 7}><StateView variant="account" title="暂无采集账号" /></TableCell>
             </TableRow>
-          ) : accounts.map(account => {
+          ) : !visible.length ? (
+            <TableRow>
+              <TableCell colSpan={hasPeriod ? 8 : 7}>
+                <StateView variant="search" title="没有匹配的采集账号" action={
+                  <Button size="sm" variant="outline" onClick={() => {
+                    setQuery(""); setFilters({}); if (!batchProgress) setSelected(new Set());
+                  }}>清除筛选</Button>
+                } />
+              </TableCell>
+            </TableRow>
+          ) : visible.map(({ account, local, opening, progress, result, fields }) => {
             const checked = selected.has(account.accountId);
-            const local = activity.get(account.accountId);
-            const progress = local === "exporting" || local === "opening" ? local : login.progress.get(account.accountId) ?? local;
-            const opening = progress === "opening";
-            const disabled = Boolean(progress || (checked && batchProgress));
+            const disabled = Boolean(opening || progress || (checked && batchProgress));
             return (
               <TableRow key={account.accountId} data-state={checked ? "selected" : undefined}>
                 <TableCell>
@@ -498,7 +601,7 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
                   {account.cron ? (
                     <Tooltip>
                       <TooltipTrigger render={<span className="cursor-help" tabIndex={0} />}>
-                        {collectionSchedule(account.cron, account.intervalDays)?.detail ?? (account.cron === "0 0 * * *" ? "每天 00:00" : account.cron)}
+                        {fields.frequency}
                       </TooltipTrigger>
                       <TooltipContent className="flex-wrap">
                         {account.intervalDays && <span>从 {account.anchorDate} 起每 {account.intervalDays} 天</span>}
@@ -507,13 +610,19 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
                     </Tooltip>
                   ) : "仅手动"}
                 </TableCell>
-                {hasPeriod && <TableCell>{account.playbackDays === 1 ? "昨天" : "近 7 天"}</TableCell>}
+                {hasPeriod && <TableCell>{fields.period}</TableCell>}
                 <TableCell><LoginStatus state={login.states.get(account.accountId)} /></TableCell>
+                <TableCell><CollectionStatus available={Boolean(collection)} step={progress} result={result} /></TableCell>
+                <TableCell className="tabular-nums">
+                  {result?.lastSuccessAt ? <time dateTime={new Date(result.lastSuccessAt).toISOString()} title="上次采集成功时间">
+                    {collectionTime(result.lastSuccessAt)}
+                  </time> : <span className="text-muted-foreground">—</span>}
+                </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-1.5">
                     {collection ? (
                       <Button size="xs" variant="outline" disabled={disabled} onClick={() => void collect(account)}>
-                        {progress && !opening && progress !== "exporting" ? progress : "手动采集"}
+                        手动采集
                       </Button>
                     ) : <Tooltip>
                       <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
@@ -523,7 +632,7 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
                     </Tooltip>}
                     {platform.id === "iqiyi-drama" && (
                       <Button size="xs" variant="outline" disabled={disabled} onClick={() => void exportJson(account)}>
-                        {progress === "exporting" ? "导出中…" : "导出 JSON"}
+                        {local === "exporting" ? "导出中…" : "导出 JSON"}
                       </Button>
                     )}
                     <Button size="xs" variant="outline" disabled={disabled} onClick={() => void openLogin(account)}>

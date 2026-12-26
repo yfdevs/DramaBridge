@@ -149,8 +149,8 @@ export function YoutubeWorkspacePage() {
   const { status, tasks, accounts, paused, locked, run, loading } = model;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [keyword, setKeyword] = useState("");
-  const [taskStatus, setTaskStatus] = useState("");
-  const [mode, setMode] = useState("all");
+  const [taskStatus, setTaskStatus] = useState<string[]>([]);
+  const [mode, setMode] = useState<string[]>([]);
   const [sort, setSort] = useState("newest");
   const accountNames = useMemo(() => new Map(accounts.map((account) => [account.id, account.name])), [accounts]);
   const filtered = useMemo(() => {
@@ -163,11 +163,10 @@ export function YoutubeWorkspacePage() {
               taskAccount(task.payload, accountNames), uploadPlan(task.payload), ...(task.result?.videoUrls ?? [])].some((value) =>
               value?.toLocaleLowerCase().includes(query),
             )) &&
-          (!taskStatus ||
-            (taskStatus === "active"
-              ? activeStatuses.includes(task.status)
-              : task.status === taskStatus)) &&
-          (mode === "all" || (task.payload.mode ?? "merge") === mode),
+          (!taskStatus.length || taskStatus.some(status => status === "active"
+            ? activeStatuses.includes(task.status)
+            : task.status === status)) &&
+          (!mode.length || mode.includes(task.payload.mode ?? "merge")),
       )
       .sort((a, b) => {
         const field = sort === "updated" ? "updated" : "created";
@@ -176,11 +175,11 @@ export function YoutubeWorkspacePage() {
       });
   }, [tasks, keyword, taskStatus, mode, sort, accountNames]);
   const list = useYoutubePagination(filtered);
-  const hasFilters = Boolean(keyword || taskStatus || mode !== "all");
+  const hasFilters = Boolean(keyword || taskStatus.length || mode.length);
   const reset = () => {
     setKeyword("");
-    setTaskStatus("");
-    setMode("all");
+    setTaskStatus([]);
+    setMode([]);
     list.reset();
   };
   const emptyState = (
@@ -236,25 +235,16 @@ export function YoutubeWorkspacePage() {
           </p>
         )}
         <section aria-label="YouTube 任务列表" className="youtube-list flex min-h-0 min-w-0 flex-1 flex-col">
-          <FilterToolbar label="任务筛选" className="shrink-0 border-b px-4 py-1.5">
-            <FilterSearchField
-              label="搜索任务"
-              placeholder="搜索剧名、账号、上传设置或编号"
-              value={keyword}
-              onChange={(value) => {
-                setKeyword(value);
-                list.reset();
-              }}
-            />
+          <FilterToolbar label="任务筛选" className="shrink-0 border-b pl-2.5 pr-4 py-1.5">
             <ListFilterMenu
               label="筛选任务"
               groups={[
                 {
                   key: "taskStatus",
                   label: "任务状态",
-                  value: taskStatus,
+                  values: taskStatus,
                   defaultValue: "",
-                  onChange: (value) => {
+                  onValuesChange: (value) => {
                     setTaskStatus(value);
                     list.reset();
                   },
@@ -276,9 +266,9 @@ export function YoutubeWorkspacePage() {
                 {
                   key: "mode",
                   label: "处理方式",
-                  value: mode,
+                  values: mode,
                   defaultValue: "all",
-                  onChange: (value) => {
+                  onValuesChange: (value) => {
                     setMode(value);
                     list.reset();
                   },
@@ -305,6 +295,15 @@ export function YoutubeWorkspacePage() {
                   ],
                 },
               ]}
+            />
+            <FilterSearchField
+              label="搜索任务"
+              placeholder="搜索剧名、账号、上传设置或编号"
+              value={keyword}
+              onChange={(value) => {
+                setKeyword(value);
+                list.reset();
+              }}
             />
             {isYoutubeWeb && <div className="ml-auto flex items-center gap-2">{queueActions}</div>}
             <YoutubeListPagination list={list} />

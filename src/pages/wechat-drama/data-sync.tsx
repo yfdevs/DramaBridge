@@ -1,3 +1,4 @@
+import { StatusTag } from "@/components/ui/status-tag";
 import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { managementTableClass } from "@/pages/shared/management-layout";
@@ -405,7 +406,7 @@ export function WechatDataSyncPage() {
                     record.type !== "imported"
                       ? "失败"
                       : record.dryRun
-                        ? "已保存 · 未入库"
+                        ? "已保存，未入库"
                         : failed > 0
                           ? "部分失败"
                           : "已导入";
@@ -420,7 +421,7 @@ export function WechatDataSyncPage() {
                       <TableCell className="text-muted-foreground">{record.targetDate ?? ""}</TableCell>
                       <TableCell className="whitespace-nowrap">
                         <span className={`inline-flex items-center gap-1.5 ${hasFailure ? "text-destructive" : ""}`}>
-                          {label}
+                          <StatusTag tone={hasFailure ? "error" : record.dryRun ? "neutral" : "success"}>{label}</StatusTag>
                           {hasFailure && (
                             <FailureTooltip reason={failureReason}>
                               <CircleAlert className="size-3.5 shrink-0" />

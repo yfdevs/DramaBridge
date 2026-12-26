@@ -13,7 +13,7 @@ export function registerPinduoduoCollection(
     origin: PINDUODUO_MCN_ORIGIN,
     resolve,
     keepAlive: api => keepPinduoduoAlive(api, executablePath().trim() || undefined),
-    download: api => collectPinduoduo(api, executablePath().trim() || undefined),
+    download: (api, _account, _tab, trace) => collectPinduoduo(api, executablePath().trim() || undefined, trace.progress),
     async upload(backend, { accountId, accountName }, { collectedOn, anchorUids, dramas, playbacks }) {
       const batch = { accountId, accountName, batchId: randomUUID(), collectedOn };
       try {

@@ -25,19 +25,25 @@ test("collection uses admin login, dynamic headers and a stable key only for the
     keys.push(key);
     return keys.length === 1 ? Response.json({ code: 401 }, { status: 401 }) : Response.json({ code: 0, data: true });
   });
+  const warnings: Record<string, unknown>[] = [];
+  await backend.request(path, payload, { warn: (event, fields) => warnings.push({ event, ...fields }) });
   await backend.request(path, payload);
-  await backend.request(path, payload);
+  assert.equal(warnings.length, 1);
+  const { requestMs, ...details } = warnings[0];
+  assert.ok(typeof requestMs === "number" && requestMs >= 0);
+  assert.deepEqual(details, { event: "上报登录失效，准备重新登录", attempt: 1, httpStatus: 401, businessCode: 401 });
   assert.equal(logins, 2);
   assert.equal(keys[0], keys[1]);
   assert.notEqual(keys[1], keys[2]);
 });
 
 test("collection never replays uncertain writes or accepts false receipts", async () => {
+  const timeout = () => { throw new Error("timeout"); };
   for (const fail of [
     () => Response.json({ code: 0, data: false }),
     () => Response.json({ code: 400, msg: "拒绝", data: true }),
     () => new Response("<html>", { status: 502 }),
-    () => { throw new Error("timeout"); },
+    timeout,
   ]) {
     let writes = 0;
     const backend = new CollectionBackend(base, "admin", "test", async url => {
@@ -45,7 +51,9 @@ test("collection never replays uncertain writes or accepts false receipts", asyn
       writes++;
       return fail();
     });
-    await assert.rejects(backend.request(path, payload));
+    const warnings: string[] = [];
+    await assert.rejects(backend.request(path, payload, { warn: event => warnings.push(event) }));
+    assert.deepEqual(warnings, [fail === timeout ? "上报未收到响应，结果待核实" : "上报未获成功确认"]);
     assert.equal(writes, 1);
   }
 });

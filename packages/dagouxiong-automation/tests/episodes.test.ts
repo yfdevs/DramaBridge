@@ -60,7 +60,11 @@ async function fixture(t: TestContext) {
 test("only the current four clean episodes reach the studio, even on a second run", async (t) => {
   const { options, folder } = await fixture(t);
   const messages: string[] = [];
-  options.progress = (message?: string) => { if (message) messages.push(message); };
+  const fractions: number[] = [];
+  options.progress = (message?: string, fraction?: number) => {
+    if (message) messages.push(message);
+    if (fraction !== undefined) fractions.push(fraction);
+  };
   for (const subdir of ["erased", "erased-2"]) {
     const output = await eraseFirstFour(options, async (videos, config) => {
       assert.deepEqual(videos.map(v => path.basename(v)), ["第1集.mp4", "第2集.mp4", "第3集.mp4", "第4集.mp4"]);
@@ -75,6 +79,7 @@ test("only the current four clean episodes reach the studio, even on a second ru
     });
     assert.equal(output, path.join(folder, subdir));
     assert.ok(messages.some(message => message.includes("第 1/4 段 · 25% · CPU · 3.0 帧/秒")));
+    assert.equal(fractions.at(-1), 0.25 / 4);
     assert.equal((await readdir(output)).length, 4);
     assert.equal(await findVideos(folder), folder);
     await assert.rejects(findVideos(output), /原始剧集/);

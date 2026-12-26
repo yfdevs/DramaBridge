@@ -1,5 +1,6 @@
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 
 export const youtubeTaskLabels: Record<string, string> = {
   queued: "排队中",
@@ -31,17 +32,11 @@ export function youtubeProgressTone(status: string, running: boolean) {
 
 export function YoutubeTaskStatus({ status, reason, running=true }: { status: string; reason?: string | null;running?:boolean }) {
   const needsService=!running&&(youtubeActiveStatuses.includes(status)||status==="queued");
-  const color =
-    status === "completed"
-      ? "bg-[var(--youtube-success-bg)] text-[var(--youtube-success-text)]"
-      : status === "failed"
-        ? "bg-[var(--youtube-error-bg)] text-destructive"
-        : ["paused", "waiting"].includes(status)
-          ? "bg-[var(--youtube-warning-bg)] text-[var(--youtube-warning-text)]"
-          : "bg-muted text-foreground";
   return (
-    <FailureTooltip reason={needsService?"服务未启动，任务未执行；进度为上次记录":reason}><Badge variant="secondary" className={`text-xs ${color}`}>
-      {needsService?"待启动":youtubeTaskLabels[status] ?? status}
-    </Badge></FailureTooltip>
+    <FailureTooltip reason={needsService ? "服务未启动，任务未执行，进度为上次记录" : reason}>
+      <StatusTag tone={needsService ? "neutral" : taskStatusTone(status)}>
+        {needsService ? "待启动" : youtubeTaskLabels[status] ?? status}
+      </StatusTag>
+    </FailureTooltip>
   );
 }

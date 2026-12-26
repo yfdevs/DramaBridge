@@ -54,7 +54,9 @@ test("partial asset response still produces five distinct named page captures", 
   const logs: string[] = [];
   const plan = await prepare(page, dir, () => {}, (_, line) => logs.push(line));
   assert.ok(logs.some(line => line.includes("prop4") && line.includes("timeout")));
-  await captureScreenshots(page, plan, dir, () => {});
+  const fractions: (number | undefined)[] = [];
+  await captureScreenshots(page, plan, dir, (_, fraction) => fractions.push(fraction));
+  assert.deepEqual(fractions, [1, 2, 3, 4, 5].map(index => index / 6));
   const files = await readdir(dir);
   assert.deepEqual(files.sort(), ["剧创_人物资产.png", "剧创_第1集.png", "剧创_第2集.png", "剧创_第3集.png", "剧创_第4集.png"].sort());
   const images = await Promise.all(files.map(file => readFile(path.join(dir, file), "base64")));

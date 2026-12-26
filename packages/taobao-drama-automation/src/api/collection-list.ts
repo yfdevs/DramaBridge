@@ -256,10 +256,13 @@ export async function queryTaobaoCollectionList(
 export async function queryAllTaobaoCollections(
   context: CollectionContext,
   query: Omit<TaobaoCollectionListQuery, "pageNo"> = {},
+  progress?: (label: string) => void,
 ) {
+  progress?.("读取合集第 1 页");
   const firstPage = await queryTaobaoCollectionList(context, { ...query, pageNo: 1 });
   const pages = [firstPage];
   for (let pageNo = 2; pageNo <= firstPage.pageCount; pageNo += 1) {
+    progress?.(`合集 ${pageNo}/${firstPage.pageCount}`);
     await wait(500);
     const page = await queryTaobaoCollectionList(context, { ...query, pageNo });
     if (page.pageCount !== firstPage.pageCount || page.totalCount !== firstPage.totalCount) {

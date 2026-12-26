@@ -2,7 +2,7 @@ import { WechatDataSyncPage } from "@/pages/wechat-drama/data-sync";
 import { YoutubeWorkspacePage } from "@/pages/youtube-drama/workspace";
 import { YoutubeConfigurationPage } from "@/pages/youtube-drama/configuration";
 import { YoutubeAccountsPage } from "@/pages/youtube-drama/accounts";
-import { YoutubeCreateTaskPage } from "@/pages/youtube-drama/create-task";
+import { YoutubeCreateTaskDialog } from "@/pages/youtube-drama/create-task-dialog";
 import { WechatRecreationTransferPage } from "@/pages/wechat-drama/netdisk-transfer";
 import { TiktokNetdiskTransferPage } from "@/pages/tiktok-drama/netdisk-transfer";
 import { AppUpdateControl } from "@/components/app-update-control";
@@ -72,7 +72,7 @@ for (const platform of platformNavigation) {
   sharedPlatformComponents[`${platform.id}/logs`] = () => <PlatformLogPage platform={platform.id} />;
 }
 
-const appRouteComponents: Record<AppRoute, ComponentType> = {
+const appRouteComponents: Record<Exclude<AppRoute, "youtube-drama/create">, ComponentType> = {
   "tools/jianying": JianyingPage,
   "tools/dagouxiong": DagouxiongPage,
   "tools/video-separation": VideoSeparationPage,
@@ -115,7 +115,6 @@ const appRouteComponents: Record<AppRoute, ComponentType> = {
   "douyin-drama/service": DouyinDramaServiceControlPage,
   "douyin-drama/config": DouyinDramaConfigurationPage,
   "youtube-drama/service": YoutubeWorkspacePage,
-  "youtube-drama/create": YoutubeCreateTaskPage,
   "youtube-drama/accounts": YoutubeAccountsPage,
   "youtube-drama/config": YoutubeConfigurationPage,
   "tiktok-drama/service": TiktokDramaCenterServiceControlPage,
@@ -143,7 +142,7 @@ export function AppRoutes() {
   }, [activeRoute]);
 
   return (
-    <>
+    <YoutubeCreateTaskDialog>
       <Routes>
         <Route index element={<Navigate to={routePath(defaultRoute)} replace />} />
         <Route
@@ -169,6 +168,6 @@ export function AppRoutes() {
           </div>
         );
       })}
-    </>
+    </YoutubeCreateTaskDialog>
   );
 }

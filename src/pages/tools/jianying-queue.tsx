@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { UndoIcon } from "@/components/ui/solar-icons";
 import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
@@ -13,16 +15,16 @@ export function JianyingQueue({queue,loading,pending,action}: {
   queue: JianyingQueueState; loading: boolean; pending: boolean; action: (work:()=>Promise<unknown>)=>Promise<void>;
 }) {
   const [keyword,setKeyword]=useState("");
-  const [filter,setFilter]=useState("");
-  const tasks=queue.tasks.filter(task=>(!filter || task.status===filter) && task.name.toLowerCase().includes(keyword.trim().toLowerCase()));
-  const filtered = Boolean(keyword.trim() || filter);
+  const [filter,setFilter]=useState<string[]>([]);
+  const tasks=queue.tasks.filter(task=>(!filter.length || filter.includes(task.status)) && task.name.toLowerCase().includes(keyword.trim().toLowerCase()));
+  const filtered = Boolean(keyword.trim() || filter.length);
   return <section aria-label="剪映任务列表" className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <FilterToolbar label="任务筛选" className="shrink-0 px-4 py-1.5">
-      <FilterSearchField label="搜索剧名" placeholder="搜索剧名" value={keyword} onChange={setKeyword} />
+    <FilterToolbar label="任务筛选" className="shrink-0 pl-2.5 pr-4 py-1.5">
       <ListFilterMenu label="筛选任务状态" groups={[{
-        key:"status", label:"任务状态", value:filter, defaultValue:"", onChange:setFilter,
+        key:"status", label:"任务状态", values:filter, defaultValue:"", onValuesChange:setFilter,
         options:[{value:"",label:"全部"},...Object.entries(labels).map(([value,label])=>({value,label:label.replace(/^已/, "")}))],
       }]} />
+      <FilterSearchField label="搜索剧名" placeholder="搜索剧名" value={keyword} onChange={setKeyword} />
       <span className="ml-auto text-xs tabular-nums text-muted-foreground">
         {!queue.running && queue.tasks.some(task => task.status === "waiting") && "等待启动 · "}
         共 {tasks.length} 个任务
@@ -43,7 +45,7 @@ export function JianyingQueue({queue,loading,pending,action}: {
         {tasks.map(task=><TableRow key={task.id}>
           <TableCell className="max-w-64"><div className="truncate font-medium" title={task.name}>{task.name}</div></TableCell>
           <TableCell><div className="truncate text-muted-foreground" title={task.source}>{task.source}</div></TableCell>
-          <TableCell><span className={task.status==="failed" ? "text-destructive" : task.status==="running" ? "font-medium" : "text-muted-foreground"}>{labels[task.status]}</span></TableCell>
+          <TableCell><StatusTag tone={taskStatusTone(task.status)}>{labels[task.status]}</StatusTag></TableCell>
           <TableCell className="max-w-80">
             <p className={task.status === "running" ? "truncate motion-safe:shimmer" : "truncate"} title={task.message}>
               {task.message}
@@ -70,7 +72,7 @@ export function JianyingQueue({queue,loading,pending,action}: {
                 title={filtered ? "没有匹配的任务" : "暂无任务"}
                 description={filtered ? "试试其他剧名或任务状态" : "点击添加任务选择视频文件夹"}
                 action={filtered && (
-                  <Button size="sm" variant="outline" onClick={() => { setKeyword(""); setFilter(""); }}><UndoIcon data-icon="inline-start" />清除筛选</Button>
+                  <Button size="sm" variant="outline" onClick={() => { setKeyword(""); setFilter([]); }}><UndoIcon data-icon="inline-start" />清除筛选</Button>
                 )}
               />
             </TableCell>

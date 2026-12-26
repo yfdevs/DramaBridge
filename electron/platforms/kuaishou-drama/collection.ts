@@ -9,7 +9,7 @@ export function registerKuaishouCollection(list: () => CollectionAccount[], reso
     origin: "https://kdj.kuaishou.com",
     resolve,
     keepAlive: keepKuaishouAlive,
-    download: (api, account) => collectKuaishou(api, new Date(), account.playbackDays),
+    download: (api, account, _tab, trace) => collectKuaishou(api, new Date(), account.playbackDays, trace.progress),
     async upload(backend, { accountId, accountName }, { startDate, endDate, dramas, playbacks }) {
       try {
         await backend.request("/kuaishou/collection/dramas", { accountId, accountName, dramas });

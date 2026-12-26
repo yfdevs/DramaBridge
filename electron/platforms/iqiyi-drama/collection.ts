@@ -11,7 +11,7 @@ export function registerIqiyiCollection(list: () => CollectionAccount[], resolve
     origin: iqiyiExportOrigin,
     resolve,
     keepAlive: keepIqiyiAlive,
-    download: api => collectIqiyi(api),
+    download: (api, _account, _tab, trace) => collectIqiyi(api, new Date(), trace.progress),
     async exportJson({ accountId, accountName }, { asOfDate, dramas, playbacks }) {
       const { canceled, filePath } = await dialog.showSaveDialog({
         title: "导出爱奇艺漫剧采集数据",
@@ -25,7 +25,7 @@ export function registerIqiyiCollection(list: () => CollectionAccount[], resolve
     },
     async upload(backend, { accountId, accountName }, { asOfDate, dramas, playbacks }) {
       try {
-        await backend.request("/iqiyi/collection/dramas", { accountId, accountName, dramas });
+        await backend.request("/iqiyi/collection/dramas", { accountId, accountName, dramas }, "项目列表");
       } catch (error) {
         throw new Error("漫剧列表导入失败，播放量未提交：" + (error instanceof Error ? error.message : String(error)));
       }

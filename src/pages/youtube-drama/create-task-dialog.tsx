@@ -2,16 +2,16 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { WorkspacePageActivity } from "@/components/workspace-toolbar";
 import {
-  Drawer,
-  DrawerContent,
-  DrawerHeader,
-  DrawerTitle,
-  DrawerDescription,
-} from "@/components/ui/drawer";
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
 import { YoutubeCreateTaskPage } from "./create-task";
-import { youtubeCreateTaskDrawerHandle } from "./create-task-drawer-handle";
+import { youtubeCreateTaskDialogHandle } from "./create-task-dialog-handle";
 
-export function YoutubeCreateTaskDrawer({ children }: { children: ReactNode }) {
+export function YoutubeCreateTaskDialog({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const { pathname } = useLocation();
@@ -25,21 +25,20 @@ export function YoutubeCreateTaskDrawer({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
-      <Drawer
-        handle={youtubeCreateTaskDrawerHandle}
+      <Dialog
+        handle={youtubeCreateTaskDialogHandle}
         open={open}
         onOpenChange={(next) => {
           if (!busy) setOpen(next);
         }}
-        swipeDirection="right"
       >
-        <DrawerContent className="youtube-theme duration-250 ease-out data-[swipe-axis=x]:[--drawer-content-width:100%] data-[swipe-axis=x]:sm:[--drawer-content-width:640px]">
-          <DrawerHeader className="shrink-0 p-5 text-left">
-            <DrawerTitle>添加任务</DrawerTitle>
-            <DrawerDescription className="sr-only">
+        <DialogContent className="youtube-theme flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+          <DialogHeader className="shrink-0 border-b p-5 pr-12 text-left">
+            <DialogTitle>添加任务</DialogTitle>
+            <DialogDescription className="sr-only">
               填写剧目素材和上传设置，加入 YouTube 任务队列
-            </DrawerDescription>
-          </DrawerHeader>
+            </DialogDescription>
+          </DialogHeader>
           <div className="min-h-0 flex-1 overflow-y-auto select-text">
             <WorkspacePageActivity active={open}>
               <YoutubeCreateTaskPage
@@ -53,8 +52,8 @@ export function YoutubeCreateTaskDrawer({ children }: { children: ReactNode }) {
               />
             </WorkspacePageActivity>
           </div>
-        </DrawerContent>
-      </Drawer>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

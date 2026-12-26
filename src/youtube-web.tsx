@@ -20,7 +20,7 @@ import {
   WorkspacePageActivity,
 } from "@/components/workspace-toolbar";
 import { YoutubeWorkspacePage } from "@/pages/youtube-drama/workspace";
-import { YoutubeCreateTaskDrawer } from "@/pages/youtube-drama/create-task-drawer";
+import { YoutubeCreateTaskDialog } from "@/pages/youtube-drama/create-task-dialog";
 import { YoutubeAddTaskButton } from "@/pages/youtube-drama/add-task-button";
 import { YoutubeAccountsPage } from "@/pages/youtube-drama/accounts";
 import { useYoutubeWebTheme } from "@/platforms/youtube-drama/web-theme";
@@ -75,7 +75,7 @@ export function YoutubeWebApp() {
       <WebRouteBehavior />
       <TooltipProvider delay={120}>
         <WorkspaceToolbarProvider>
-          <YoutubeCreateTaskDrawer>
+          <YoutubeCreateTaskDialog>
             <div className="youtube-theme flex min-h-svh min-w-0 flex-col bg-background text-foreground">
               <div className="flex min-w-0 flex-1 flex-col">
                 <header className="sticky top-0 z-20 border-b bg-background">
@@ -131,7 +131,7 @@ export function YoutubeWebApp() {
                 </div>
               </div>
             </div>
-          </YoutubeCreateTaskDrawer>
+          </YoutubeCreateTaskDialog>
           <Toaster theme={dark ? "dark" : "light"} position="bottom-right" />
         </WorkspaceToolbarProvider>
       </TooltipProvider>

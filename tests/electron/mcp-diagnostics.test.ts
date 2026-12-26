@@ -19,13 +19,20 @@ test("MCP diagnostics require consent, redact errors and revalidate cleanup", as
   const line = JSON.stringify(entry);
   await writeFile(old, line);
   await utimes(old, 10, 10);
-  await writeFile(dailyLogFile(dir), "bad\n" + JSON.stringify({ ...entry, level: "warn" }));
+  const runId = "01234567-89ab-4def-8345-6789abcdef01";
+  const info = { ...entry, level: "info", scope: "collection", message: "QQ 漫剧采集导入成功",
+    details: { runId, stage: "上报播放量", elapsedMs: 2500, stageMs: 120, dramaCount: 37,
+      accountId: "13812345678", file_data: "private", token: "private" } };
+  await writeFile(dailyLogFile(dir), ["bad", JSON.stringify({ ...entry, level: "warn" }),
+    JSON.stringify({ ...info, scope: "system", message: "private" }),
+    JSON.stringify({ ...info, message: "QQ 漫剧采集进入步骤" }), JSON.stringify(info)].join("\n"));
   await writeFile(join(dir, "config.json"), line);
   let allow = false;
+  let prompt = "";
   const moved: string[] = [];
   const server = await startMcpServer([createDiagnosticTools({
     version: "1", sources: [{ id: "app", label: "App", directory: () => dir }],
-    async approve(ip) { assert.equal(ip, "127.0.0.1"); return allow; },
+    async approve(ip, action) { assert.equal(ip, "127.0.0.1"); prompt = action; return allow; },
     async trash(file) { moved.push(file); },
   })], 0);
   t.after(() => server.close());
@@ -38,12 +45,22 @@ test("MCP diagnostics require consent, redact errors and revalidate cleanup", as
     return (await response.json()).result;
   }
   assert.ok((await call()).isError);
+  assert.ok((await call(undefined, { platform: "app", includeCollectionInfo: true })).isError);
+  assert.match(prompt, /采集进度及成功记录/);
   allow = true;
   const response = await call();
   assert.doesNotMatch(JSON.stringify(response), /private|13812345678/);
   assert.equal(response.structuredContent.entries.length, 1);
   assert.match(response.structuredContent.entries[0].reason, /timeout/);
   assert.equal((await call(undefined, { includeWarnings: true, keyword: "FAILED" })).structuredContent.entries.length, 2);
+  const trace = await call(undefined, { platform: "app", includeCollectionInfo: true, keyword: runId });
+  assert.doesNotMatch(JSON.stringify(trace), /private|13812345678|file_data/);
+  const events = trace.structuredContent.entries;
+  assert.deepEqual(events.map((e: { message: string }) => e.message), ["QQ 漫剧采集导入成功", "QQ 漫剧采集进入步骤"]);
+  assert.equal(events[0].runId, runId);
+  assert.equal(events[0].stage, "上报播放量");
+  assert.equal(events[0].elapsedMs, 2500);
+  assert.equal(events[0].dramaCount, 37);
   assert.ok((await call(undefined, { platform: "../" })).isError);
   const cleanup = (confirmPreview?: string) => call("diagnostic_cleanup_logs", { platform: "app", keepDays: 1, confirmPreview });
   const { preview, count } = (await cleanup()).structuredContent;

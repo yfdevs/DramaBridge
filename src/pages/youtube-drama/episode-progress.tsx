@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { isEpisodeMode } from "./task-modes";
 import { StateView } from "@/components/ui/state-view";
@@ -36,6 +38,9 @@ export function YoutubeEpisodeProgress({ task, loading }: { task: YoutubeTask; l
                 : episode.status === "queued" ? "等待处理"
                 : episode.status === "failed" ? "失败"
                 : youtubeStageLabels[episode.stage ?? ""] ?? "处理中";
+              const tone = done ? "success"
+                : current && (task.status === "paused" || task.status === "cancelled" || (task.status === "queued" && task.retry_at)) ? taskStatusTone(task.status)
+                : taskStatusTone(episode.status);
               return (
                 <TableRow key={episode.index}>
                   <TableCell className="max-w-56 whitespace-normal break-words">
@@ -47,7 +52,7 @@ export function YoutubeEpisodeProgress({ task, loading }: { task: YoutubeTask; l
                       ) : episode.title || `第${episode.index}集`}
                     </span>
                   </TableCell>
-                  <TableCell className={episode.status === "failed" ? "text-destructive" : "text-muted-foreground"}>{status}</TableCell>
+                  <TableCell><StatusTag tone={tone}>{status}</StatusTag></TableCell>
                   <TableCell className="tabular-nums">
                     {done ? "100%" : typeof episode.percent === "number" ? `${Number(episode.percent.toFixed(1))}%` : ""}
                   </TableCell>

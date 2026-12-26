@@ -39,11 +39,12 @@ async function post(api: APIRequestContext, path: string, referer: string, data:
   }
 }
 
-async function creatorUids(read: (page: number) => Promise<unknown>) {
+async function creatorUids(read: (page: number) => Promise<unknown>, progress?: (label: string) => void) {
   const ids = new Set<string>();
   const creators: string[] = [];
   let total: number | undefined;
   for (let page = 1; ; page++) {
+    progress?.(`签约主播第 ${page} 页`);
     const { result } = parsePinduoduoRead(signedPage, await read(page), "读取签约主播");
     total ??= result.total;
     if (result.page !== page || result.total !== total || result.model.length !== Math.min(result.page_size, total - ids.size)) {
@@ -93,23 +94,24 @@ export async function keepPinduoduoAlive(api: APIRequestContext, executablePath?
 
 // Some accounts return 1050001 for a standalone roster request. Read the management
 // page's own response in an isolated, short-lived browser with the same login.
-async function resolveCreators(api: APIRequestContext, executablePath?: string) {
+async function resolveCreators(api: APIRequestContext, executablePath?: string, progress?: (label: string) => void) {
   try {
-    return await creatorUids(page => post(api, signedPath, PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, { page, page_size: 10 }));
+    return await creatorUids(page => post(api, signedPath, PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, { page, page_size: 10 }), progress);
   } catch (error) {
     if (!(error instanceof PinduoduoReadError) || error.code !== "1050001") throw error;
   }
+  progress?.("打开主播管理");
   const { chromium } = await import("playwright");
   const browser = await chromium.launch({ chromiumSandbox: true, headless: true, ...(executablePath ? { executablePath } : { channel: "chrome" }) });
   try {
     const page = await browser.newPage({ storageState: await api.storageState(), locale: "zh-CN" });
-    return await creatorUids(index => readSignedPage(page, index));
+    return await creatorUids(index => readSignedPage(page, index), progress);
   } finally {
     await browser.close();
   }
 }
 
-async function readCreatorTopics(api: APIRequestContext, uid: string) {
+async function readCreatorTopics(api: APIRequestContext, uid: string, onPage: (page: number) => void) {
   const dramas = [];
   const ids = new Set<string>();
   const cursors = new Set<string>();
@@ -117,6 +119,7 @@ async function readCreatorTopics(api: APIRequestContext, uid: string) {
   let total: number | undefined;
   const referer = PINDUODUO_MCN_ORIGIN + "/home/creator/shortplayManage?uid=" + uid;
   for (;;) {
+    onPage(cursors.size + 1);
     const body = await post(api, "/mms/gaia/topic/list", referer, {
       include_status: [0, 3, 1, 2], page_context: cursor, tab_type: 1,
       need_show_offline: false, wait_online: false, anchor_uid: uid,
@@ -144,12 +147,13 @@ async function readCreatorTopics(api: APIRequestContext, uid: string) {
   return dramas;
 }
 
-async function readAgencyStatistics(api: APIRequestContext) {
+async function readAgencyStatistics(api: APIRequestContext, progress?: (label: string) => void) {
   const playbacks = [];
   const ids = new Set<string>();
   const referer = PINDUODUO_MCN_ORIGIN + "/home/shortplayData";
   let total: number | undefined;
   for (let page = 1; ; page++) {
+    progress?.(`机构播放第 ${page} 页`);
     const body = await post(api, "/mms/gaia/topic/statistic/list", referer, { page, page_size: 100 });
     const { result } = parsePinduoduoRead(statistics, body, "读取拼多多短剧播放量");
     total ??= result.total;
@@ -168,12 +172,14 @@ async function readAgencyStatistics(api: APIRequestContext) {
   }
 }
 
-export async function collectPinduoduo(api: APIRequestContext, executablePath?: string) {
-  const anchorUids = await resolveCreators(api, executablePath);
+export async function collectPinduoduo(api: APIRequestContext, executablePath?: string, progress?: (label: string) => void) {
+  const anchorUids = await resolveCreators(api, executablePath, progress);
   const dramas = [];
-  for (const uid of anchorUids) dramas.push(...await readCreatorTopics(api, uid));
+  for (const [index, uid] of anchorUids.entries()) {
+    dramas.push(...await readCreatorTopics(api, uid, page => progress?.(`主播 ${index + 1}/${anchorUids.length} 第${page}页`)));
+  }
   // The statistics endpoint is agency-wide. Presence, including zero plays,
   // is evaluated by the backend only after both complete lists are received.
-  const playbacks = await readAgencyStatistics(api);
+  const playbacks = await readAgencyStatistics(api, progress);
   return { anchorUids, dramas, playbacks, collectedOn: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10) };
 }

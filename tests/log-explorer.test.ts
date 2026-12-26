@@ -32,6 +32,15 @@ test("source and search narrow the counts before applying a severity", () => {
   assert.deepEqual(filterLogs([], "", "all", "sync").sources, ["sync"]);
 });
 
+test("multiple sources and severities combine without losing counts or selected sources", () => {
+  const entries = [log(1), log(2, "error"), log(3, "warn", "sync"), log(4, "error", "other")];
+  const result = filterLogs(entries, "", ["warn", "error"], ["upload", "sync", "inactive"]);
+  assert.deepEqual(result.matches, [entries[1], entries[2]]);
+  assert.deepEqual(result.counts, { all: 3, info: 1, error: 1, warn: 1, debug: 0 });
+  assert.deepEqual(result.sources, ["inactive", "other", "sync", "upload"]);
+  assert.deepEqual(filterLogs(entries, "", [], []).matches, entries);
+});
+
 test("the timeline groups nearby events and indexes the first error for navigation", () => {
   const entries = [log(1000), log(1400, "error"), log(1900, "error"), log(2000, "debug")];
   const timeline = logTimeline(entries)!;

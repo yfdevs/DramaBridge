@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { Progress } from "@/components/ui/progress";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
 import { StateView } from "@/components/ui/state-view";
@@ -90,8 +92,11 @@ export function VideoCompressionPage() {
             <TableCell><div title={`${item.file}${item.source ? `\n${item.source.width} × ${item.source.height}，${Math.round(item.source.duration)} 秒` : ""}`}><OverflowText>{item.name}</OverflowText></div></TableCell>
             <TableCell className="tabular-nums">{item.source ? size(item.source.bytes) : ""}</TableCell>
             <TableCell className="tabular-nums">{item.result ? size(item.result.outputBytes) : ""}</TableCell>
-            <TableCell className={item.status === "failed" || item.status === "target-unmet" ? "text-destructive" : undefined}>
-              <div className="truncate" title={note || undefined}>{active ? note : labels[item.status]}</div>
+            <TableCell>
+              <StatusTag tone={item.status === "target-unmet" ? "error" : item.status === "ready" ? "waiting" : taskStatusTone(item.status)}
+                title={note || undefined}>
+                <OverflowText>{active && note ? note : labels[item.status]}</OverflowText>
+              </StatusTag>
             </TableCell>
             <TableCell>
               {active ? <div className="flex items-center gap-2">

@@ -9,10 +9,10 @@ export function registerWeiboCollection(list: () => CollectionAccount[], resolve
     origin: weiboCollectionOrigin,
     resolve,
     keepAlive: keepWeiboAlive,
-    download: collectWeibo,
+    download: (api, _account, _tab, trace) => collectWeibo(api, trace.progress),
     async upload(backend, { accountId, accountName }, { asOfDate, dramas, playbacks }) {
       try {
-        await backend.request("/weibo/collection/dramas", { accountId, accountName, dramas });
+        await backend.request("/weibo/collection/dramas", { accountId, accountName, dramas }, "合集");
       } catch (error) {
         throw new Error("短剧列表导入失败，播放量未提交：" + (error instanceof Error ? error.message : String(error)));
       }

@@ -149,15 +149,34 @@ function formatContractSubjectList(value: string) {
   return subjects.length ? subjects.join("、") : "无"
 }
 
-export type StudioProgress = { title: string; stage: number; message: string };
+export type StudioJob = {
+  id: string;
+  root: string;
+  title: string;
+  source?: "baidu";
+  status: "queued" | "running" | "failed" | "complete";
+  stage: number;
+  stageFraction?: number;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  message: string;
+  output?: string;
+};
 
 export const wechatVideoService = {
   accountControl: createAccountControl("wechat-drama"),
   cleanupTasks: () => invokeWechatVideo<TaskSweepResult>("wechat-drama:tasks:cleanup"),
-  testStudioVideo: () => invokeWechatVideo<string | null>("wechat-drama:studio:record"),
-  revealStudioVideo: () => invokeWechatVideo<void>("wechat-drama:studio:reveal"),
-  onStudioProgress: (listener: (progress: StudioProgress) => void) =>
-    onWechatVideo<StudioProgress>("wechat-drama:studio:progress", listener),
+  getStudioJobs: () => invokeWechatVideo<StudioJob[]>("wechat-drama:studio:list"),
+  addStudioJobs: () => invokeWechatVideo<{ added: number; skipped: number }>("wechat-drama:studio:add"),
+  addStudioBaiduJob: (shareText: string, title: string) =>
+    invokeWechatVideo<{ added: number; skipped: number }>("wechat-drama:studio:add-baidu", { shareText, title }),
+  removeStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:remove", id),
+  retryStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:retry", id),
+  clearStudioHistory: () => invokeWechatVideo<void>("wechat-drama:studio:clear-history"),
+  revealStudioVideo: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:reveal", id),
+  onStudioJobs: (listener: (jobs: StudioJob[]) => void) =>
+    window.ipcRenderer?.subscribe("wechat-drama:studio:jobs", listener) ?? (() => {}),
   listAccounts() {
     return invokeWechatVideo<{ accounts: Array<{ id: string; name: string; status: string }>; selectedAccountIds: string[] }>("wechat-drama:accounts:list")
   },

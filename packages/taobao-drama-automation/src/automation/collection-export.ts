@@ -76,12 +76,13 @@ const metaSchema = z.object({
 const taskSchema = z.object({ taskId: id });
 const progressSchema = taskSchema.extend({ status: z.int(), fileUrl: z.string().nullish() });
 
-async function exportDetails(api: APIRequestContext, days: 1 | 7) {
+async function exportDetails(api: APIRequestContext, days: 1 | 7, progress?: (label: string) => void) {
   async function call(name: string, args: Record<string, unknown>) {
     const data = await requestTaobaoMtop(api, "mtop.taobao.guangguang.creator." + name, "1.0", { source: "guanghe", ...args });
     return z.object({ success: z.literal(true), model: z.unknown() }).parse(data).model;
   }
   const scene = "collectionDetail";
+  progress?.("核对统计日期");
   const meta = metaSchema.parse(await call("gateway.oneservice.meta.data", { scene }));
   const type = String(days);
   const ds = meta.timeRanges.find(range => range.timeRangeType === type)?.timeRangeEnd;
@@ -91,6 +92,7 @@ async function exportDetails(api: APIRequestContext, days: 1 | 7) {
   if (!Number.isFinite(end) || new Date(end).toISOString().slice(0, 10) !== endDate) throw new Error("淘宝统计截止日无效");
   const startDate = new Date(end - (days - 1) * 86400000).toISOString().slice(0, 10);
   // Taobao exports the current page and all following pages. Always start at 1.
+  progress?.("导出合集详情");
   const { taskId } = taskSchema.parse(await call("download.task.create", {
     scene: "collection_detail",
     params: JSON.stringify({
@@ -100,6 +102,7 @@ async function exportDetails(api: APIRequestContext, days: 1 | 7) {
     }),
   }));
   const deadline = Date.now() + 120_000;
+  progress?.("等待合集报表");
   while (Date.now() < deadline) {
     const task = progressSchema.parse(await call("download.task.status", { taskId }));
     if (String(task.taskId) !== String(taskId)) throw new Error("淘宝合集导出任务 ID 不一致");
@@ -111,11 +114,13 @@ async function exportDetails(api: APIRequestContext, days: 1 | 7) {
     const url = new URL(task.fileUrl);
     if (url.protocol !== "https:" || !/^guangguang-creator\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(url.hostname)
       || url.username || url.password) throw new Error("淘宝合集详情下载地址异常");
+    progress?.("下载合集报表");
     const response = await api.get(url.href, { maxRedirects: 0, timeout: 60_000 })
       .catch(() => { throw new Error("淘宝合集详情下载失败"); });
     try {
       const bytes = await response.body();
       if (!response.ok() || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error("淘宝未返回合集详情 Excel");
+      progress?.("解析合集报表");
       return { startDate, endDate, playbacks: await parseTaobaoDetail(bytes) };
     } finally {
       await response.dispose();
@@ -128,8 +133,8 @@ export async function keepTaobaoAlive(api: APIRequestContext) {
   await queryTaobaoCollectionList(api, { pageSize: 1 });
 }
 
-export async function collectTaobao(api: APIRequestContext, days: 1 | 7 = 7) {
-  const list = await queryAllTaobaoCollections(api);
+export async function collectTaobao(api: APIRequestContext, days: 1 | 7 = 7, progress?: (label: string) => void) {
+  const list = await queryAllTaobaoCollections(api, {}, progress);
   const dramas = list.data.map(row => toTaobaoDrama(row.collectionInfo));
-  return { dramas, ...await exportDetails(api, days) };
+  return { dramas, ...await exportDetails(api, days, progress) };
 }

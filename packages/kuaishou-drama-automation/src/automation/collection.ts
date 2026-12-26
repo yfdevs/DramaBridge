@@ -165,8 +165,9 @@ async function auditReason(api: APIRequestContext, seriesId: string) {
   }
 }
 
-export async function collectKuaishou(api: APIRequestContext, now = new Date(), days: 1 | 7 = 7) {
+export async function collectKuaishou(api: APIRequestContext, now = new Date(), days: 1 | 7 = 7, progress?: (label: string) => void) {
   const range = collectionWeek(now, days);
+  progress?.("读取状态字典");
   const enums = await fetchStatusEnums(api);
   async function download(path: string, data: object, referer: string, mime: string) {
     const response = await api.post("https://kdj.kuaishou.com/rest/ad/native/series/" + path, {
@@ -181,14 +182,18 @@ export async function collectKuaishou(api: APIRequestContext, now = new Date(), 
       await response.dispose();
     }
   }
+  progress?.("导出剧目列表");
   const list = await download("list/download/content", {
     query: { pageQueryParam: { pageIndex: 1, pageSize: 10 } }, fields,
   }, KUAISHOU_DRAMA_LIST_URL, "spreadsheetml.sheet");
+  progress?.("导出播放量");
   const details = await download("reportdata/ad/downloadSeriesDetails", { source: 1, ...range },
     "https://kdj.kuaishou.com/page/data/core-data", "text/csv");
+  progress?.("解析报表");
   const result = await parseCollection(list, details, range, enums);
   const dramas = [];
   for (const row of result.dramas) {
+    if (row.seriesAuditStatus === 5) progress?.(`核对驳回 ${dramas.length + 1}/${result.dramas.length}`);
     const failureReason = row.seriesAuditStatus === 5 ? await auditReason(api, row.seriesId).catch(() => "") : "";
     dramas.push(failureReason ? { ...row, failureReason } : row);
   }

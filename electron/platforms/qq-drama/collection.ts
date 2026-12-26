@@ -10,16 +10,14 @@ export function registerQqCollection(list: () => CollectionAccount[], resolve: (
     resolve,
     keepAlive: keepQqAlive,
     waitForWorkspace: true,
-    download: (api, account, _tab, progress) => collectQq(api, Date.now(), account.playbackDays, progress),
-    async upload(backend, { accountId, accountName }, { startDate, endDate, dramas, playbacks }, progress) {
+    download: (api, account, _tab, trace) => collectQq(api, Date.now(), account.playbackDays, trace.progress, trace),
+    async upload(backend, { accountId, accountName }, { startDate, endDate, dramas, playbacks }) {
       try {
-        progress("上报剧目");
         await backend.request("/qq/collection/dramas", { accountId, accountName, dramas });
       } catch (error) {
         throw new Error("短剧列表导入失败，播放量未提交：" + (error instanceof Error ? error.message : String(error)));
       }
       try {
-        progress("上报播放量");
         await backend.request("/qq/collection/playbacks", {
           accountId, accountName, startDate, endDate, metric: "valid_play_count", playbacks,
         });

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { UndoIcon, RefreshIcon as Refresh } from "@/components/ui/solar-icons";
 import { toast } from "@/components/ui/notifications";
 
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { Button } from "@/components/ui/button";
 import {
   Table,
@@ -138,34 +138,13 @@ function formatDateTime(value: string | undefined) {
 }
 
 function StatusBadge({ status }: { status: string | undefined }) {
-  if (status === "UPLOADED") {
-    return (
-      <Badge
-        variant="secondary"
-        className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-      >
-        {statusText(status)}
-      </Badge>
-    );
-  }
-  if (status === "FAILED" || status === "REJECTED" || status === "CONFIRM_REQUIRED") {
-    return <Badge variant="destructive">{statusText(status)}</Badge>;
-  }
-  if (isInProgress(status)) {
-    return (
-      <Badge
-        variant="secondary"
-        className="bg-sky-500/10 text-sky-700 dark:text-sky-300"
-      >
-        {statusText(status)}
-      </Badge>
-    );
-  }
-  return (
-    <Badge variant="outline" className="text-muted-foreground">
-      {statusText(status)}
-    </Badge>
-  );
+  const tone = status === "UPLOADED" ? "success"
+    : status === "FAILED" || status === "REJECTED" ? "error"
+    : status === "PAUSED" ? "paused"
+    : isInProgress(status) ? "active"
+    : ["CONFIRM_REQUIRED", "PENDING", "READY"].includes(status ?? "") ? "waiting"
+    : "neutral";
+  return <StatusTag tone={tone}>{statusText(status)}</StatusTag>;
 }
 
 const emptySummary: PinduoduoUploadRecordsSummary = {
@@ -362,7 +341,7 @@ export function PinduoduoDramaUploadRecordsPage() {
             </span>
           </div>
 
-          <FilterToolbar label="记录筛选" className="mt-3 justify-between">
+          <FilterToolbar label="记录筛选" className="mt-3 -ml-1.5 justify-between">
             <ListFilterMenu
               label="筛选记录"
               groups={[{
@@ -400,7 +379,7 @@ export function PinduoduoDramaUploadRecordsPage() {
                   <TableHead>剧名</TableHead>
                   <TableHead className="w-16">集数</TableHead>
                   <TableHead className="w-32">上传账号</TableHead>
-                  <TableHead className="w-20">状态</TableHead>
+                  <TableHead className="w-28">状态</TableHead>
                   <TableHead className="w-32">资源来源</TableHead>
                   <TableHead className="w-44">失败原因</TableHead>
                   <TableHead className="w-20">尝试次数</TableHead>

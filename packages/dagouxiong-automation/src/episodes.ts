@@ -11,7 +11,7 @@ export interface EraseOptions {
   matchEpisode: (name: string, title: string) => number | undefined;
   split: (folder: string, episodes: { index: number; file: string }[], seconds: number, count: number,
           progress: (message: string) => void) => Promise<{ outputs: string[] }>;
-  progress: (message: string) => void;
+  progress: (message: string, stageFraction?: number) => void;
   log?: StudioLog;
 }
 
@@ -29,9 +29,15 @@ export async function withSeriesCuts(
   log: StudioLog = () => {},
 ) {
   let main = "", tail = "";
-  const update = () => notify([main, tail].filter(Boolean).join(" · "));
+  let fraction: number | undefined;
+  const update = () => notify([main, tail].filter(Boolean).join(" · "), fraction);
   const primaryLog = stageLogger(log), backgroundLog = stageLogger(log);
-  const progress = (message: string) => { main = message; primaryLog(main); update(); };
+  const progress: Progress = (message, value) => {
+    main = message;
+    fraction = value;
+    primaryLog(main);
+    update();
+  };
   const report = (message: string) => { tail = "后台" + message; backgroundLog(tail); update(); };
   let pending: Promise<void> | undefined;
   let failure = "";
@@ -134,7 +140,8 @@ export async function eraseClips(folder: string, inputs: string[], options: Pick
         : frames + " 帧";
       const speed = fps > 0 ? " · " + fps.toFixed(1) + " 帧/秒" : "";
       const stages = detector && encoder ? ` · 检测 ${detector} · 编码 ${encoder}` : "";
-      progress(`擦除第 ${index + 1}/4 段 · ${percent} · ${device.toUpperCase()}${speed}${stages}`);
+      const fraction = (index + (total > 0 ? Math.min(1, frames / total) : 0)) / inputs.length;
+      progress(`擦除第 ${index + 1}/4 段 · ${percent} · ${device.toUpperCase()}${speed}${stages}`, fraction);
     },
   });
   const outputs = new Set<string>();

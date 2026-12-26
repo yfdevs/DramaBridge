@@ -87,11 +87,12 @@ export async function keepIqiyiAlive(api: APIRequestContext) {
 }
 
 // Excel carries labels. Only listNew supplies authoritative per-project codes.
-async function withProjectCodes(api: APIRequestContext, projects: Awaited<ReturnType<typeof parseComicProjects>>) {
+async function withProjectCodes(api: APIRequestContext, projects: Awaited<ReturnType<typeof parseComicProjects>>, progress?: (label: string) => void) {
   type Project = z.infer<typeof projectPage>["data"]["list"][number];
   const codes = new Map<string, Omit<Project, "id" | "offlineReason"> & { failureReason?: string }>();
   const projectPath = "/manage/comicPlay/album?pageNo=1";
   for (let pageNo = 1; ; pageNo++) {
+    progress?.(`核对项目第 ${pageNo} 页`);
     const response = await api.get(iqiyiExportOrigin + "/mp/comic-play/api/1.0/project/listNew", {
       params: { pageNo, pageSize: 2500 }, headers: { origin: creator, referer: creator + projectPath },
       maxRedirects: 0, timeout: 120_000,
@@ -123,7 +124,7 @@ async function withProjectCodes(api: APIRequestContext, projects: Awaited<Return
   });
 }
 
-export async function collectIqiyi(api: APIRequestContext, now = new Date()) {
+export async function collectIqiyi(api: APIRequestContext, now = new Date(), progress?: (label: string) => void) {
   async function download(path: string, params: Record<string, string | number>, referer: string) {
     const response = await api.get(iqiyiExportOrigin + "/mp/" + path, {
       params, headers: { origin: creator, referer: creator + referer }, maxRedirects: 0, timeout: 120_000,
@@ -139,10 +140,15 @@ export async function collectIqiyi(api: APIRequestContext, now = new Date()) {
     }
   }
   const params = cumulativeParams(now);
-  const projects = await parseComicProjects(await download("comic-play/api/1.0/project/list/exportNew",
-    { projectStatus: "", pageNo: 1, pageSize: 1 }, "/manage/comicPlay/album?pageNo=1"));
-  const dramas = await withProjectCodes(api, projects);
-  const playbacks = await parseComicPlaybacks(await download("video-stat/api/1.0/albumStat/listExport",
-    params, "/stat?tab=manju"));
+  progress?.("导出项目列表");
+  const list = await download("comic-play/api/1.0/project/list/exportNew",
+    { projectStatus: "", pageNo: 1, pageSize: 1 }, "/manage/comicPlay/album?pageNo=1");
+  progress?.("解析项目列表");
+  const projects = await parseComicProjects(list);
+  const dramas = await withProjectCodes(api, projects, progress);
+  progress?.("导出播放量");
+  const report = await download("video-stat/api/1.0/albumStat/listExport", params, "/stat?tab=manju");
+  progress?.("解析播放量");
+  const playbacks = await parseComicPlaybacks(report);
   return { dramas, playbacks, asOfDate: params.endDate };
 }

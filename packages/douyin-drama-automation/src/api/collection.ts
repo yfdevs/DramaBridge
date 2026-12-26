@@ -79,13 +79,14 @@ export async function keepDouyinAlive(api: APIRequestContext) {
   books.parse(await read(api, url.href));
 }
 
-async function readBooks(api: APIRequestContext) {
+async function readBooks(api: APIRequestContext, progress?: (label: string) => void) {
   const url = bookListUrl();
   url.searchParams.set("page_size", "50");
   const ids = new Set<string>();
   const dramas = [];
   let expected: number | undefined;
   for (let page = 0; ; page++) {
+    progress?.(`剧目第 ${page + 1} 页`);
     url.searchParams.set("page_index", String(page));
     const { list, total } = books.parse(await read(api, url.href));
     expected ??= total;
@@ -165,13 +166,14 @@ function updatedThrough(metrics: Metrics) {
   return z.iso.date().parse(date.slice(0, 4) + "-" + date.slice(4, 6) + "-" + date.slice(6));
 }
 
-async function exportRanks(api: APIRequestContext, source: Source, ids: string[], range: Period) {
+async function exportRanks(api: APIRequestContext, source: Source, ids: string[], range: Period, progress?: (label: string) => void) {
   const rows = [];
   if (!ids.length) return [];
   const seen = new Set<string>();
   // Equal publication times can move rows across offset pages. Partition by stable
   // work IDs instead, keeping each export request within the platform's 100-row limit.
   for (let index = 0; index < ids.length; index += 100) {
+    progress?.(`${source === "hongguo" ? "红果" : "抖音"}排行 ${1 + index / 100}/${Math.ceil(ids.length / 100)}`);
     const batch = ids.slice(index, index + 100);
     const data = await read(api, root + "rank/list/v1" + query, {
       playlet_ids: batch, time_range: range.timeRange, rank: { key: "publish_time", type: "desc" },
@@ -188,12 +190,13 @@ async function exportRanks(api: APIRequestContext, source: Source, ids: string[]
   return rows;
 }
 
-async function readHongguo(api: APIRequestContext, ids: string[], range: Period) {
-  const rows = await exportRanks(api, "hongguo", ids, range);
+async function readHongguo(api: APIRequestContext, ids: string[], range: Period, progress?: (label: string) => void) {
+  const rows = await exportRanks(api, "hongguo", ids, range, progress);
   const playbacks = [];
   // The Hongguo export contains engagement rates but no view counts. The overview
   // endpoint aggregates its input, so request exactly one work per call.
   for (let i = 0; i < rows.length; i += 3) {
+    progress?.(`红果播放 ${i}/${rows.length}`);
     if (i) await delay(320);
     const batch = await Promise.all(rows.slice(i, i + 3).map(async row => {
       const metrics = await summary(api, "hongguo", [row.playlet_id], range);
@@ -206,13 +209,16 @@ async function readHongguo(api: APIRequestContext, ids: string[], range: Period)
   return playbacks;
 }
 
-export async function collectDouyin(api: APIRequestContext, days: 1 | 7 = 7) {
-  const dramas = await readBooks(api);
+export async function collectDouyin(api: APIRequestContext, days: 1 | 7 = 7, progress?: (label: string) => void) {
+  const dramas = await readBooks(api, progress);
+  progress?.("读取抖音作品");
   const douyinIds = await selected(api, "douyin");
+  progress?.("读取红果作品");
   const hongguoIds = await selected(api, "hongguo");
   const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   const yesterday = shift(today, -1);
   const requested = period(yesterday, days);
+  progress?.("核对统计日期");
   const latest = hongguoIds.length ? await summary(api, "hongguo", hongguoIds, requested) : null;
   const available = douyinIds.length ? await summary(api, "douyin", douyinIds, requested) : null;
   const dates = [yesterday];
@@ -220,21 +226,23 @@ export async function collectDouyin(api: APIRequestContext, days: 1 | 7 = 7) {
   if (available && metric(available, "date")) dates.push(updatedThrough(available));
   const range = period(dates.sort()[0]!, days);
   const { startDate, endDate } = range;
-  const hongguo = await readHongguo(api, hongguoIds, range);
+  const hongguo = await readHongguo(api, hongguoIds, range, progress);
   if (latest) {
+    progress?.("核对红果播放量");
     const metrics = endDate === yesterday ? latest : await summary(api, "hongguo", hongguoIds, range);
     if (hongguo.reduce((sum, row) => sum + row.playCount, 0) !== plays(metrics, "server_vv")) {
       throw new Error("红果分剧播放量与区间概览不一致，请稍后重新采集");
     }
   }
 
-  const douyin = (await exportRanks(api, "douyin", douyinIds, range)).map(row => ({
+  const douyin = (await exportRanks(api, "douyin", douyinIds, range, progress)).map(row => ({
     seriesId: row.playlet_id, seriesName: row.playlet_name, douyinAlbumId: row.series_id,
     playCount: plays(row.metrics, "server_vv_all"), periodPlayCount: plays(row.metrics, "server_vv"),
   }));
   // server_vv_all is a live cumulative snapshot, even for historical query dates.
   const collectedAt = new Date().toISOString();
   if (available) {
+    progress?.("核对抖音播放量");
     const metrics = endDate === yesterday ? available : await summary(api, "douyin", douyinIds, range);
     if (douyin.reduce((sum, row) => sum + row.periodPlayCount, 0) !== plays(metrics, "server_vv")) {
       throw new Error("抖音分剧新增播放量与区间概览不一致，请稍后重新采集");

@@ -10,7 +10,7 @@ export function registerBaiduCollection(list: () => CollectionAccount[], resolve
     resolve,
     keepAlive: keepBaiduAlive,
     loginExpired: error => error instanceof BaiduLoginRequired,
-    download: (api, _account, tab) => collectBaidu(api, tab),
+    download: (api, _account, tab, trace) => collectBaidu(api, tab, trace.progress),
     async upload(backend, { accountId, accountName }, { collectedOn, dramas, playbacks }) {
       try {
         await backend.request("/baidu/collection/dramas", { accountId, accountName, dramas });

@@ -1,17 +1,22 @@
-import { app, shell } from "electron";
+import { app, BrowserWindow, dialog, shell, type OpenDialogOptions } from "electron";
+import { createHash } from "node:crypto";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import PQueue from "p-queue";
 import type { AutomationLogger } from "@dramabridge/automation-logging";
-import { matchLocalEpisodeIndex, resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
+import { matchLocalEpisodeIndex, releaseLocalMaterial, resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
+import { safeFileName } from "@dramabridge/file-utils";
+import { parseBaiduNetdiskShareText } from "@dramabridge/baidu-netdisk-automation/download-baidu-folder";
 import { checkStudioInstall, makeStudioVideo, screenshotName, studioMessage } from "@dramabridge/dagouxiong-automation";
 import type { MaterialHost } from "@dramabridge/wechat-drama-automation";
-import { getDagouxiongInstallDir, getStudioArkKey } from "../../global-app-config";
+import { getDagouxiongInstallDir, getGlobalMaterialDirectory, getStudioArkKey } from "../../global-app-config";
 import { splitEditingSeries } from "@dramabridge/video-separation";
 import { preparePythonInstaller } from "../../../packages/youtube-automation/src/python-bootstrap";
 import { emitIpcEvent, trpcIpc } from "../../ipc";
-import { selectDirectory } from "../shared";
+import { StudioQueue } from "./studio-queue";
+import { ensureBaiduNetdiskShareDownloaded, type BaiduNetdiskDownloadRecord } from "../baidu-netdisk";
 
-let running = false;
+// Manual recordings and WeChat material preparation use the same workbench.
+const studioWorker = new PQueue({ concurrency: 1 });
 
 function studioOptions(install: string, root: string) {
   return {
@@ -28,60 +33,96 @@ function studioOptions(install: string, root: string) {
 
 export const checkTaskStudio = () => checkStudioInstall(getDagouxiongInstallDir());
 
-export const prepareTaskStudio: MaterialHost["studio"] = async (folder, clips, log, signal, resume) => {
-  if (running) throw new Error("大狗熊录屏任务正在运行，请在测试任务完成后重试");
-  running = true;
-  try {
+export const prepareTaskStudio: MaterialHost["studio"] = (folder, clips, log, signal, resume) =>
+  studioWorker.add(async () => {
+    // Let makeStudioVideo finish closing the workbench even on cancellation.
+    signal.throwIfAborted();
     const video = await makeStudioVideo({
       ...studioOptions(getDagouxiongInstallDir(), folder), ...resume, preparedClips: clips, signal, log,
       progress: () => {},
     });
     const screenshots = [undefined, 1, 2, 3, 4].map(n => path.join(path.dirname(video), screenshotName(n)));
     return { video, screenshots };
-  } finally {
-    running = false;
-  }
-};
+  });
 
 export function registerStudioVideo(createLogger: () => AutomationLogger) {
-  let lastOutput = "";
-  trpcIpc.handle("wechat-drama:studio:reveal", () => {
-    if (!lastOutput) throw new Error("还没有生成工作台录屏");
-    shell.showItemInFolder(lastOutput);
-  });
-  trpcIpc.handle("wechat-drama:studio:record", async (event) => {
-    if (running) throw new Error("大狗熊录屏任务正在运行");
-    const logger = createLogger().child({ context: { taskId: randomUUID() } });
-    running = true;
+  const queue = new StudioQueue(studioWorker, async ({ id, root, shareText }, progress) => {
+    const logger = createLogger().child({ context: { taskId: id } });
+    let download: BaiduNetdiskDownloadRecord | undefined;
     try {
-      const install = getDagouxiongInstallDir();
-      await checkStudioInstall(install);
-      const root = await selectDirectory(event, {
-        title: "选择剧目目录（整剧按 61 秒切片，优先擦除前四段，剩余片段后台切割）",
-        properties: ["openDirectory"],
-      });
-      if (!root) return null;
+      if (shareText) {
+        progress(-1, "正在下载并校验百度网盘剧集");
+        download = await ensureBaiduNetdiskShareDownloaded({
+          requesterPlatform: "dagouxiong",
+          shareText, resourceName: path.basename(root), localEpisodeVideoRoot: path.dirname(root),
+          inferEpisodeCount: true, downloadEpisodeVideos: true, downloadAssetMaterials: false,
+        });
+        if (download.state !== "completed" || !download.localPath) {
+          throw new Error(download.error || "百度网盘剧集未通过下载校验");
+        }
+        root = download.localPath;
+        progress(0, "剧集已下载，正在启动工作台");
+      }
       logger.info("剧创 · 开始生成工作台视频", { directory: root });
       let stage = 0;
       const output = await makeStudioVideo({
         log: (level, message) => logger[level]("剧创 · " + message),
-        ...studioOptions(install, root),
+        ...studioOptions(getDagouxiongInstallDir(), root),
         onStage: (next) => { stage = next; },
-        progress: (message) => emitIpcEvent("wechat-drama:studio:progress", {
-          title: path.basename(root), stage, message,
-        }),
+        progress: (message, fraction) => progress(stage, message, fraction),
       });
       logger.info("剧创 · 整剧切片、工作台录屏和 5 张截图已完成", { output });
-      lastOutput = output;
-      shell.showItemInFolder(output);
+      if (!queue.list().some(job => job.status === "queued")) shell.showItemInFolder(output);
       return output;
     } catch (error) {
-      const reason = studioMessage(error);
-      logger.error("剧创 · 任务未完成，" + reason);
-      throw new Error(reason);
+      logger.error("剧创 · 任务未完成，" + studioMessage(error), { directory: root });
+      throw error;
     } finally {
+      releaseLocalMaterial(download);
       await logger.flush().catch(() => {});
-      running = false;
+    }
+  }, jobs => emitIpcEvent("wechat-drama:studio:jobs", jobs));
+
+  trpcIpc.handle("wechat-drama:studio:list", () => queue.list());
+  trpcIpc.handle("wechat-drama:studio:remove", (_, id: string) => queue.remove(id));
+  trpcIpc.handle("wechat-drama:studio:retry", (_, id: string) => queue.retry(id));
+  trpcIpc.handle("wechat-drama:studio:clear-history", () => queue.clearHistory());
+  trpcIpc.handle("wechat-drama:studio:reveal", (_, id: string) => shell.showItemInFolder(queue.output(id)));
+  trpcIpc.handle("wechat-drama:studio:add-baidu", async (_, input: { shareText: string; title: string }) => {
+    if (typeof input?.shareText !== "string" || typeof input.title !== "string") throw new Error("请输入百度网盘分享链接");
+    if (!input.title.trim()) throw new Error("请输入剧名");
+    const share = parseBaiduNetdiskShareText(input.shareText);
+    if (!/^[a-zA-Z0-9]{4}$/u.test(share.pwd)) throw new Error("百度网盘提取码须为 4 位字母或数字");
+    const url = new URL(share.link);
+    const shareId = createHash("sha256").update(url.pathname.replace(/\/+$/u, "")).digest("hex").slice(0, 16);
+    url.searchParams.set("pwd", share.pwd);
+    const title = safeFileName(input.title, { replacement: "_" });
+    const root = path.resolve(getGlobalMaterialDirectory(), "dagouxiong", shareId, title);
+    await checkTaskStudio();
+    return queue.addBaidu(root, url.href);
+  });
+
+  let selecting = false;
+  trpcIpc.handle("wechat-drama:studio:add", async event => {
+    if (selecting) throw new Error("请先完成当前目录选择");
+    selecting = true;
+    try {
+      await checkTaskStudio();
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const options: OpenDialogOptions = {
+        title: "选择剧目目录（可多选，每个目录一部剧）",
+        properties: ["openDirectory", "multiSelections"],
+      };
+      const result = await (parent ? dialog.showOpenDialog(parent, options) : dialog.showOpenDialog(options));
+      return queue.add(result.canceled ? [] : result.filePaths);
+    } catch (error) {
+      const reason = studioMessage(error);
+      const logger = createLogger();
+      logger.error("剧创 · 任务未完成，" + reason);
+      await logger.flush().catch(() => {});
+      throw new Error(reason, { cause: error });
+    } finally {
+      selecting = false;
     }
   });
 }

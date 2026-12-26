@@ -84,9 +84,19 @@ test("Douyin IPC imports a shared drama list and distinct Douyin and Hongguo mea
     assert.equal(result.dramaCount, 1);
     assert.equal(result.douyinCount, 1);
     assert.equal(result.hongguoCount, 1);
+    const history = () => page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke(
+      "douyin-drama:collection-accounts:results",
+    ));
+    const [success] = await history();
+    assert.equal(success.outcome, "success");
+    assert.ok(success.lastSuccessAt > 0);
     await assert.rejects(page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke(
       "douyin-drama:collection:run", "demo",
     )), /抖音播放量导入失败/);
+    const [failed] = await history();
+    assert.equal(failed.outcome, "failed");
+    assert.equal(failed.lastSuccessAt, success.lastSuccessAt);
+    assert.match(failed.message, /抖音播放量导入失败/);
     const imports = await app.evaluate(() => (globalThis as typeof globalThis & { douyinImports?: string[] }).douyinImports);
     assert.deepEqual(imports, ["dramas", "douyin", "hongguo", "dramas", "douyin", "hongguo"]);
 
@@ -126,6 +136,7 @@ test("Douyin IPC imports a shared drama list and distinct Douyin and Hongguo mea
     assert.ok(await keep.isVisible());
     assert.equal(await keep.isChecked(), false);
     assert.deepEqual((await accounts("list")).map((item: { accountId: string }) => item.accountId), ["keep"]);
+    assert.deepEqual(await history(), []);
   } finally {
     await app.close();
   }

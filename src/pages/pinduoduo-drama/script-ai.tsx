@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { RepairReplayLink } from "./repair-replay-link";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -88,7 +90,7 @@ export function PinduoduoScriptAiPage() {
   return <main className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 p-4 md:p-6 lg:p-8">
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="space-y-1.5"><h1 className="text-xl font-semibold tracking-tight">短剧视频分析</h1><p className="max-w-prose text-sm leading-relaxed text-muted-foreground">贴入视频链接，结合画面与对白，定位内容风险并整理改剧建议。</p></div>
-      <Badge variant="outline" className="gap-1.5 py-1">{running ? <LoaderIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <FileTextIcon className="size-3.5" />}{statusText}</Badge>
+      <StatusTag tone={taskStatusTone(task.status)} className="gap-1.5 py-1">{running ? <LoaderIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <FileTextIcon className="size-3.5" />}{statusText}</StatusTag>
     </header>
 
     <section aria-label="视频分析任务" className="space-y-4">
@@ -194,7 +196,7 @@ export function PinduoduoScriptAiPage() {
       <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-medium">分析过程</h2><span role="status" aria-live="polite" className="text-xs text-muted-foreground">{statusText}</span></div>
       <Trace>{task.steps.map(step => <TraceCollapsible key={step.id} defaultOpen={step.status === "running" || step.status === "warning" || step.status === "failed"}>
         <TraceCollapsibleTrigger><TraceLine status={step.status === "running" ? "running" : step.status === "failed" || step.status === "warning" ? "error" : undefined}>
-          <TraceIcon>{step.status === "running" ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : step.status === "completed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon><TraceTitle>{step.title}</TraceTitle><TraceDescription>{step.status === "running" ? "进行中" : step.status === "completed" ? "完成" : step.status === "warning" ? "部分缺失" : "未完成"}{step.elapsedMs !== undefined ? ` · ${(step.elapsedMs / 1000).toFixed(1)}s` : ""}</TraceDescription>
+          <TraceIcon>{step.status === "running" ? <LoaderIcon className="animate-spin motion-reduce:animate-none" /> : step.status === "completed" ? <CheckIcon /> : <CircleAlertIcon />}</TraceIcon><TraceTitle>{step.title}</TraceTitle><TraceDescription><StatusTag tone={step.status === "warning" ? "waiting" : taskStatusTone(step.status)}>{step.status === "running" ? "进行中" : step.status === "completed" ? "完成" : step.status === "warning" ? "部分缺失" : "未完成"}</StatusTag>{step.elapsedMs !== undefined ? ` · ${(step.elapsedMs / 1000).toFixed(1)}s` : ""}</TraceDescription>
         </TraceLine></TraceCollapsibleTrigger>
         {step.detail && <TraceCollapsibleContent><pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed">{step.detail}</pre></TraceCollapsibleContent>}
       </TraceCollapsible>)}</Trace>
@@ -202,7 +204,7 @@ export function PinduoduoScriptAiPage() {
 
     {result ? <section aria-label="分析结果" className="min-w-0 space-y-6 border-t pt-6">
       <Message><MessageContent className="gap-4"><MessageHeader className="flex-wrap justify-between gap-3 px-0"><span className="flex items-center gap-2"><FileTextIcon className="size-4" />分析报告 · {selected?.name || result.model}</span><span className="tabular-nums">{seconds(result.durationSeconds)} 视频 · {result.sampleCount} 张取样 · {(result.elapsedMs / 1000).toFixed(0)} 秒</span></MessageHeader>
-        <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">画面间隔约 {result.intervalSeconds}s</Badge><Badge variant={result.audioReviewed ? "secondary" : "outline"}>{result.audioReviewed ? "已识别对白" : "音频未完成检查"}</Badge><Button variant="ghost" size="sm" onClick={() => void copyReport()}><CopyIcon className="size-3.5" />复制报告</Button><Button variant="ghost" size="sm" onClick={() => action(() => service.openReviewOutput())}><FolderOpenIcon className="size-3.5" />输出目录</Button></div>
+        <div className="flex flex-wrap items-center gap-2"><Badge variant="outline">画面间隔约 {result.intervalSeconds}s</Badge><StatusTag tone={result.audioReviewed ? "success" : "waiting"}>{result.audioReviewed ? "已识别对白" : "音频未完成检查"}</StatusTag><Button variant="ghost" size="sm" onClick={() => void copyReport()}><CopyIcon className="size-3.5" />复制报告</Button><Button variant="ghost" size="sm" onClick={() => action(() => service.openReviewOutput())}><FolderOpenIcon className="size-3.5" />输出目录</Button></div>
         {result.warnings.map(warning => <Alert key={warning}><AlertTitle>检查范围说明</AlertTitle><AlertDescription>{warning}</AlertDescription></Alert>)}
         <article className="review-markdown min-w-0 max-w-none text-sm leading-7 [&_a]:text-primary [&_a]:underline [&_a]:underline-offset-4 [&_h1]:mb-4 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:mt-8 [&_h2]:mb-3 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:mb-2 [&_h3]:font-semibold [&_p]:my-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_table]:w-full [&_table]:text-left [&_th]:border-b [&_th]:p-2 [&_th]:font-medium [&_td]:border-b [&_td]:p-2 [&_td]:align-top [&_pre]:overflow-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-4 [&_code]:break-words [&_blockquote]:border-l [&_blockquote]:pl-4 [&_blockquote]:text-muted-foreground">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ table: ({ children }) => <div className="my-4 w-full overflow-x-auto"><table>{children}</table></div>, img: ({ alt }) => <span>{alt}</span>, a: ({ children, href }) => href?.startsWith("#replay/") ? <RepairReplayLink href={href}>{children}</RepairReplayLink> : <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> }}>{result.report}</ReactMarkdown>

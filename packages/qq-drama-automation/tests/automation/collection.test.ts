@@ -68,3 +68,23 @@ test("QQ rejects incomplete or duplicate results and mismatched dates", async ()
   await assert.rejects(parseQqReport(csv(line + "\n" + line), 2), /重复/);
   await assert.rejects(parseQqReport(csv("1,123,示例,,0,0"), 1), /有效播放量/);
 });
+
+test("QQ logs page counts and missing rejection details without recording report data", async () => {
+  const api = fixture();
+  const post = api.post.bind(api);
+  api.post = async (url, options) => {
+    if (url.endsWith("/episode/list/v1")) throw Error("private upstream response");
+    return post(url, options);
+  };
+  const notes: Record<string, unknown>[] = [];
+  const warnings: Record<string, unknown>[] = [];
+  const result = await collectQq(api, now, 7, undefined, {
+    note: (event, fields) => notes.push({ event, ...fields }),
+    warn: (event, fields) => warnings.push({ event, ...fields }),
+  });
+  assert.equal(result.dramas.length, 101);
+  assert.deepEqual(notes.filter(n => n.page).map(n => [n.page, n.rows, n.total]), [[1, 100, 101], [2, 1, 101]]);
+  assert.deepEqual(warnings, [{ event: "部分驳回详情读取失败，继续采集", missingReasons: 1, rejectedCount: 1 }]);
+  assert.equal(notes.at(-1)?.playbackCount, 1);
+  assert.doesNotMatch(JSON.stringify([notes, warnings]), /private|同名|999999999999999999|file_data/);
+});

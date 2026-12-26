@@ -2,7 +2,7 @@ import { collectionAccountServices } from "./collection-accounts";
 import { scheduleCollectionKeepAlive, type SessionProbe } from "./collection-keep-alive";
 import { syncCollectionTimers } from "./collection-schedule";
 import { subscribeIpcEvent } from "../../ipc/registry";
-import { verifiedCollectionSession, type CollectionTarget } from "./collection-session";
+import { ScheduledLoginSkipped, verifiedCollectionSession, type CollectionTarget } from "./collection-session";
 import { invalidateLoginCheck } from "./collection-login-status";
 
 import type { APIRequestContext, Page } from "playwright";
@@ -14,6 +14,7 @@ import { validAccountProfileId } from "./account-profiles";
 import { createCollectionQueue } from "./collection-queue";
 import { openCollectionReports, saveCollectionReport } from "./collection-files";
 import { CollectionBackend } from "./collection-backend";
+import { collectionAccountHint, collectionErrorMessage, createCollectionTrace, type CollectionTrace } from "./collection-trace";
 
 export type { CollectionTarget };
 
@@ -25,9 +26,9 @@ type Collector<T> = {
   keepAlive: SessionProbe;
   waitForWorkspace?: boolean;
   loginExpired?: (error: unknown) => boolean;
-  download: (api: APIRequestContext, account: CollectionAccount, tab: Page | undefined, progress: (label: string) => void) => Promise<T>;
+  download: (api: APIRequestContext, account: CollectionAccount, tab: Page | undefined, trace: CollectionTrace) => Promise<T>;
   exportJson?: (account: CollectionAccount, data: T) => Promise<object | null>;
-  upload: (backend: CollectionBackend, account: CollectionAccount, data: T, progress: (label: string) => void) => Promise<object>;
+  upload: (backend: ReturnType<CollectionBackend["forRun"]>, account: CollectionAccount, data: T) => Promise<object>;
 };
 
 export function registerCollectionRunner<T>(list: () => CollectionAccount[], options: Collector<T>) {
@@ -41,50 +42,47 @@ export function registerCollectionRunner<T>(list: () => CollectionAccount[], opt
     const account = list().find(item => item.accountId === id);
     if (!account || !validAccountProfileId(account.accountId)) throw new Error(options.label + "采集账号无效");
     const { accountId } = account;
-    if (running.has(accountId)) throw new Error("该账号正在采集，请稍后再试");
+    const trigger = exportJson ? "导出" : interactive ? "手动" : "定时";
+    if (running.has(accountId)) {
+      logMain("warn", options.label + "采集已在运行，跳过重复请求", {
+        accountHint: collectionAccountHint(accountId), trigger,
+      }, "collection");
+      throw new Error("该账号正在采集，请稍后再试");
+    }
+    const trace = createCollectionTrace(options.label, accountId, trigger, label => accounts.setProgress(accountId, label), logMain);
     running.add(accountId);
-    const started = Date.now();
-    let stage: string | undefined;
-    let slow: NodeJS.Timeout | undefined;
-    const progress = (label: string) => {
-      if (label === stage) return;
-      stage = label;
-      accounts.setProgress(accountId, label);
-      clearTimeout(slow);
-      if (label === "待登录" || label === "待验证") return;
-      // A slow write may still succeed. Report the delay without replaying it.
-      slow = setTimeout(() => {
-        logMain("warn", options.label + "采集步骤已等待 60 秒", {
-          accountId, stage, elapsedMs: Date.now() - started,
-        }, "collection");
-      }, 60_000).unref();
-    };
     try {
-      progress("排队中…");
+      trace.progress("排队中…");
       return await enqueue(async () => {
         const latest = list().find(row => row.accountId === accountId);
         if (stopped || !latest || (due && !due(latest))) {
           if (interactive) throw new Error("采集已取消或账号已变更");
+          trace.note("已跳过，服务已停止或账号计划已变更");
           return;
         }
-        return execute(latest, interactive, progress, exportJson);
+        const result = await execute(latest, interactive, trace, exportJson);
+        if (!exportJson) accounts.recordResult({ accountId, outcome: "success", runId: trace.runId, stage: trace.stage });
+        return result;
       });
     } catch (error) {
-      logMain("error", options.label + "采集失败", {
-        accountId, stage, elapsedMs: Date.now() - started, message: String(error),
-      }, "collection");
+      trace.fail(error);
+      if (!exportJson) {
+        const message = collectionErrorMessage(error);
+        accounts.recordResult({ accountId, outcome: error instanceof ScheduledLoginSkipped ? "skipped" : "failed",
+          runId: trace.runId, stage: trace.stage, message });
+      }
       throw error;
     } finally {
-      clearTimeout(slow);
       running.delete(accountId);
-      accounts.setProgress(accountId);
+      trace.dispose();
     }
   };
 
-  const execute = async (account: CollectionAccount, interactive: boolean, progress: (label: string) => void,
+  const execute = async (account: CollectionAccount, interactive: boolean, trace: CollectionTrace,
     exportJson?: Collector<T>["exportJson"]) => {
     const { accountId } = account;
-    progress("检测中…");
+    const { progress } = trace;
+    progress("检查登录");
     const target = options.resolve(accountId);
     const current = () => !stopped && list().some(row => row.accountId === accountId)
       && options.resolve(accountId).credentialStatePath === target.credentialStatePath;
@@ -93,16 +91,20 @@ export function registerCollectionRunner<T>(list: () => CollectionAccount[], opt
       const { collectionBaseUrl, collectionUsername, collectionPassword } = readGlobalAppConfig();
       backend = CollectionBackend.shared(collectionBaseUrl, collectionUsername, collectionPassword, saveCollectionReport);
     }
-    const { api, tab } = await verifiedCollectionSession(accountId, target, options, accounts, interactive, current, progress);
+    const { api, tab } = await verifiedCollectionSession(accountId, target, options, accounts, interactive, current, trace);
     let data: T;
     try {
       invalidateLoginCheck(target.credentialStatePath, tab);
       accounts.rememberLogin(accountId);
-      progress("连接中…");
-      await backend?.login();
+      trace.note("平台登录校验通过");
+      if (backend) {
+        progress("连接采集服务");
+        await backend.login();
+        trace.note("上报服务登录就绪");
+      }
       if (!current()) throw new Error("采集已取消或账号已变更");
-      progress("采集中…");
-      data = await options.download(api, account, tab, progress);
+      progress("准备读取数据");
+      data = await options.download(api, account, tab, trace);
     } catch (error) {
       if (options.loginExpired?.(error)) {
         invalidateLoginCheck(target.credentialStatePath, tab);
@@ -113,11 +115,16 @@ export function registerCollectionRunner<T>(list: () => CollectionAccount[], opt
       await api.dispose();
     }
     if (!current()) throw new Error("采集已取消或账号已变更");
-    if (exportJson) return await exportJson(account, data);
+    if (exportJson) {
+      progress("导出中…");
+      const result = await exportJson(account, data);
+      trace.note(result ? "导出成功" : "导出已取消");
+      return result;
+    }
     if (!backend) throw new Error("采集服务未初始化");
-    progress("上报中…");
-    const result = await options.upload(backend, account, data, progress);
-    logMain("info", options.label + "采集导入成功", { accountId, ...result }, "collection");
+    progress("准备上报");
+    const result = await options.upload(backend.forRun(trace), account, data);
+    trace.note("导入成功", result);
     return result;
   };
   trpcIpc.handle(`${options.platform}:collection-accounts:open-reports`, () => openCollectionReports());
@@ -136,9 +143,11 @@ export function registerCollectionRunner<T>(list: () => CollectionAccount[], opt
     busy: id => running.has(id), success: id => {
       invalidateLoginCheck(options.resolve(id).credentialStatePath);
       accounts.rememberLogin(id);
-      logMain("info", options.label + "采集账号保活成功", { accountId: id }, "collection");
+      logMain("info", options.label + "采集账号保活成功", { accountHint: collectionAccountHint(id) }, "collection");
     },
-    failure: accountId => logMain("warn", options.label + "采集保活失败，请检查网络及登录状态", { accountId }, "collection"),
+    failure: accountId => logMain("warn", options.label + "采集保活失败，请检查网络及登录状态", {
+      accountHint: collectionAccountHint(accountId),
+    }, "collection"),
   });
   const timers = syncCollectionTimers(list, (id, due) => run(id, false, undefined, due));
   const refresh = () => {

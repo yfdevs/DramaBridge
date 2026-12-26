@@ -26,26 +26,6 @@
   [data-level="error"] {
     --level: var(--log-error);
   }
-  [role="search"] [data-slot="select-value"] {
-    max-width: 8rem;
-    display: block;
-  }
-}
-.log-levels {
-  @apply flex items-center gap-0.5 text-xs;
-  button {
-    @apply flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground;
-  }
-  button[aria-pressed="true"] {
-    @apply bg-muted font-medium text-foreground ring-1 ring-border ring-inset;
-  }
-  i {
-    @apply size-1.5 rounded-full;
-    background: var(--level);
-  }
-  span {
-    @apply font-mono text-[11px] tabular-nums opacity-80;
-  }
 }
 .log-timeline {
   @apply relative mx-4 mt-1 mb-2 shrink-0;
@@ -136,14 +116,6 @@
 @container (width < 800px) {
   .log-inspector {
     @apply absolute inset-y-0 right-0 z-10 w-96 min-w-0 max-w-full shadow-xl;
-  }
-}
-@container (width < 920px) {
-  .log-levels button {
-    @apply gap-1 px-1.5;
-  }
-  .platform-log-viewer [role="search"] [data-slot="select-value"] {
-    max-width: 5rem;
   }
 }
 @media (max-height: 580px) {

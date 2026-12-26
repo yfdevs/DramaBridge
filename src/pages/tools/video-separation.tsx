@@ -1,3 +1,5 @@
+import { StatusTag } from "@/components/ui/status-tag";
+import { taskStatusTone } from "@/pages/shared/task-status-tone";
 import { StateView } from "@/components/ui/state-view";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { useNotification } from "@/hooks/use-notification";
@@ -19,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { videoSeparation as service } from "@/platforms/video-separation/service";
-type Task = { id: string; directory: string; count: number; seconds: number; mergeAndSplit: boolean; status: string; methods?: string; output?: string };
+type Task = { id: string; directory: string; count: number; seconds: number; mergeAndSplit: boolean; state: "queued" | "running" | "completed" | "failed"; status: string; methods?: string; output?: string };
 export function VideoSeparationPage() {
   const [tab, setTab] = useState("processing");
   const active = useWorkspacePageActive();
@@ -62,7 +64,7 @@ function VideoProcessingTasks() {
         throw new Error("请输入 1–3600 的整数秒数");
       if (tasks.some(t => t.directory === directory && t.mergeAndSplit === mergeAndSplit && (!mergeAndSplit || t.seconds === seconds))) throw new Error('相同目录和处理设置已在列表中');
       const result = await service.scan(directory);
-      setTasks((current) => [...current, { ...result, id: crypto.randomUUID(), seconds, mergeAndSplit, status: "待处理" }]);
+      setTasks((current) => [...current, { ...result, id: crypto.randomUUID(), seconds, mergeAndSplit, state: "queued", status: "待处理" }]);
       setDirectory("");
     } catch (e) {
       setError(String(e));
@@ -75,7 +77,7 @@ function VideoProcessingTasks() {
     setError("");
     try {
       for (const task of tasks.filter((t) => !t.output)) {
-        update(task.id, { status: task.mergeAndSplit ? "合并与分割中…" : "检查与优化码率中…" });
+        update(task.id, { state: "running", status: task.mergeAndSplit ? "合并与分割中…" : "检查与优化码率中…" });
         try {
           const started = performance.now();
           const result = await service.run(task.directory, task.seconds, task.id, task.mergeAndSplit);
@@ -86,9 +88,9 @@ function VideoProcessingTasks() {
             ...result.stats.encoded,
             复用: result.stats.reused,
           }).filter(([, count]) => count > 0).map(([name, count]) => `${name} ${count} 集`).join(" · ");
-          update(task.id, { output: result.output, status: `完成 ${result.count} 集 · ${time}`, methods });
+          update(task.id, { output: result.output, state: "completed", status: `完成 ${result.count} 集 · ${time}`, methods });
         } catch (e) {
-          update(task.id, { status: "失败：" + String(e) });
+          update(task.id, { state: "failed", status: "失败：" + String(e) });
         }
       }
     } finally {
@@ -198,7 +200,7 @@ function VideoProcessingTasks() {
               <TableCell>{t.mergeAndSplit ? "合并分割并优化码率" : "仅检查并优化码率"}</TableCell>
               <TableCell>{t.mergeAndSplit ? t.seconds : ""}</TableCell>
               <TableCell aria-live="polite">
-                <OverflowText>{t.status}</OverflowText>
+                <StatusTag tone={taskStatusTone(t.state)}><OverflowText>{t.status}</OverflowText></StatusTag>
                 {t.methods && <OverflowText className="text-xs text-muted-foreground">{t.methods}</OverflowText>}
               </TableCell>
               <TableCell>

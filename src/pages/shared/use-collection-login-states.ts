@@ -2,14 +2,38 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "@/components/ui/notifications";
 import type { PlatformId } from "@/config/navigation";
 import {
-  collectionAccounts, type CollectionAccount, type CollectionLoginState,
+  collectionAccounts, type CollectionAccount, type CollectionLoginState, type CollectionResult,
 } from "@/platforms/shared/collection-accounts";
 
 export function useCollectionLoginStates(platform: PlatformId, accounts?: CollectionAccount[]) {
   const [states, setStates] = useState(new Map<string, CollectionLoginState>());
   const [progress, setProgress] = useState(new Map<string, string>());
+  const [results, setResults] = useState(new Map<string, CollectionResult>());
   const [refresh, setRefresh] = useState(0);
   const pending = useRef(new Map<string, "opened" | "verification">());
+
+  useEffect(() => {
+    if (!accounts?.length) {
+      setResults(new Map());
+      return;
+    }
+    let disposed = false;
+    const changed = new Map<string, CollectionResult>();
+    const stop = collectionAccounts.onResult(platform, result => {
+      if (disposed || !accounts.some(item => item.accountId === result.accountId)) return;
+      changed.set(result.accountId, result);
+      setResults(previous => new Map(previous).set(result.accountId, result));
+    });
+    void collectionAccounts.results(platform).then(snapshot => {
+      if (disposed) return;
+      const next = new Map(snapshot.map(item => [item.accountId, item]));
+      for (const [id, result] of changed) next.set(id, result);
+      setResults(next);
+    }).catch(() => {
+      if (!disposed) toast.warning("无法读取上次采集记录");
+    });
+    return () => { disposed = true; stop(); };
+  }, [platform, accounts]);
 
   useEffect(() => {
     if (!accounts?.length) {
@@ -104,6 +128,7 @@ export function useCollectionLoginStates(platform: PlatformId, accounts?: Collec
   return {
     states,
     progress,
+    results,
     opened: (id: string) => {
       pending.current.set(id, "opened");
       setRefresh(n => n + 1);

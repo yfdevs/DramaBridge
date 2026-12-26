@@ -60,11 +60,12 @@ export async function keepWeiboAlive(api: APIRequestContext) {
   })));
 }
 
-async function collectAlbums(api: APIRequestContext) {
+async function collectAlbums(api: APIRequestContext, progress?: (label: string) => void) {
   const dramas = [];
   const ids = new Set<string>();
   let total: number | undefined;
   for (let page = 1; ; page++) {
+    progress?.(`合集第 ${page} 页`);
     const result = albums.parse(data(await request(api, "/creator/album/list", {
       pub_uid: "", keyword: "", finished: "", start_date: "", end_date: "", status: "",
       page, page_size: pageSize, _t: Date.now(),
@@ -77,6 +78,7 @@ async function collectAlbums(api: APIRequestContext) {
     for (const row of result.list) {
       if (ids.has(row.cluster_id)) throw new Error("微博合集 ID 重复，请重新采集");
       ids.add(row.cluster_id);
+      if (row.status === -1) progress?.(`核对驳回 ${ids.size}/${total}`);
       const failureReason = row.status === -1
         ? await albumReason(api, row.id, row.cluster_id).catch(() => "") : "";
       dramas.push({
@@ -125,12 +127,16 @@ export async function parseWeiboReport(bytes: Buffer, expected: number) {
   return playbacks;
 }
 
-export async function collectWeibo(api: APIRequestContext) {
-  const dramas = await collectAlbums(api);
+export async function collectWeibo(api: APIRequestContext, progress?: (label: string) => void) {
+  const dramas = await collectAlbums(api, progress);
+  progress?.("查询合集播放量");
   const path = "/creator/datacenter/album_list";
   const info = metadata.parse(data(await request(api, path, {
     cluster_id: "", pub_uid: "", start_date: "", end_date: "", page: 1, _t: Date.now(),
   })));
-  const playbacks = await parseWeiboReport(await request(api, path, { export: 1 }), info.total);
+  progress?.("导出播放量");
+  const report = await request(api, path, { export: 1 });
+  progress?.("解析播放量");
+  const playbacks = await parseWeiboReport(report, info.total);
   return { dramas, playbacks, asOfDate: info.end_date };
 }

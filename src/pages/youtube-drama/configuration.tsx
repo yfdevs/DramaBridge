@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { ConfigurationPageFrame, ConfigPanelSection } from "@/pages/shared/configuration-page";
 import { CheckCircleIcon as CheckCircle, DangerTriangleIcon as DangerTriangle } from "@/components/ui/solar-icons";
 import {
@@ -260,12 +260,9 @@ export function YoutubeConfigurationPage() {
                         FFprobe: "视频检测",
                       }[name] ?? name}
                     </span>
-                    <Badge
-                      variant="secondary"
-                      className={ready ? "text-xs" : "text-xs text-[var(--config-warning)]"}
-                    >
+                    <StatusTag tone={ready ? "success" : "waiting"}>
                       {ready ? "可用" : "未检测到"}
-                    </Badge>
+                    </StatusTag>
                   </div>
                 ))}
               </div>
@@ -381,7 +378,7 @@ export function YoutubeConfigurationPage() {
       <ConfigPanelSection title="Google 凭据" description="多个账号共用一份 Google 客户端凭据">
         <ConfigRow title="凭据文件" description="client_secret.json">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="secondary">{metadata?.credentialsImported ? "已导入" : "未导入"}</Badge>
+            <StatusTag tone={metadata?.credentialsImported ? "success" : "waiting"}>{metadata?.credentialsImported ? "已导入" : "未导入"}</StatusTag>
             <Button
               size="sm"
               variant="outline"

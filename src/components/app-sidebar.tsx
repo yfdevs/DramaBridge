@@ -134,15 +134,20 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                     render={<NavLink to={routePath(item.route)} />}
                     className="platform-menu-row h-8 gap-2 rounded-md px-3"
                   >
-                    <img
-                      src={item.route === "tools/jianying" ? jianyingIcon : item.route === "tools/dagouxiong" ? studioIcon : videoIcon}
-                      className="platform-menu-icon"
-                      alt=""
-                      aria-hidden="true"
-                      width={16}
-                      height={16}
-                      draggable={false}
-                    />
+                    {item.route === "tools/video-separation" ? (
+                      <span aria-hidden="true" className="platform-menu-icon bg-current"
+                        style={{ mask: `url("${videoIcon}") center / contain no-repeat` }} />
+                    ) : (
+                      <img
+                        src={item.route === "tools/jianying" ? jianyingIcon : studioIcon}
+                        className="platform-menu-icon"
+                        alt=""
+                        aria-hidden="true"
+                        width={16}
+                        height={16}
+                        draggable={false}
+                      />
+                    )}
                     <span className="text-[13px]">{item.title}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>

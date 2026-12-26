@@ -22,7 +22,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { FilterSearchField, FilterToolbar } from "@/components/filter-controls";
-import { ListFilterSelect } from "@/components/list-filter-menu";
+import { ListFilterMenu } from "@/components/list-filter-menu";
 import {
   Table,
   TableBody,
@@ -32,7 +32,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag, type StatusTone } from "@/components/ui/status-tag";
 import { StateView } from "@/components/ui/state-view";
 import { OverflowText } from "@/components/ui/overflow-text";
 import { FileTerminalIcon, FolderOpenIcon, RefreshIcon, DownloadIcon, TrashIcon, MoreHorizontalIcon } from "@/components/ui/solar-icons";
@@ -93,25 +93,24 @@ function canPrepare(d: RepairDrama, failed: boolean) {
     (failed && (["ready", "accepted", "review"].includes(ep.stage ?? "") ||
       (ep.stage === "pending_upload" && !ep.allowRebuild))));
 }
+const stageTones: Record<string, StatusTone> = {
+  queued: "waiting", downloaded: "waiting", ready: "success", pending_upload: "success",
+  uploading: "active", upload_failed: "error", sending: "waiting", accepted: "success",
+  review: "active", approved: "success", replacing: "waiting", replaced: "success",
+  rebuilt: "success", rejected: "error",
+};
+
 function Stage({ value }: { value: string }) {
-  const failed = ["upload_failed", "rejected", "sending", "replacing"].includes(value);
-  return (
-    <Badge
-      variant={failed ? "destructive" : "outline"}
-      className={
-        value === "replaced" || value === "rebuilt"
-          ? "border-[#218358]/30 bg-[#218358]/10 text-[#18794e] dark:text-[#71d3a4]"
-          : value === "queued"
-            ? "text-muted-foreground"
-            : failed
-              ? ""
-              : "border-primary/20 bg-primary/5 text-primary"
-      }
-    >
-      {stages[value] ?? value}
-    </Badge>
-  );
+  return <StatusTag tone={stageTones[value] ?? "neutral"}>{stages[value] ?? value}</StatusTag>;
 }
+
+function RebuildTag({ drama }: { drama: RepairDrama }) {
+  const label = rebuildLabel(drama);
+  const tone = drama.rebuild?.phase === "done" ? "success" : label === "重建失败" ? "error"
+    : drama.recoveryState === "editing" || label.endsWith("待核对") ? "waiting" : "active";
+  return <StatusTag tone={tone}>{label}</StatusTag>;
+}
+
 const compactTable =
   "table-fixed [--table-row-height:34px] [--table-header-height:34px] [&_td]:py-1";
 const stagePriority = [
@@ -131,14 +130,14 @@ const stagePriority = [
   "rebuilt",
 ];
 
-function DramaStage({ episodes, filter }: { episodes: RepairEpisode[]; filter: string }) {
+function DramaStage({ episodes, filter }: { episodes: RepairEpisode[]; filter: string[] }) {
   if (episodes.some(ep => ep.stage === "approved" && ep.unbound && /^(已从网盘补传|网盘补传第)/.test(ep.note ?? "")))
-    return <Badge variant="outline">缺集待过审</Badge>;
+    return <StatusTag tone="waiting">缺集待过审</StatusTag>;
   const counts = new Map<string, number>();
   for (const { stage } of episodes) {
     if (stage) counts.set(stage, (counts.get(stage) ?? 0) + 1);
   }
-  const primary = counts.has(filter) ? filter : stagePriority.find((stage) => counts.has(stage));
+  const primary = filter.find(stage => counts.has(stage)) ?? stagePriority.find((stage) => counts.has(stage));
   if (!primary) return <></>;
   if (counts.size === 1) return <Stage value={primary} />;
   return (
@@ -221,7 +220,7 @@ export function PinduoduoRepairPage() {
   const [rows, setRows] = useState<RepairDrama[]>([]);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [worker, setWorker] = useState<RepairWorkerState>();
@@ -335,7 +334,7 @@ export function PinduoduoRepairPage() {
         .join(" ")
         .toLowerCase()
         .includes(search.trim().toLowerCase()) &&
-      (filter === "all" || d.episodes.some((e) => e.stage === filter)),
+      (!filter.length || d.episodes.some((e) => e.stage && filter.includes(e.stage))),
   );
   const episodes = rows.flatMap((d) => d.episodes);
   const currentPage = Math.min(page, Math.max(1, Math.ceil(visible.length / pageSize)));
@@ -483,8 +482,24 @@ export function PinduoduoRepairPage() {
           </DropdownMenuContent>
         </DropdownMenu>
       </WorkspaceActions>
-      <header className="shrink-0 border-b px-4 py-2">
+      <header className="shrink-0 border-b pl-2.5 pr-4 py-1.5">
         <FilterToolbar label="改剧筛选">
+          <ListFilterMenu
+            groups={[{
+              key: "stage",
+              label: "处理状态",
+              values: filter,
+              defaultValue: "all",
+              options: [
+                { value: "all", label: "全部" },
+                ...Object.entries(stages).map(([value, label]) => ({ value, label })),
+              ],
+              onValuesChange: (value) => {
+                setPage(1);
+                setFilter(value);
+              },
+            }]}
+          />
           <FilterSearchField
             label="搜索改剧任务"
             placeholder="搜索剧名、剧 ID 或账号"
@@ -492,22 +507,6 @@ export function PinduoduoRepairPage() {
             onChange={(value) => {
               setPage(1);
               setSearch(value);
-            }}
-          />
-          <ListFilterSelect
-            group={{
-              key: "stage",
-              label: "处理状态",
-              value: filter,
-              defaultValue: "all",
-              options: [
-                { value: "all", label: "全部" },
-                ...Object.entries(stages).map(([value, label]) => ({ value, label })),
-              ],
-              onChange: (value) => {
-                setPage(1);
-                setFilter(value);
-              },
             }}
           />
           <div className="ml-auto flex flex-wrap gap-4 text-xs tabular-nums text-muted-foreground">
@@ -560,11 +559,11 @@ export function PinduoduoRepairPage() {
                 <TableHead className="w-40">剧名</TableHead>
                 <TableHead className="w-28">原剧 ID</TableHead>
                 <TableHead className="w-24">账号</TableHead>
-                <TableHead className="w-[84px]">剧目审核</TableHead>
+                <TableHead className="w-24">剧目审核</TableHead>
                 <TableHead className="w-20">处理方式</TableHead>
                 <TableHead className="w-16 text-right">问题集数</TableHead>
                 <TableHead className="w-16 text-right">已完成</TableHead>
-                <TableHead className="w-28 pl-4">处理状态</TableHead>
+                <TableHead className="w-36 pl-4">处理状态</TableHead>
                 <TableHead>处理说明</TableHead>
                 <TableHead>平台提示</TableHead>
                 <TableHead className="w-28">最近更新</TableHead>
@@ -597,17 +596,24 @@ export function PinduoduoRepairPage() {
                       title={completed ? d.dramaAuditNote || "持续监听整部剧的审核状态" : undefined}
                       className={liveAudit === 2 ? "text-destructive" : "text-muted-foreground"}
                     >
-                      {auditLabel(liveAudit)}
+                      <StatusTag tone={liveAudit === 1 ? "success" : liveAudit === 2 ? "error" : liveAudit === 3 ? "active" : "waiting"}>
+                        {auditLabel(liveAudit)}
+                      </StatusTag>
                     </TableCell>
                     <TableCell>{status === 2 ? "整剧重建" : status === undefined ? "" : "批量补传"}</TableCell>
                     <TableCell className="text-right tabular-nums">{d.episodes.length}</TableCell>
                     <TableCell className="text-right tabular-nums">{done}</TableCell>
                     <TableCell className="pl-4">
-                      {titleRejected ? <Badge variant="destructive">剧名需修改</Badge> : d.activeAction === "repair_cover" ? <Badge variant="outline">修复封面中</Badge> : d.coverRepair?.stage === "saving" ? <Badge variant="outline">{d.coverRepair.verification === "pending-review" ? "封面复审中" : "封面待核对"}</Badge> : d.coverIssue && d.coverRepair?.stage !== "saved" ? <Badge variant="outline">封面待修复</Badge> : d.activeAction === "discover_numbers" ? <Badge variant="outline">识别集号中</Badge> : d.rebuild ? (
-                        <OverflowText className={rebuildLabel(d) === "重建完成" ? "text-[#18794e] dark:text-[#71d3a4]" : undefined}>{rebuildLabel(d)}</OverflowText>
-                      ) : (
-                        <DramaStage episodes={d.episodes} filter={filter} />
-                      )}
+                      {titleRejected ? <StatusTag tone="error">剧名需修改</StatusTag>
+                        : d.activeAction === "repair_cover" ? <StatusTag tone="active">修复封面中</StatusTag>
+                        : d.coverRepair?.stage === "saving" ? (
+                          d.coverRepair.verification === "pending-review"
+                            ? <StatusTag tone="active">封面复审中</StatusTag>
+                            : <StatusTag tone="waiting">封面待核对</StatusTag>
+                        ) : d.coverIssue && d.coverRepair?.stage !== "saved" ? <StatusTag tone="waiting">封面待修复</StatusTag>
+                        : d.activeAction === "discover_numbers" ? <StatusTag tone="active">识别集号中</StatusTag>
+                        : d.rebuild ? <RebuildTag drama={d} />
+                        : <DramaStage episodes={d.episodes} filter={filter} />}
                     </TableCell>
                     <TableCell className={`select-text text-xs ${d.recoveryState === "editing" || d.coverRepair?.verification === "conflict" || d.episodes.some(ep => ["upload_failed", "rejected"].includes(ep.stage ?? "")) || d.batch?.hold ? "text-destructive" : "text-muted-foreground"}`}>
                       <OverflowText>{repairFailure(d)}</OverflowText>
@@ -698,7 +704,7 @@ export function PinduoduoRepairPage() {
                 size="sm"
                 onClick={() => {
                   setSearch("");
-                  setFilter("all");
+                  setFilter([]);
                   setPage(1);
                 }}
               >
@@ -1003,7 +1009,7 @@ export function PinduoduoRepairPage() {
                 <TableRow>
                   <TableHead className="w-[74px]">集号</TableHead>
                   <TableHead className="w-32 @min-[1200px]:w-44">作品名称</TableHead>
-                  <TableHead className="w-[90px]">处理状态</TableHead>
+                  <TableHead className="w-24">处理状态</TableHead>
                   <TableHead className="w-32 @min-[1200px]:w-40">问题原因</TableHead>
                   <TableHead className="min-w-44">修改方案</TableHead>
                   {showNotes && <TableHead className="w-24 @min-[1200px]:w-36">备注</TableHead>}

@@ -152,7 +152,7 @@ export async function completeProject(
         return plan;
       } catch (error) {
         if (!missing || attempt || job.status === "no_work")
-          throw new Error([studioMessage(error), ...details.slice(0, 2)].join("\n"));
+          throw new Error([studioMessage(error), ...details.slice(0, 2)].join("\n"), { cause: error });
       }
     }
     if (job.status === "no_work" || details.some(reason =>
@@ -170,7 +170,7 @@ async function openProject(page: Page, id: string) {
   if ((await page.locator("#projectSelect").inputValue()) !== id) throw new Error("录屏项目不匹配");
 }
 
-export async function prepare(page: Page, folder: string, progress: (text: string) => void, log: StudioLog, signal?: AbortSignal) {
+export async function prepare(page: Page, folder: string, progress: (text: string, stageFraction?: number) => void, log: StudioLog, signal?: AbortSignal) {
   await page.waitForFunction(() =>
     document.querySelector("#importDialog[open], .workspace:not([inert]) [data-episode]"),
   );
@@ -209,7 +209,10 @@ export async function prepare(page: Page, folder: string, progress: (text: strin
       const phases: Record<string, string> = { prepare: "准备任务", index: "建立时间轴", analysis: "分析分镜",
         analyze: "分析分镜", assets: "生成资产图", reconstruct: "分析分镜" };
       const current = "大狗熊 · " + (phases[state.phase || action] || "处理中") + " " + (state.completed ?? 0) + "/" + (state.total ?? 0);
-      if (last !== current) { progress(current); last = current; }
+      if (last !== current) {
+        progress(current, state.total ? (state.completed ?? 0) / state.total : undefined);
+        last = current;
+      }
       if (Date.now() > deadline) throw new Error("等待工作台生成超时，请在工作台查看进度");
       await sleep(3000, undefined, { signal });
       project = await readProject(page, project.id);
@@ -277,7 +280,7 @@ export async function captureScreenshots(
   page: Page,
   plan: ReturnType<typeof planTour>,
   dir: string,
-  progress: (message: string) => void,
+  progress: (message: string, stageFraction?: number) => void,
 ) {
   // Reload the same project to remove the recording cursor and reset the canvas.
   const projectId = await page.locator("#projectSelect").inputValue();
@@ -285,7 +288,8 @@ export async function captureScreenshots(
   await page.locator("[data-episode]").first().waitFor();
   if ((await page.locator("#projectSelect").inputValue()) !== projectId)
     throw new Error("截图项目不匹配");
-  progress("正在截图 1/5 " + screenshotName());
+  // The recording is saved before the five screenshots begin.
+  progress("正在截图 1/5 " + screenshotName(), 1 / 6);
   await page.locator('[data-view="character"]').click();
   await page.mouse.move(1, 1);
   await page.locator(".asset-grid .asset-picture img").first().waitFor();
@@ -303,7 +307,7 @@ export async function captureScreenshots(
   await page.screenshot({ path: path.join(dir, screenshotName()) });
   for (const [i, { number, shot }] of plan.screenshots.entries()) {
     const name = screenshotName(number);
-    progress("正在截图 " + (i + 2) + "/5 " + name);
+    progress("正在截图 " + (i + 2) + "/5 " + name, (i + 2) / 6);
     await page.locator('[data-episode="' + number + '"]').click();
     await page.locator('.episode-row.active[data-episode="' + number + '"]').waitFor();
     const video = await startPreview(page, shot.id);

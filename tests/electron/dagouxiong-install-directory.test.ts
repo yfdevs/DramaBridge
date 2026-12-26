@@ -29,8 +29,9 @@ test("studio checks the saved installation before asking for footage", {
       await page.waitForURL("**/wechat-drama/service");
       assert.equal(await page.getByRole("button", { name: "测试生成工作台视频" }).count(), 0);
       await page.getByRole("link", { name: "大狗熊", exact: true }).click();
-      const record = page.getByRole("button", { name: /选择剧目并开始|重新选择剧目/ });
-      await page.getByRole("progressbar", { name: "任务总进度" }).waitFor();
+      const record = page.getByRole("button", { name: "选择剧目并开始" });
+      const table = page.getByRole("table", { name: "录屏任务" });
+      await table.getByRole("columnheader", { name: "总进度" }).waitFor();
       const read = () => page.evaluate(async () =>
         (await (window as unknown as IpcWindow).ipcRenderer.invoke("app:config:get")).config.dagouxiongInstallDir);
       await record.waitFor();
@@ -49,7 +50,35 @@ test("studio checks the saved installation before asking for footage", {
           app.waitForEvent("console", { predicate: msg => msg.text().includes("studio-test-dialog"), timeout: 8000 }),
           record.click(),
         ]);
+        // Remove the mock executable after the initial installation check.
+        // Both selected jobs must fail locally without launching the studio.
+        await app.evaluate(({ dialog }) => {
+          dialog.showOpenDialog = async (...args: unknown[]) => {
+            const options = args.at(-1) as { properties: string[] };
+            if (!options.properties.includes("multiSelections")) throw new Error("请启用多选");
+            await new Promise<void>(resolve => {
+              Object.assign(dialog, { finishSelection: resolve });
+              console.log("studio-picker-ready");
+            });
+            return { canceled: false, filePaths: ["剧目甲", "剧目乙"] };
+          };
+        });
+        await Promise.all([
+          app.waitForEvent("console", { predicate: msg => msg.text().includes("studio-picker-ready"), timeout: 8000 }),
+          page.getByRole("button", { name: "添加本地目录", exact: true }).click(),
+        ]);
         await unlink(exe);
+        await app.evaluate(({ dialog }) => (dialog as typeof dialog & { finishSelection(): void }).finishSelection());
+        await table.getByRole("button", { name: "重试任务" }).nth(1).waitFor();
+        assert.equal(await table.getByRole("progressbar", { name: "任务总进度" }).count(), 2);
+        await page.getByRole("searchbox", { name: "搜索任务" }).fill("剧目甲");
+        assert.equal(await table.getByRole("progressbar").count(), 1);
+        await table.getByRole("button", { name: "剧目甲" }).click();
+        await page.getByRole("dialog").getByText(/未找到大狗熊启动程序/).waitFor();
+        await page.keyboard.press("Escape");
+        await page.reload();
+        await table.getByRole("button", { name: "剧目乙" }).waitFor();
+        await page.getByRole("button", { name: "清空处理记录" }).click();
         await record.click();
         await page.getByText(/未找到大狗熊启动程序/).first().waitFor();
         await page.evaluate(() => { location.hash = "/wechat-drama/logs"; });

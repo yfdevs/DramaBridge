@@ -1,3 +1,4 @@
+import { StatusTag } from "@/components/ui/status-tag";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { repair, repairRow, fieldLabels, type Snapshot } from "@/platforms/tencent-huolong-drama/repair";
 
 import { FilterToolbar, FilterSearchField } from "@/components/filter-controls";
-import { ListFilterSelect } from "@/components/list-filter-menu";
+import { ListFilterMenu } from "@/components/list-filter-menu";
 import { BasicSelect } from "@/components/ui/basic-select";
 import { StateView } from "@/components/ui/state-view";
 import { CopyIcon, ListIcon, UserSearchIcon } from "@/components/ui/solar-icons";
@@ -33,7 +34,7 @@ export function HuolongRepairPage() {
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("");
+  const [category, setCategory] = useState<string[]>([]);
   const [page, setPage] = useState(0);
   const name = accounts.find(a => a.accountId === id)?.accountName ?? "";
 
@@ -69,7 +70,7 @@ export function HuolongRepairPage() {
     setSnapshot(undefined);
     setError("");
     setQuery("");
-    setCategory("");
+    setCategory([]);
     setPage(0);
     repair.list(id).then(data => { if (active) setSnapshot(data); })
       .catch(e => { if (active) setError(String(e)); });
@@ -95,7 +96,7 @@ export function HuolongRepairPage() {
       try {
         setSnapshot(await repair.start(id));
         setPage(0);
-        setCategory("");
+        setCategory([]);
         setQuery("");
       } finally {
         active = false;
@@ -108,7 +109,7 @@ export function HuolongRepairPage() {
   const current = snapshot?.accountId === id ? snapshot : undefined;
   const rows = useMemo(() => current?.tasks.map(task => repairRow(task, name + " (" + id + ")")) ?? [], [current, name, id]);
   const categories = useMemo(() => [...new Set(rows.flatMap(row => row.categories))], [rows]);
-  const visible = rows.filter(row => (!category || row.categories.includes(category)) &&
+  const visible = rows.filter(row => (!category.length || category.some(value => row.categories.includes(value))) &&
     (!query.trim() || row.cells.slice(0, 5).join(" ").toLowerCase().includes(query.trim().toLowerCase())));
   const pages = Math.max(1, Math.ceil(visible.length / pageSize));
 
@@ -118,7 +119,7 @@ export function HuolongRepairPage() {
   const widths: Record<number, string> = {
     0: "w-40", 4: "w-32", 1: "w-28", 9: "w-16 text-right", 2: "w-40", 3: expanded ? "w-80" : "", 8: "w-36",
   };
-  const reset = () => { setQuery(""); setCategory(""); setPage(0); };
+  const reset = () => { setQuery(""); setCategory([]); setPage(0); };
   const add = () => {
     setError("");
     setSourceId("");
@@ -143,21 +144,21 @@ export function HuolongRepairPage() {
       <Button size="sm" variant="outline" disabled={busy} onClick={add}><UserSearchIcon />添加账号</Button>
       <Button size="sm" variant="outline" disabled={busy || !id} onClick={() => void run(() => repair.login(id))}>登录</Button>
     </WorkspaceActions>
-    <header className="shrink-0 border-b px-4 py-2">
+    <header className="shrink-0 border-b pl-2.5 pr-4 py-1.5">
       <FilterToolbar label="改剧筛选">
-        <FilterSearchField label="搜索改剧任务" placeholder="搜索剧名、CID 或驳回原因"
-          value={query} onChange={value => { setQuery(value); setPage(0); }} />
         <BasicSelect className="w-44" triggerClassName="text-xs" prefixLabel="账号" aria-label="火龙账号"
           items={accounts.map(a => ({ value: a.accountId, label: a.accountName, detail: a.accountId }))}
           value={id || null} placeholder="请选择" disabled={busy || !accounts.length} onValueChange={setId} />
         {id && <LoginStatus state={login ?? "unknown"} />}
-        <ListFilterSelect group={{
-          key: "reason", label: "问题分类", value: category, defaultValue: "",
+        <ListFilterMenu groups={[{
+          key: "reason", label: "问题分类", searchable: true, values: category, defaultValue: "",
           options: [{ value: "", label: "全部", count: rows.length }, ...categories.map(value => ({
             value, label: value, count: rows.filter(r => r.categories.includes(value)).length,
           }))],
-          onChange: value => { setCategory(value); setPage(0); },
-        }} />
+          onValuesChange: value => { setCategory(value); setPage(0); },
+        }]} />
+        <FilterSearchField label="搜索改剧任务" placeholder="搜索剧名、CID 或驳回原因"
+          value={query} onChange={value => { setQuery(value); setPage(0); }} />
         <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
           <span className="tabular-nums">待改 <strong className="font-medium text-foreground">{rows.length}</strong> 部</span>
           <Button variant="outline" size="sm" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>
@@ -177,7 +178,12 @@ export function HuolongRepairPage() {
         <TableBody>{visible.slice(page * pageSize, (page + 1) * pageSize).map(row =>
           <TableRow key={row.cells[4]}>
             {columns.map(i => <TableCell key={headers[i]} className={`select-text truncate ${responsiveColumn(i)} ${i === 0 ? "font-medium" : i === 9 ? "text-right tabular-nums" : i === 2 ? "" : "text-muted-foreground"}`}>
-              {row.cells[i]}
+              {i === 10 ? <StatusTag tone="error">{row.cells[i]}</StatusTag>
+                : i === 12 && row.cells[i] ? (
+                  <StatusTag tone={row.cells[13] === 4 ? "success" : row.cells[13] === 1 ? "waiting" : "neutral"}>
+                    {row.cells[i]}
+                  </StatusTag>
+                ) : row.cells[i]}
             </TableCell>)}
             <TableCell className="text-right">
               <Button variant="ghost" size="xs" onClick={() => setSelected(row)}>详情</Button>

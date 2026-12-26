@@ -10,7 +10,7 @@ export function registerDouyinCollection(list: () => CollectionAccount[], resolv
     origin: douyinCollectionOrigin,
     resolve,
     keepAlive: keepDouyinAlive,
-    download: (api, account) => collectDouyin(api, account.playbackDays),
+    download: (api, account, _tab, trace) => collectDouyin(api, account.playbackDays, trace.progress),
     async upload(backend, { accountId, accountName }, { dramas, douyin, hongguo, startDate, endDate, collectedAt }) {
       const batch = { accountId, accountName, batchId: randomUUID() };
       try {
@@ -26,7 +26,7 @@ export function registerDouyinCollection(list: () => CollectionAccount[], resolv
         try {
           await backend.request("/douyin/collection/playbacks", {
             ...batch, startDate, endDate, ...report,
-          });
+          }, report.source === "douyin" ? "抖音播放量" : "红果播放量");
         } catch (error) {
           const label = report.source === "douyin" ? "抖音" : "红果";
           failures.push(label + "播放量导入失败：" + (error instanceof Error ? error.message : String(error)));

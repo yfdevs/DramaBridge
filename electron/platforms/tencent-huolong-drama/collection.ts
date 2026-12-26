@@ -9,10 +9,10 @@ export function registerHuolongCollection(list: () => CollectionAccount[], resol
     origin: huolongOrigin,
     resolve,
     keepAlive: keepHuolongAlive,
-    download: collectHuolong,
+    download: (api, _account, _tab, trace) => collectHuolong(api, trace.progress),
     async upload(backend, { accountId, accountName }, { collectedOn, dramas, playbacks }) {
       try {
-        await backend.request("/tencent/collection/dramas", { accountId, accountName, collectedOn, dramas });
+        await backend.request("/tencent/collection/dramas", { accountId, accountName, collectedOn, dramas }, "专辑");
       } catch (error) {
         throw new Error("专辑列表导入失败，播放量未提交：" + (error instanceof Error ? error.message : String(error)));
       }

@@ -164,6 +164,8 @@ test("collection follows service, isolates accounts, validates schedules and off
       const hasRepair = ["pinduoduo-drama", "tencent-huolong-drama"].includes(platform);
       assert.equal(routes[service + (hasRepair ? 2 : 1)], `#/${platform}/collection`);
       await table.getByText("暂无采集账号").waitFor();
+      await table.getByRole("columnheader", { name: "采集状态" }).waitFor();
+      await table.getByRole("columnheader", { name: "上次采集" }).waitFor();
       await add.click();
       const hint = await dialog.locator("#collection-account-id-hint").innerText();
       assert.match(hint, /共用/);
@@ -204,6 +206,8 @@ test("collection follows service, isolates accounts, validates schedules and off
       const manual = row.getByRole("button", { name: "手动采集", exact: true });
       const supported = ["kuaishou-drama", "iqiyi-drama", "baidu-drama", "taobao-drama", "pinduoduo-drama", "tencent-huolong-drama", "weibo-drama", "qq-drama", "douyin-drama"].includes(platform);
       assert.equal(await manual.isEnabled(), supported);
+      await row.getByText(supported ? "待采集" : "暂未开放", { exact: true }).waitFor();
+      await row.getByText("—", { exact: true }).waitFor();
       if (supported) {
         await assert.rejects(page.evaluate(id => (window as unknown as IpcWindow).ipcRenderer.invoke(
           id + ":collection:run", "未添加的账号",

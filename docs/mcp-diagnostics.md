@@ -17,6 +17,8 @@ url = "http://192.168.1.75:18440/mcp"
 
 - diagnostic_errors 默认返回最近 30 条错误，limit 可设为 1 到 100。省略 platform 查询全部，或用 list_platforms 获取 ID。软件和界面用 app，百度网盘用 baidu-netdisk。
 - 示例参数为 `{"platform":"wechat-drama","date":"2026-12-24","includeWarnings":true,"keyword":"超时"}`。日期和时间按目标电脑本地时间。
+- 排查 QQ 漫剧采集时，可用 `{"platform":"app","includeWarnings":true,"includeCollectionInfo":true,"keyword":"QQ","limit":100}`。目标电脑会看到读取采集进度及成功记录的确认提示。默认关闭此选项，开启后也只额外返回软件日志中属于采集的普通信息。旧版本需更新后才能用此参数。
+- 从最近的开始、失败或成功记录中取出 `runId`，用它替换 `keyword` 可筛选同一次采集。结果按时间倒序排列。查看 `stage`、`stageMs`、`elapsedMs`、`loginState` 和两次上报确认。只有登录或保活成功不能证明采集成功。详细字段见 [QQ 漫剧采集](platform-data/qq-collection.md#排查采集耗时)。
 - 每个来源默认查最近三个 app-YYYY-MM-DD.json 文件，指定日期只查当天。每个文件最多读取尾部 512 KiB。coverage 中 files 是读取文件数，matches 是匹配条数，truncated 表示只读取了部分内容，failed 表示读取异常。more 表示匹配记录超过返回上限。没有匹配不代表从未出错。
 - 仅返回结构化日志的部分字段，遮盖常见凭证、链接和手机号。摘要仍可能包含业务信息。不会上传截图、完整请求、原始堆栈或配置。
 

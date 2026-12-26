@@ -63,15 +63,22 @@ async function episodeReasons(post: Post, dramaId: string) {
     .map(e => `第${e.episode_index}集：${e.strike_reason || e.failure_reason}`).join("；");
 }
 
-async function readDramas(post: Post, now: number, progress?: (label: string) => void) {
+type CollectionLog = {
+  note: (event: string, fields: Record<string, number | string>) => void;
+  warn: (event: string, fields: Record<string, number | string>) => void;
+};
+
+async function readDramas(post: Post, now: number, progress?: (label: string) => void, log?: CollectionLog) {
   const dramas = [];
   const ids = new Set<string>();
   let expected: number | undefined;
   let rejectedCount = 0;
+  let missingReasons = 0;
   for (let page = 1; ; page++) {
     progress?.(expected === undefined ? "读取剧目" : `剧目 ${page}/${Math.ceil(expected / pageSize)}`);
     const result = dramaPage.parse(await post("drama/list", { page, page_size: pageSize }));
     expected ??= result.total;
+    log?.note("已读取剧目页", { page, rows: result.dramas.length, total: result.total, pages: Math.ceil(expected / pageSize) });
     if (result.total !== expected || result.dramas.length !== Math.min(pageSize, expected - ids.size)) {
       throw new Error("QQ 漫剧分页不完整或总数发生变化，请重新采集");
     }
@@ -79,14 +86,24 @@ async function readDramas(post: Post, now: number, progress?: (label: string) =>
       if (ids.has(row.drama_id)) throw new Error("QQ 漫剧分页返回重复剧目 ID");
       ids.add(row.drama_id);
       const rejected = row.episode_agg_status === 2 || (row.rejected_episode_count ?? 0) > 0;
-      if (rejected) progress?.(`查驳回 ${++rejectedCount}`);
+      if (rejected) {
+        rejectedCount++;
+        progress?.(`查驳回 ${rejectedCount}`);
+      }
       const failureReason = [
         row.approval_status === 3 ? row.failure_reason : "",
-        rejected ? await episodeReasons(post, row.drama_id).catch(() => "") : "",
+        rejected ? await episodeReasons(post, row.drama_id).catch(() => {
+          missingReasons++;
+          return "";
+        }) : "",
       ].filter(Boolean).join("；");
       dramas.push({ ...mapDrama(row, now), ...(failureReason ? { failureReason } : {}) });
     }
-    if (ids.size === expected) return dramas;
+    if (ids.size === expected) {
+      if (missingReasons) log?.warn("部分驳回详情读取失败，继续采集", { missingReasons, rejectedCount });
+      log?.note("剧目列表已核对", { dramaCount: dramas.length, rejectedCount });
+      return dramas;
+    }
   }
 }
 
@@ -148,18 +165,24 @@ export async function keepQqAlive(api: APIRequestContext) {
   dramaPage.parse(await post("drama/list", { page: 1, page_size: 1 }));
 }
 
-export async function collectQq(api: APIRequestContext, now = Date.now(), days: 1 | 7 = 7, progress?: (label: string) => void) {
+export async function collectQq(api: APIRequestContext, now = Date.now(), days: 1 | 7 = 7,
+  progress?: (label: string) => void, log?: CollectionLog) {
   const { startDate, endDate } = qqWeek(now, days);
+  log?.note("播放量统计区间", { startDate, endDate });
   const post = await qqPost(api);
-  const dramas = await readDramas(post, now, progress);
+  const dramas = await readDramas(post, now, progress, log);
   const range = { start_date: startDate, end_date: endDate, sort_field: 1, desc: true };
   progress?.("查播放量");
   const info = ranking.parse(await post("playdata/drama_ranking", { ...range, page: 1, page_size: 20 }));
+  log?.note("已读取播放量排行", { total: info.total, startDate: info.start_date, endDate: info.end_date });
   if (info.start_date !== startDate || info.end_date !== endDate) throw new Error("QQ 漫剧报表日期与所选统计周期不符");
   progress?.("导出报表");
   const file = report.parse(await post("playdata/drama_ranking/export", range));
   if (!file.file_name.includes(startDate + "_" + endDate)) throw new Error("QQ 漫剧导出文件日期不匹配");
+  const bytes = Buffer.from(file.file_data, "base64");
+  log?.note("报表下载完成", { reportBytes: bytes.length });
   progress?.("解析报表");
-  const playbacks = await parseQqReport(Buffer.from(file.file_data, "base64"), info.total);
+  const playbacks = await parseQqReport(bytes, info.total);
+  log?.note("报表条数已核对", { playbackCount: playbacks.length });
   return { startDate, endDate, dramas, playbacks };
 }

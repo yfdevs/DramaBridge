@@ -1,3 +1,4 @@
+import { StatusTag } from "@/components/ui/status-tag";
 import { RefreshIcon, UndoIcon } from "@/components/ui/solar-icons";
 import { StateView } from "@/components/ui/state-view";
 import { ManagementTableSkeleton } from "@/pages/shared/management-skeleton";
@@ -107,7 +108,7 @@ export function AccountSelection({
   const single = selectionMode === "single";
   const [search, setSearch] = useState("");
   const [availability, setAvailability] = useState("all");
-  const [runtimeFilter, setRuntimeFilter] = useState("all");
+  const [runtimeFilter, setRuntimeFilter] = useState<string[]>([]);
   const keywords = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const runtimeMap = new Map(runtimes.map((runtime) => [runtime.accountId, runtime]));
   const selectedIds = new Set(s.selected);
@@ -120,12 +121,12 @@ export function AccountSelection({
           .includes(keyword),
       ) &&
       (availability === "all" || enabled(account) === (availability === "enabled")) &&
-      (runtimeFilter === "all" ||
-        (runtimeFilter === "idle"
+      (!runtimeFilter.length || runtimeFilter.some(status =>
+        status === "idle"
           ? !runtime?.launched
-          : runtimeFilter === "running"
+          : status === "running"
             ? runtime?.launched
-            : runtimeFilter === "paused"
+            : status === "paused"
               ? runtime?.paused
               : runtime?.launched && runtime.loginState === "login-required"))
     );
@@ -145,12 +146,12 @@ export function AccountSelection({
   const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id));
   const disabled = (locked && (!controls || single)) || s.fetching;
   const filtered = Boolean(
-    search.trim() || availability !== "all" || runtimeFilter !== "all",
+    search.trim() || availability !== "all" || runtimeFilter.length,
   );
   const reset = () => {
     setSearch("");
     setAvailability("all");
-    setRuntimeFilter("all");
+    setRuntimeFilter([]);
   };
   return (
     <section
@@ -163,13 +164,7 @@ export function AccountSelection({
           {lockedLabel ?? (single ? "停止同步后可更换账号" : "停止服务后可更换账号")}
         </p>
       )}
-      <FilterToolbar label="实例筛选" className="border-b px-4 py-1.5">
-        <FilterSearchField
-          label="搜索实例"
-          placeholder="搜索名称、ID、登录账号"
-          value={search}
-          onChange={setSearch}
-        />
+      <FilterToolbar label="实例筛选" className="border-b pl-2.5 pr-4 py-1.5">
         <ListFilterMenu
           label="筛选"
           groups={[
@@ -190,9 +185,9 @@ export function AccountSelection({
                   {
                     key: "runtime",
                     label: "运行状态",
-                    value: runtimeFilter,
+                    values: runtimeFilter,
                     defaultValue: "all",
-                    onChange: setRuntimeFilter,
+                    onValuesChange: setRuntimeFilter,
                     options: [
                       { value: "all", label: "全部" },
                       { value: "running", label: "启动" },
@@ -204,6 +199,12 @@ export function AccountSelection({
                 ]
               : []),
           ]}
+        />
+        <FilterSearchField
+          label="搜索实例"
+          placeholder="搜索名称、ID、登录账号"
+          value={search}
+          onChange={setSearch}
         />
       </FilterToolbar>
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -313,9 +314,9 @@ export function AccountSelection({
                     </TableCell>
                   )}
                   <TableCell>
-                    <span className="rounded-sm bg-muted px-2 py-1 text-xs text-muted-foreground">
+                    <StatusTag tone={enabled(account) ? "success" : "error"}>
                       {enabled(account) ? "已启用" : "已禁用"}
-                    </span>
+                    </StatusTag>
                   </TableCell>
                   {runtimeColumns && (
                     <>

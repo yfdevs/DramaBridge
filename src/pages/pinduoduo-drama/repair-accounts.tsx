@@ -1,3 +1,4 @@
+import { StatusTag } from "@/components/ui/status-tag";
 import { useEffect, useRef, useState } from "react";
 import {
   Table,
@@ -166,12 +167,12 @@ export function RepairAccounts() {
                       </TableCell>
                       <TableCell>
                         {checking ? (
-                          <span className="flex items-center gap-1.5 text-muted-foreground">
+                          <StatusTag tone="active">
                             <LoaderIcon className="size-3.5 animate-spin" />
                             处理中
-                          </span>
+                          </StatusTag>
                         ) : (
-                          <LoginStatus state={row.state} label={row.loginExpired ? "登录失效" : undefined}
+                          <LoginStatus state={row.state} tone={row.loginExpired ? "error" : undefined} label={row.loginExpired ? "登录失效" : undefined}
                             hint={["login-required", "not-logged-in", "verification-required"].includes(row.state)
                               ? "该账号任务已暂停。完成登录或验证后，点击「检查账号」恢复。" : undefined} />
                         )}

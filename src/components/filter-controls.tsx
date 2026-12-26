@@ -14,7 +14,7 @@ export function FilterToolbar({ children, label, className }: {
   className?: string;
 }) {
   return (
-    <div role="search" aria-label={label} className={cn("@container flex min-w-0 flex-wrap items-center gap-2", className)}>
+    <div role="search" aria-label={label} className={cn("@container flex min-w-0 flex-wrap items-center gap-1.5", className)}>
       {children}
     </div>
   );
@@ -28,9 +28,9 @@ export function FilterSearchField({ label, placeholder, value, onChange, onSearc
   onSearch?: () => void;
 }) {
   return (
-    <InputGroup className="h-8 w-full min-w-0 basis-full rounded-md @min-[480px]:max-w-60 @min-[480px]:flex-[1_1_9rem]">
-      <InputGroupAddon className="pl-2.5 group-focus-within/input-group:text-primary">
-        <SearchIcon className="size-4" />
+    <InputGroup className="h-7 min-w-0 max-w-56 flex-[1_1_9rem] rounded-md">
+      <InputGroupAddon className="pl-2 group-focus-within/input-group:text-primary">
+        <SearchIcon className="size-3.5" />
       </InputGroupAddon>
       <InputGroupInput
         type="search"
@@ -44,7 +44,7 @@ export function FilterSearchField({ label, placeholder, value, onChange, onSearc
             onSearch();
           }
         }}
-        className="text-xs md:text-xs [&::-webkit-search-cancel-button]:appearance-none"
+        className="h-full text-xs md:text-xs [&::-webkit-search-cancel-button]:appearance-none"
       />
       {value && (
         <InputGroupAddon align="inline-end">

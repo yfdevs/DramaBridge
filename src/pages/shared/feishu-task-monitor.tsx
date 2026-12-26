@@ -4,7 +4,7 @@ import { ManagementListSkeleton } from "@/pages/shared/management-skeleton";
 import { useNotification } from "@/hooks/use-notification";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
+import { StatusTag } from "@/components/ui/status-tag";
 import { TransferTaskProgress } from "./transfer-task-progress";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import type { FeishuTaskService } from "@/platforms/feishu/task-service";
@@ -139,7 +139,10 @@ export function FeishuTaskMonitorPage({
           setError("");
           void openTable().catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
         }}>打开 Folio 表格</Button>}
-        <Badge variant={state?.phase === "error" ? "destructive" : "secondary"}>{status}</Badge>
+        <StatusTag tone={state?.stopping ? "waiting" : state?.phase === "error" ? "error"
+          : !state?.running ? "neutral" : ["idle", "waiting"].includes(state.phase) ? "waiting" : "active"}>
+          {status}
+        </StatusTag>
         <Button size="sm" disabled={!state || busy || state.stopping} onClick={() => void action()}>
           {state?.stopping || (busy && state?.running)
             ? "正在停止…"

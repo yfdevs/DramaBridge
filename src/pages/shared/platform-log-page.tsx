@@ -30,7 +30,6 @@ import {
   levelLabels,
   levels,
   logTimeline,
-  type LevelFilter,
   type ViewerEntry,
 } from "./log-explorer";
 import {
@@ -59,7 +58,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { CodeOutput } from "@/components/code-output";
-import { ListFilterSelect } from "@/components/list-filter-menu";
+import { ListFilterMenu } from "@/components/list-filter-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { PlatformId } from "@/config/navigation";
 import { cn } from "@/lib/utils";
@@ -385,13 +384,13 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   const [statusMessage, setStatusMessage] = useState("正在连接日志流…");
   const [filePath, setFilePath] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [level, setLevel] = useState<LevelFilter>("all");
+  const [level, setLevel] = useState<string[]>([]);
   const [paused, setPaused] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [follow, setFollow] = useState(true);
   const [selected, setSelected] = useState<ViewerEntry | null>(null);
   const initialSource = useLocation().state?.logSource;
-  const [source, setSource] = useState<string>(typeof initialSource === "string" ? initialSource : "");
+  const [source, setSource] = useState<string[]>(typeof initialSource === "string" && initialSource ? [initialSource] : []);
   const [showChart, setShowChart] = useState(true);
   const [jumpId, setJumpId] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -509,8 +508,8 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   );
   const resetFilters = () => {
     setQuery("");
-    setLevel("all");
-    setSource("");
+    setLevel([]);
+    setSource([]);
   };
   useEffect(() => {
     setSelected(null);
@@ -646,55 +645,26 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
           />
         </div>
       </WorkspaceActions>
-      <FilterToolbar label="日志筛选" className="shrink-0 px-4 py-2">
+      <FilterToolbar label="日志筛选" className="shrink-0 pl-2.5 pr-4 py-1.5">
+        <ListFilterMenu label="筛选日志" groups={[
+          {
+            key: "level", label: "日志级别", values: level, defaultValue: "all", onValuesChange: setLevel,
+            options: (["all", ...levels] as const).map(value => ({ value, label: levelLabels[value], count: counts[value] })),
+          },
+          ...(sources.length > 1 || source.length ? [{
+            key: "source", label: "来源", searchable: true, values: source, defaultValue: "", onValuesChange: setSource,
+            options: [
+              { value: "", label: "全部" },
+              ...sources.map(value => ({ value, label: sourceLabel(value, platform) })),
+            ],
+          }] : []),
+        ]} />
         <FilterSearchField
           label="搜索日志"
           placeholder="搜索日志、账号或错误码"
           value={query}
           onChange={setQuery}
         />
-        {(sources.length > 1 || source) && (
-          <ListFilterSelect
-            group={{
-              key: "source",
-              label: "来源",
-              value: source,
-              defaultValue: "",
-              options: [
-                { value: "", label: "全部" },
-                ...(source && !sources.includes(source) ? [{ value: source, label: sourceLabel(source, platform) }] : []),
-                ...sources.map((value) => ({ value, label: sourceLabel(value, platform) })),
-              ],
-              onChange: setSource,
-            }}
-          />
-        )}
-        <div className="log-levels" role="group" aria-label="日志级别">
-          {(["all", ...levels] as const).map((item) => (
-            <button
-              key={item}
-              type="button"
-              data-level={item}
-              aria-pressed={level === item}
-              onClick={() => setLevel(item === level ? "all" : item)}
-            >
-              {item !== "all" && <i />}
-              {levelLabels[item]}
-              <span>{counts[item]}</span>
-            </button>
-          ))}
-        </div>
-        {(query || level !== "all" || source) && filteredEntries.length > 0 && (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label="清除筛选"
-            title="清除筛选"
-            onClick={resetFilters}
-          >
-            <UndoIcon />
-          </Button>
-        )}
       </FilterToolbar>
       {showChart && filteredEntries.length > 0 && (
         <Timeline entries={filteredEntries} onJump={jumpTo} />

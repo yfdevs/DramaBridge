@@ -9,17 +9,17 @@ export function registerTaobaoCollection(list: () => CollectionAccount[], resolv
     origin: "https://h5api.m.taobao.com",
     resolve,
     keepAlive: keepTaobaoAlive,
-    download: (api, account) => collectTaobao(api, account.playbackDays),
+    download: (api, account, _tab, trace) => collectTaobao(api, account.playbackDays, trace.progress),
     async upload(backend, { accountId, accountName }, { startDate, endDate, dramas, playbacks }) {
       try {
-        await backend.request("/taobao/collection/dramas", { accountId, accountName, dramas });
+        await backend.request("/taobao/collection/dramas", { accountId, accountName, dramas }, "合集");
       } catch (error) {
         throw new Error("合集列表导入失败，播放量未提交：" + (error instanceof Error ? error.message : String(error)));
       }
       try {
         await backend.request("/taobao/collection/playbacks", {
           accountId, accountName, startDate, endDate, metric: "consumePv", playbacks,
-        });
+        }, "内容查看次数");
       } catch (error) {
         throw new Error("合集列表已导入，播放量导入失败：" + (error instanceof Error ? error.message : String(error)));
       }

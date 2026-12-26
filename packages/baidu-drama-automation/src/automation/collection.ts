@@ -132,20 +132,22 @@ async function withPortal<T>(api: APIRequestContext, read: (page: Page) => Promi
   }
 }
 
-export async function fetchBaiduDramas(api: APIRequestContext, tab?: Page) {
+export async function fetchBaiduDramas(api: APIRequestContext, tab?: Page, progress?: (label: string) => void) {
   try {
-    return await readCatalog(index => articleList(api, index, tab), pageSize);
+    return await readCatalog(index => articleList(api, index, tab), pageSize, progress);
   } catch (error) {
     if (!(error instanceof BaiduListRequestError)) throw error;
-    return withPortal(api, page => readCatalog(index => readPortalPage(page, index)));
+    progress?.("切换工作台读取");
+    return withPortal(api, page => readCatalog(index => readPortalPage(page, index), undefined, progress));
   }
 }
 
-async function readCatalog(read: (page: number) => Promise<unknown>, expectedSize?: number) {
+async function readCatalog(read: (page: number) => Promise<unknown>, expectedSize?: number, progress?: (label: string) => void) {
   const dramas = [];
   const ids = new Set<string>();
   let total: number | undefined;
   for (let currentPage = 1; ; currentPage++) {
+    progress?.(`剧目第 ${currentPage} 页`);
     const parsed = articlePage.safeParse(await read(currentPage));
     if (!parsed.success) {
       const field = parsed.error.issues[0]?.path.join(".") || "data";
@@ -206,9 +208,10 @@ export async function parseBaiduReport(bytes: Buffer, isPayToFree: boolean): Pro
   return rows;
 }
 
-async function exportReport(api: APIRequestContext, converted: boolean, tab?: Page) {
+async function exportReport(api: APIRequestContext, converted: boolean, tab?: Page, progress?: (label: string) => void) {
   const base = "/cms-ui/common/download";
   const label = converted ? "付费转免漫剧" : "免费漫剧";
+  progress?.("导出" + label);
   const task = z.object({ id: z.union([z.int().positive(), z.string().regex(/^\d+$/)]) }).parse(
     await baiduRequest(api, tab, label + "创建导出任务", base, {
       business_key: "open_playlet_free_content", nid: "", page_index: 1, page_size: 10,
@@ -216,6 +219,7 @@ async function exportReport(api: APIRequestContext, converted: boolean, tab?: Pa
     }, true),
   );
   const deadline = Date.now() + 120_000;
+  progress?.("等待" + label + "报表");
   while (Date.now() < deadline) {
     const result = z.object({ task_status_en: z.string(), result_url: z.string().nullish() }).parse(
       await baiduRequest(api, tab, label + "查询导出进度", base + "_task", { id: task.id }),
@@ -225,11 +229,13 @@ async function exportReport(api: APIRequestContext, converted: boolean, tab?: Pa
       if (url.protocol !== "https:" || !url.hostname.endsWith(".bcebos.com") || url.username || url.password) {
         throw new Error("百度作品数据下载地址异常");
       }
+      progress?.("下载" + label + "报表");
       const response = await api.get(url.href, { maxRedirects: 0, timeout: 60_000 })
         .catch(() => { throw Error(`百度${label}下载请求中断，请检查网络`); });
       try {
         const bytes = await response.body();
         if (!response.ok() || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error("百度作品数据下载失败");
+        progress?.("解析" + label + "报表");
         return await parseBaiduReport(bytes, converted);
       } finally {
         await response.dispose();
@@ -243,10 +249,10 @@ async function exportReport(api: APIRequestContext, converted: boolean, tab?: Pa
   throw new Error("百度作品数据导出超时");
 }
 
-export async function collectBaidu(api: APIRequestContext, tab?: Page) {
-  const dramas = await fetchBaiduDramas(api, tab);
-  const regular = await exportReport(api, false, tab);
-  const converted = await exportReport(api, true, tab);
+export async function collectBaidu(api: APIRequestContext, tab?: Page, progress?: (label: string) => void) {
+  const dramas = await fetchBaiduDramas(api, tab, progress);
+  const regular = await exportReport(api, false, tab, progress);
+  const converted = await exportReport(api, true, tab, progress);
   const collectedOn = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
   return { dramas, collectedOn, playbacks: [...regular, ...converted] };
 }
