@@ -86,6 +86,30 @@ test("only the current four clean episodes reach the studio, even on a second ru
   }
 });
 
+test("pausing after the first cuts prevents erasure and drains the background cuts", async t => {
+  const { options } = await fixture(t);
+  const controller = new AbortController();
+  const { signal } = controller;
+  const release = Promise.withResolvers<void>();
+  let stopped = false;
+  const result = withSeriesCuts(async (dir, files, seconds, count, _progress, report) => ({
+    ...await options.split(dir, files, seconds, count),
+    background: release.promise.then(() => report("切片完成 1/2")).finally(() => { stopped = true; }),
+  }), () => {}, async ({ split }) => {
+    return eraseFirstFour({
+      ...options, signal,
+      split: async (...args) => {
+        const cuts = await split(...args);
+        controller.abort();
+        release.resolve();
+        return cuts;
+      },
+    }, async () => assert.fail("should not erase after pause"));
+  }, undefined, signal);
+  await assert.rejects(result, { name: "AbortError" });
+  assert.equal(stopped, true);
+});
+
 test("short timeline cannot start erasure", async (t) => {
   const { options } = await fixture(t);
   await assert.rejects(eraseFirstFour({

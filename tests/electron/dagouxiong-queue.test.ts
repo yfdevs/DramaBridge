@@ -49,7 +49,6 @@ test("studio accepts more directories during processing, skips duplicates and ne
   assert.equal(a.stageFraction, 0.5);
   assert.equal(b.startedAt, undefined);
   assert.deepEqual(queue.add(["甲", "./乙", "丙"]), { added: 1, skipped: 2 });
-  assert.throws(() => queue.remove(a.id), /只能移除/);
   assert.throws(() => queue.output(b.id), /还没有/);
   queue.remove(b.id);
   queue.add(["乙"]);
@@ -115,4 +114,103 @@ test("manual jobs wait for the shared workbench and skip removed items", async (
   await automatic;
   await worker.onIdle();
   assert.deepEqual(started, ["乙"]);
+});
+
+test("waiting jobs resume once at the tail, and paused jobs survive history cleanup", async () => {
+  const worker = new PQueue({ concurrency: 1, autoStart: false });
+  const started: string[] = [];
+  const queue = new StudioQueue(worker, async ({ root }) => {
+    started.push(root);
+    return root;
+  }, () => {});
+  queue.add(["甲", "乙", "丙"]);
+  const [a, b] = queue.list();
+  queue.pause(a.id);
+  queue.pause(b.id);
+  assert.equal(queue.add(["甲"]).skipped, 1);
+  queue.resume(a.id);
+  assert.throws(() => queue.resume(a.id), /已暂停/);
+  worker.start();
+  await worker.onIdle();
+  assert.deepEqual(started, ["丙", "甲"]);
+  queue.remove(a.id);
+  assert.throws(() => queue.output(a.id));
+  queue.clearHistory();
+  assert.deepEqual(queue.list().map(job => job.status), ["paused"]);
+  queue.remove(b.id);
+  assert.deepEqual(queue.list(), []);
+});
+
+test("pause waits for cleanup, then resumes the same Baidu job with its private checkpoint", async () => {
+  const worker = new PQueue({ concurrency: 1 });
+  const release = Promise.withResolvers<void>();
+  const started: string[] = [];
+  const snapshots: StudioJob[][] = [];
+  let staleProgress!: () => void;
+  let firstSignal!: AbortSignal;
+  const queue = new StudioQueue(worker, async (job, progress) => {
+    started.push(job.root);
+    if (started.length === 1) {
+      firstSignal = job.signal;
+      staleProgress = () => progress(3, "过期进度");
+      progress(2, "生成分镜", 0.5);
+      await job.onErased("private-folder");
+      await release.promise;
+      job.signal.throwIfAborted();
+    } else if (job.root === "甲") {
+      assert.equal(job.shareText, "private-link");
+      assert.equal(job.erasedFolder, "private-folder");
+      assert.equal(job.signal.aborted, false);
+      staleProgress();
+    }
+    return job.root;
+  }, jobs => snapshots.push(jobs));
+  queue.addBaidu("甲", "private-link");
+  queue.add(["乙"]);
+  const id = queue.list()[0].id;
+  queue.pause(id);
+  assert.ok(firstSignal.aborted);
+  assert.equal(queue.list()[0].status, "pausing");
+  assert.throws(() => queue.resume(id));
+  assert.deepEqual(started, ["甲"]);
+  release.resolve();
+  await worker.onIdle();
+  const paused = queue.list()[0];
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.stageFraction, 0.5);
+  assert.equal(paused.startedAt, undefined);
+  assert.ok(paused.elapsedMs! >= 0);
+  queue.resume(id);
+  await worker.onIdle();
+  assert.deepEqual(started, ["甲", "乙", "甲"]);
+  assert.equal(queue.output(id), "甲");
+  assert.doesNotMatch(JSON.stringify(snapshots), /private-|过期进度|failed/);
+});
+
+test("deleting a running job ignores late completion without releasing the workbench early", async () => {
+  const worker = new PQueue({ concurrency: 1 });
+  const release = Promise.withResolvers<void>();
+  let signal!: AbortSignal;
+  const started: string[] = [];
+  const queue = new StudioQueue(worker, async (job, progress) => {
+    started.push(job.root);
+    if (started.length === 1) {
+      signal = job.signal;
+      await release.promise;
+      progress(3, "录制结束");
+      return "旧文件";
+    }
+    return "新文件";
+  }, () => {});
+  queue.add(["甲", "乙"]);
+  const id = queue.list()[0].id;
+  queue.remove(id);
+  assert.ok(signal.aborted);
+  queue.add(["甲"]);
+  assert.deepEqual(started, ["甲"]);
+  release.resolve();
+  await worker.onIdle();
+  assert.deepEqual(started, ["甲", "乙", "甲"]);
+  assert.deepEqual(queue.list().map(job => job.output), ["新文件", "新文件"]);
+  assert.throws(() => queue.output(id));
 });

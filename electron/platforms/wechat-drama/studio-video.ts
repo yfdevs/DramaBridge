@@ -46,17 +46,18 @@ export const prepareTaskStudio: MaterialHost["studio"] = (folder, clips, log, si
   });
 
 export function registerStudioVideo(createLogger: () => AutomationLogger) {
-  const queue = new StudioQueue(studioWorker, async ({ id, root, shareText }, progress) => {
+  const queue = new StudioQueue(studioWorker, async ({ id, root, shareText, signal, erasedFolder, onErased }, progress) => {
     const logger = createLogger().child({ context: { taskId: id } });
     let download: BaiduNetdiskDownloadRecord | undefined;
     try {
       if (shareText) {
         progress(-1, "正在下载并校验百度网盘剧集");
         download = await ensureBaiduNetdiskShareDownloaded({
-          requesterPlatform: "dagouxiong",
+          requesterPlatform: "dagouxiong", signal,
           shareText, resourceName: path.basename(root), localEpisodeVideoRoot: path.dirname(root),
           inferEpisodeCount: true, downloadEpisodeVideos: true, downloadAssetMaterials: false,
         });
+        signal.throwIfAborted();
         if (download.state !== "completed" || !download.localPath) {
           throw new Error(download.error || "百度网盘剧集未通过下载校验");
         }
@@ -66,16 +67,19 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
       logger.info("剧创 · 开始生成工作台视频", { directory: root });
       let stage = 0;
       const output = await makeStudioVideo({
-        log: (level, message) => logger[level]("剧创 · " + message),
+        log: (level, message) => { if (!signal.aborted) logger[level]("剧创 · " + message); },
         ...studioOptions(getDagouxiongInstallDir(), root),
+        signal, erasedFolder, onErased,
         onStage: (next) => { stage = next; },
         progress: (message, fraction) => progress(stage, message, fraction),
       });
+      signal.throwIfAborted();
       logger.info("剧创 · 整剧切片、工作台录屏和 5 张截图已完成", { output });
       if (!queue.list().some(job => job.status === "queued")) shell.showItemInFolder(output);
       return output;
     } catch (error) {
-      logger.error("剧创 · 任务未完成，" + studioMessage(error), { directory: root });
+      if (signal.aborted) logger.info("剧创 · 任务已停止", { directory: root });
+      else logger.error("剧创 · 任务未完成，" + studioMessage(error), { directory: root });
       throw error;
     } finally {
       releaseLocalMaterial(download);
@@ -84,6 +88,8 @@ export function registerStudioVideo(createLogger: () => AutomationLogger) {
   }, jobs => emitIpcEvent("wechat-drama:studio:jobs", jobs));
 
   trpcIpc.handle("wechat-drama:studio:list", () => queue.list());
+  trpcIpc.handle("wechat-drama:studio:pause", (_, id: string) => queue.pause(id));
+  trpcIpc.handle("wechat-drama:studio:resume", (_, id: string) => queue.resume(id));
   trpcIpc.handle("wechat-drama:studio:remove", (_, id: string) => queue.remove(id));
   trpcIpc.handle("wechat-drama:studio:retry", (_, id: string) => queue.retry(id));
   trpcIpc.handle("wechat-drama:studio:clear-history", () => queue.clearHistory());

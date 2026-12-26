@@ -10,7 +10,9 @@ export async function record(
   ffmpeg: string,
   output: string,
   tour: () => Promise<void>,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const temp = output + ".partial.mp4";
   const fps = 60;
   const session = await page.context().newCDPSession(page);
@@ -70,6 +72,7 @@ export async function record(
     const start = performance.now();
     let count = 0;
     while (!stop) {
+      signal?.throwIfAborted();
       if (encoder.stdin.destroyed) throw new Error(error || "视频编码器已退出");
       if (!encoder.stdin.write(latest!)) await once(encoder.stdin, "drain");
       count++;
@@ -81,6 +84,7 @@ export async function record(
     await session.send("Page.startScreencast", { format: "jpeg", quality: 90, everyNthFrame: 1 });
     const deadline = performance.now() + 8000;
     while (!latest) {
+      signal?.throwIfAborted();
       if (performance.now() > deadline) throw new Error("工作台录屏未收到画面");
       await sleep(10);
     }

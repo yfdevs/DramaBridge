@@ -5,6 +5,7 @@ import { stageLogger, type StudioLog } from "./log.js";
 
 export interface EraseOptions {
   root: string;
+  signal?: AbortSignal;
   runtimeRoot: string;
   python?: string;
   modelDir?: string;
@@ -27,6 +28,7 @@ export async function withSeriesCuts(
   split: SeriesSplit, notify: Progress,
   run: (foreground: Pick<EraseOptions, "split" | "progress">) => Promise<string>,
   log: StudioLog = () => {},
+  signal?: AbortSignal,
 ) {
   let main = "", tail = "";
   let fraction: number | undefined;
@@ -38,7 +40,12 @@ export async function withSeriesCuts(
     primaryLog(main);
     update();
   };
-  const report = (message: string) => { tail = "后台" + message; backgroundLog(tail); update(); };
+  const report = (message: string) => {
+    signal?.throwIfAborted();
+    tail = "后台" + message;
+    backgroundLog(tail);
+    update();
+  };
   let pending: Promise<void> | undefined;
   let failure = "";
   let output = "", foregroundError = "";
@@ -50,6 +57,7 @@ export async function withSeriesCuts(
         pending = background?.then(
           () => { tail = ""; log("info", "整剧切片完成"); update(); },
           error => {
+            if (signal?.aborted) return;
             failure = "后台切片失败，" + (error instanceof Error ? error.message : String(error));
             log("error", failure);
             tail = "后台切片失败";
@@ -61,12 +69,13 @@ export async function withSeriesCuts(
     });
   } catch (error) {
     foregroundError = error instanceof Error ? error.message : String(error);
-    log("error", foregroundError);
+    if (!signal?.aborted) log("error", foregroundError);
   }
   if (pending) {
-    if (tail) progress(foregroundError ? "工作台处理失败" : "录屏已保存");
+    if (tail && !signal?.aborted) progress(foregroundError ? "工作台处理失败" : "录屏已保存");
     await pending;
   }
+  signal?.throwIfAborted();
   if (failure) throw new Error((foregroundError || "录屏已保存到 " + output) + "\n" + failure);
   if (foregroundError) throw new Error(foregroundError);
   return output;
@@ -106,7 +115,7 @@ async function createOutput(folder: string) {
   }
 }
 
-export async function eraseFirstFour(options: EraseOptions, erase = removeSubtitles) {
+export async function splitFirstFour(options: EraseOptions) {
   const { root, matchEpisode, progress } = options;
   progress("正在定位前 244 秒素材");
   function episodeNumber(name: string) {
@@ -121,19 +130,29 @@ export async function eraseFirstFour(options: EraseOptions, erase = removeSubtit
     index: names.length === 1 ? 1 : episodeNumber(name) ?? 0,
   })).filter(item => item.index > 0).sort((a, b) => a.index - b.index);
   if (!episodes.length) throw new Error("未识别到带集号的视频");
-  const { outputs: inputs } = await options.split(folder, episodes, 61, 4, progress);
+  options.signal?.throwIfAborted();
+  const { outputs: inputs } = await options.split(folder, episodes, 61, 4, message => {
+    options.signal?.throwIfAborted();
+    progress(message);
+  });
+  return { folder, inputs };
+}
+
+export async function eraseFirstFour(options: EraseOptions, erase = removeSubtitles) {
+  const { folder, inputs } = await splitFirstFour(options);
   return eraseClips(folder, inputs, options, erase);
 }
 
 export async function eraseClips(folder: string, inputs: string[], options: Pick<EraseOptions,
-  "runtimeRoot" | "progress" | "log" | "modelDir" | "python">, erase = removeSubtitles) {
+  "runtimeRoot" | "progress" | "log" | "modelDir" | "python" | "signal">, erase = removeSubtitles) {
   const { runtimeRoot, progress } = options;
+  options.signal?.throwIfAborted();
   if (inputs.length !== 4) throw new Error("未获得四段完整的 61 秒视频，无法生成工作台录屏");
 
   const outputDir = await createOutput(folder);
   progress("正在加载字幕检测模型");
   const results = await erase(inputs, {
-    runtimeRoot, python: options.python, modelDir: options.modelDir, outputDir, includeClean: true,
+    runtimeRoot, python: options.python, modelDir: options.modelDir, outputDir, includeClean: true, signal: options.signal,
     onProgress({ index, frames, total, fps, device, detector, encoder }) {
       const percent = total > 0 && frames * 100 >= total
         ? Math.min(99, Math.floor(frames * 100 / total)) + "%"

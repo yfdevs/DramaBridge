@@ -32,14 +32,19 @@ export async function prepareSubtitleRuntime(options: {
   environmentRoot: string;
   prepareInstaller: Installer;
   progress: (message: string) => void;
+  signal?: AbortSignal;
   candidates?: string[];
 }) {
-  const { runtimeRoot, environmentRoot, progress } = options;
+  const { runtimeRoot, environmentRoot, progress, signal } = options;
+  signal?.throwIfAborted();
   const cwd = path.join(runtimeRoot, "python");
   if (!existsSync(path.join(cwd, "worker.py"))) throw new Error("缺少字幕擦除脚本，请重新安装应用。");
   const env = { ...process.env, UV_PYTHON_INSTALL_DIR: path.join(environmentRoot, "python-runtime") };
-  const run = async (file: string, args: string[], timeout = 60000) =>
-    (await execute(file, args, { cwd, env, timeout, windowsHide: true, maxBuffer: 8388608 })).stdout.trim();
+  const run = async (file: string, args: string[], timeout = 60000) => {
+    // Let an in-progress install finish writing the shared environment.
+    signal?.throwIfAborted();
+    return (await execute(file, args, { cwd, env, timeout, windowsHide: true, maxBuffer: 8388608 })).stdout.trim();
+  };
   const local = path.join(environmentRoot, ".venv", binary);
   const probe = async (file: string) => (await run(file, [...flags, "-c",
     "import av, rapidocr_onnxruntime; from engine import Engine; from setup_runtime import runtime_status, needs_cuda_ocr; " +
@@ -85,7 +90,9 @@ export async function prepareSubtitleRuntime(options: {
       }
       if (!base) {
         progress("未找到 Python 3.12，正在自动安装到应用数据目录");
-        const uv = await options.prepareInstaller(environmentRoot, AbortSignal.timeout(180000), progress);
+        signal?.throwIfAborted();
+        const timeout = AbortSignal.timeout(180000);
+        const uv = await options.prepareInstaller(environmentRoot, signal ? AbortSignal.any([signal, timeout]) : timeout, progress);
         await run(uv, ["python", "install", "3.12", "--no-bin", "--no-registry"], 600000);
         base = await run(uv, ["python", "find", "--managed-python", "--no-python-downloads", "3.12"]);
       }
@@ -126,6 +133,7 @@ export async function prepareSubtitleRuntime(options: {
     }
     return { python, modelDir };
   } catch (error) {
+    signal?.throwIfAborted();
     const detail = error instanceof Error ? pythonFailure(error.message).message : String(error);
     const hint = /验证 STTN|复检/.test(stage) ? "请检查 NVIDIA 驱动和可用显存。" : "请检查网络和磁盘空间后重试。";
     throw new Error(stage + "失败，" + hint + "\n" + detail.slice(-500));

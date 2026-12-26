@@ -6,6 +6,10 @@ import { ListFilterMenu } from "@/components/list-filter-menu";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import { StatusTag } from "@/components/ui/status-tag";
 import { taskStatusTone } from "@/pages/shared/task-status-tone";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { FailureTooltip } from "@/components/ui/failure-tooltip";
@@ -16,7 +20,7 @@ import { OverflowText } from "@/components/ui/overflow-text";
 import { Progress } from "@/components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
-  FolderOpenIcon, InfoIcon, RefreshIcon, SettingsIcon, TrashIcon, type SolarIcon,
+  FolderOpenIcon, InfoIcon, PauseCircleLinearIcon, PlayIcon, RefreshIcon, SettingsIcon, TrashIcon, type SolarIcon,
 } from "@/components/ui/solar-icons";
 import { StateView } from "@/components/ui/state-view";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -30,12 +34,14 @@ const steps = ["启动工作台并检查密钥", "切片与擦除字幕", "导�
 const baiduSteps = ["下载百度网盘剧集", ...steps];
 const jobSteps = (job: StudioJob) => job.source === "baidu" ? baiduSteps : steps;
 const jobStep = (job: StudioJob) => job.stage + (job.source === "baidu" ? 1 : 0);
-const labels = { running: "处理中", queued: "排队中", complete: "已完成", failed: "失败" };
-const tones = { running: "active", queued: "paused", complete: "complete", failed: "failed" } as const;
+const labels = { running: "处理中", queued: "排队中", pausing: "暂停中", paused: "已暂停", complete: "已完成", failed: "失败" };
+const tones = { running: "active", queued: "paused", pausing: "paused", paused: "paused", complete: "complete", failed: "failed" } as const;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function stageText(job: StudioJob) {
   if (job.status === "queued") return "等待工作台空闲";
+  if (job.status === "pausing") return "正在停止当前步骤";
+  if (job.status === "paused") return job.elapsedMs === undefined ? "尚未开始" : jobSteps(job)[jobStep(job)];
   if (job.status === "complete") return "已保存录屏和 5 张截图";
   return job.message.replace(/ · /g, "，") || jobSteps(job)[jobStep(job)];
 }
@@ -62,12 +68,14 @@ function StudioStatus({ job }: { job: StudioJob }) {
 function WorkingTime({ job }: { job: StudioJob }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (job.status !== "running") return;
+    if (job.status !== "running" && job.status !== "pausing") return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [job.status]);
-  if (!job.startedAt) return null;
-  const seconds = Math.max(0, Math.floor(((job.finishedAt ?? now) - job.startedAt) / 1000));
+  if (!job.startedAt && job.elapsedMs === undefined) return null;
+  const current = job.startedAt ? Math.max(0, (job.finishedAt ?? now) - job.startedAt) : 0;
+  const seconds = Math.floor(((job.elapsedMs ?? 0) + current) / 1000);
   if (seconds >= 3600) return Math.floor(seconds / 3600) + "小时" + Math.floor(seconds / 60) % 60 + "分";
   if (seconds >= 60) return Math.floor(seconds / 60) + "分" + seconds % 60 + "秒";
   return seconds + "秒";
@@ -123,6 +131,9 @@ function StudioDetails({ job, close }: { job?: StudioJob; close: () => void }) {
                 );
               })}
             </ol>
+            {job.status === "paused" && <p className="text-muted-foreground">
+              继续后会排到队尾，未完成的步骤可能需要重新执行。
+            </p>}
             <p className="border-t pt-4 text-muted-foreground">
               每段 61 秒，前 4 段擦除字幕后导入工作台，剩余片段在后台切割。每部剧生成 1 个 MP4 录屏和 5 张截图。
             </p>
@@ -201,6 +212,7 @@ export function DagouxiongPage() {
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
+  const [deleting, setDeleting] = useState<StudioJob>();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -219,7 +231,7 @@ export function DagouxiongPage() {
     };
   }, []);
 
-  const active = jobs.filter(job => job.status === "queued" || job.status === "running");
+  const active = jobs.filter(job => job.status !== "complete" && job.status !== "failed");
   const history = jobs.filter(job => job.status === "complete" || job.status === "failed").reverse();
   const query = keyword.trim().toLowerCase();
   const list = useYoutubePagination([...active, ...history].filter(job =>
@@ -232,7 +244,7 @@ export function DagouxiongPage() {
     try {
       const { added, skipped } = await studio.addStudioJobs();
       if (added) reset();
-      if (skipped) toast.warning("已跳过 " + skipped + " 个正在处理或排队中的目录");
+      if (skipped) toast.warning("已跳过 " + skipped + " 个已在队列中的目录");
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -271,7 +283,7 @@ export function DagouxiongPage() {
             </Button>}
             <YoutubeListPagination list={list} />
           </FilterToolbar>
-          <Table stickyActions key={list.page} containerRef={list.containerRef} className="min-w-[840px] table-fixed" aria-label="录屏任务">
+          <Table stickyActions key={list.page} containerRef={list.containerRef} className="min-w-[880px] table-fixed" aria-label="录屏任务">
             <TableHeader>
               <TableRow>
                 <TableHead className="w-40">剧名</TableHead>
@@ -279,8 +291,8 @@ export function DagouxiongPage() {
                 <TableHead>当前阶段</TableHead>
                 <TableHead className="w-40">总进度</TableHead>
                 <TableHead className="w-28">创建时间</TableHead>
-                <TableHead className="w-24" title="不含排队时间">工作耗时</TableHead>
-                <TableHead className="w-24">操作</TableHead>
+                <TableHead className="w-24" title="不含排队和暂停时间">工作耗时</TableHead>
+                <TableHead className="w-32">操作</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -310,9 +322,12 @@ export function DagouxiongPage() {
                     <TableCell>
                       <div className="flex items-center gap-1">
                         <JobAction label="任务详情" icon={InfoIcon} onClick={details} />
-                        {job.status === "queued" && <JobAction label="移除任务" icon={TrashIcon} onClick={() => studio.removeStudioJob(job.id)} />}
+                        {(job.status === "queued" || job.status === "running") &&
+                          <JobAction label="暂停任务" icon={PauseCircleLinearIcon} onClick={() => studio.pauseStudioJob(job.id)} />}
+                        {job.status === "paused" && <JobAction label="继续任务" icon={PlayIcon} onClick={() => studio.resumeStudioJob(job.id)} />}
                         {job.status === "failed" && <JobAction label="重试任务" icon={RefreshIcon} onClick={() => studio.retryStudioJob(job.id)} />}
                         {job.status === "complete" && <JobAction label="打开输出目录" icon={FolderOpenIcon} onClick={() => studio.revealStudioVideo(job.id)} />}
+                        <JobAction label="删除任务" icon={TrashIcon} onClick={() => setDeleting(job)} />
                       </div>
                     </TableCell>
                   </TableRow>
@@ -342,6 +357,23 @@ export function DagouxiongPage() {
         </p>
       </div>
       <StudioDetails job={jobs.find(job => job.id === selected)} close={() => setSelected(undefined)} />
+      <AlertDialog open={!!deleting} onOpenChange={open => { if (!open) setDeleting(undefined); }}>
+        <AlertDialogContent className="youtube-theme">
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除任务？</AlertDialogTitle>
+            <AlertDialogDescription className="break-all">
+              “{deleting?.title}”将从列表移除。如果任务正在处理，会同时停止。本地素材和已生成的文件会保留。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => {
+              if (deleting) void studio.removeStudioJob(deleting.id).catch(e => toast.error(errorText(e)));
+              setDeleting(undefined);
+            }}>确认删除</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 }

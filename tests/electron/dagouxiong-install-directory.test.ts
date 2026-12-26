@@ -78,6 +78,13 @@ test("studio checks the saved installation before asking for footage", {
         await page.keyboard.press("Escape");
         await page.reload();
         await table.getByRole("button", { name: "剧目乙" }).waitFor();
+        const remove = table.getByRole("row").filter({ hasText: "剧目甲" }).getByRole("button", { name: "删除任务" });
+        await remove.click();
+        await page.getByRole("alertdialog").getByRole("button", { name: "取消" }).click();
+        await remove.click();
+        await page.getByRole("alertdialog").getByRole("button", { name: "确认删除" }).click();
+        await remove.waitFor({ state: "detached" });
+        assert.equal(await table.getByRole("button", { name: "剧目乙" }).count(), 1);
         await page.getByRole("button", { name: "清空处理记录" }).click();
         await record.click();
         await page.getByText(/未找到大狗熊启动程序/).first().waitFor();

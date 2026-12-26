@@ -1,7 +1,7 @@
 import { launchBackgroundStudio } from "./background.js";
 import { prepareSubtitleRuntime, type Installer } from "@dramabridge/subtitle-removal";
 import { mkdir, stat } from "node:fs/promises";
-import { eraseClips, eraseFirstFour, withSeriesCuts, type EraseOptions, type SeriesSplit } from "./episodes.js";
+import { eraseClips, eraseFirstFour, splitFirstFour, withSeriesCuts, type EraseOptions, type SeriesSplit } from "./episodes.js";
 export { screenshotName } from "./studio.js";
 export { findVideos } from "./episodes.js";
 import path from "node:path";
@@ -43,7 +43,6 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
   erasedFolder?: string;
   onStage?: (stage: 1 | 2 | 3) => void;
   onErased?: (dir: string) => Promise<void>;
-  signal?: AbortSignal;
   install: string;
   getArkKey: () => string;
   ffmpeg: string;
@@ -51,6 +50,7 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
   prepareInstaller: Installer;
 }) {
   const { root, progress: notify, split, install, getArkKey, log: sink, ...media } = options;
+  media.signal?.throwIfAborted();
   const log: StudioLog = (level, message) => sink?.(level, studioMessage(message));
   const now = new Date();
   const stamp = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
@@ -76,6 +76,10 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
         ? await eraseClips(root, media.preparedClips, { ...media, progress, log, ...runtime })
         : await eraseFirstFour({ ...media, root, split, progress, log, ...runtime });
       await media.onErased?.(folder);
+    } else if (!media.preparedClips) {
+      // A manual pause can interrupt the background cuts after erasure.
+      // Reuse verified cuts and schedule the unfinished tail again.
+      await splitFirstFour({ ...media, root, split, progress, log });
     }
     media.signal?.throwIfAborted();
     log("info", "四段字幕擦除完成，输出目录 " + folder);
@@ -87,10 +91,14 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
     await mkdir(outputDir);
     options.onStage?.(3);
     progress("后台录制资产和第 " + plan.episodes.map((e) => e.number).join("、") + " 集");
-    await record(page, options.ffmpeg, output, () => tour(page, plan, pointer));
+    await record(page, options.ffmpeg, output, () => tour(page, plan, pointer), media.signal);
+    media.signal?.throwIfAborted();
     log("info", "录屏已保存到 " + output);
     try {
-      await captureScreenshots(page, plan, outputDir, progress);
+      await captureScreenshots(page, plan, outputDir, (message, fraction) => {
+        media.signal?.throwIfAborted();
+        progress(message, fraction);
+      });
       log("info", "人物资产和前四集截图已保存到 " + outputDir);
     } catch (error) {
       throw new Error(
@@ -101,7 +109,7 @@ export async function makeStudioVideo(options: Omit<EraseOptions, "split"> & {
       );
     }
     return output;
-  }, getArkKey), log);
+  }, getArkKey), log, media.signal);
 }
 
 export async function checkStudioInstall(install: string) {

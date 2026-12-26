@@ -4,8 +4,12 @@ import type PQueue from "p-queue";
 import { studioMessage } from "@dramabridge/dagouxiong-automation";
 import type { StudioJob } from "../../../src/platforms/wechat-drama/service";
 
+type StudioSession = { shareText?: string; erasedFolder?: string };
 type RecordVideo = (
-  job: Pick<StudioJob, "id" | "root"> & { shareText?: string },
+  job: Pick<StudioJob, "id" | "root"> & StudioSession & {
+    signal: AbortSignal;
+    onErased: (folder: string) => Promise<void>;
+  },
   progress: (stage: number, message: string, fraction?: number) => void,
 ) => Promise<string>;
 
@@ -16,11 +20,12 @@ function directoryKey(root: string) {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-const active = (job: StudioJob) => job.status === "queued" || job.status === "running";
+const active = (job: StudioJob) => job.status !== "failed" && job.status !== "complete";
 
 export class StudioQueue {
   private jobs: StudioJob[] = [];
-  private readonly shares = new WeakMap<StudioJob, string>();
+  private readonly sessions = new WeakMap<StudioJob, StudioSession>();
+  private readonly controllers = new WeakMap<StudioJob, AbortController>();
 
   constructor(
     private readonly worker: PQueue,
@@ -52,29 +57,56 @@ export class StudioQueue {
         source: shareText ? "baidu" : undefined,
         status: "queued", stage: shareText ? -1 : 0, createdAt: Date.now(), message: "",
       };
-      if (shareText) this.shares.set(job, shareText);
+      this.sessions.set(job, { shareText });
       added.push(job);
     }
     if (added.length) {
       if (retry) this.jobs.splice(this.jobs.indexOf(retry), 1);
       this.jobs.push(...added);
       this.publish(this.list());
-      for (const job of added) void this.worker.add(() => this.run(job));
+      for (const job of added) this.schedule(job);
     }
     return { added: added.length, skipped: inputs.length - added.length };
   }
 
+  private schedule(job: StudioJob) {
+    // Each queue entry gets a fresh signal. Keep the worker slot until the
+    // workbench actually closes, even if the user has requested a stop.
+    const controller = new AbortController();
+    this.controllers.set(job, controller);
+    void this.worker.add(() => this.run(job, controller.signal));
+  }
+
+  pause(id: string) {
+    const job = this.jobs.find(item => item.id === id);
+    if (job?.status !== "queued" && job?.status !== "running") throw new Error("只能暂停排队中或处理中的任务");
+    job.status = job.status === "queued" ? "paused" : "pausing";
+    this.controllers.get(job)?.abort();
+    this.publish(this.list());
+  }
+
+  resume(id: string) {
+    const job = this.jobs.find(item => item.id === id);
+    if (job?.status !== "paused") throw new Error("只能继续已暂停的任务");
+    this.jobs.splice(this.jobs.indexOf(job), 1);
+    this.jobs.push(job);
+    job.status = "queued";
+    this.publish(this.list());
+    this.schedule(job);
+  }
+
   remove(id: string) {
     const job = this.jobs.find(item => item.id === id);
-    if (job?.status !== "queued") throw new Error("只能移除等待中的任务");
+    if (!job) return;
     this.jobs.splice(this.jobs.indexOf(job), 1);
+    this.controllers.get(job)?.abort();
     this.publish(this.list());
   }
 
   retry(id: string) {
     const job = this.jobs.find(item => item.id === id);
     if (job?.status !== "failed") throw new Error("只能重试失败的任务");
-    if (!this.enqueue([{ root: job.root, shareText: this.shares.get(job) }], job).added) {
+    if (!this.enqueue([{ root: job.root, shareText: this.sessions.get(job)?.shareText }], job).added) {
       throw new Error("该剧已在队列中");
     }
   }
@@ -90,16 +122,18 @@ export class StudioQueue {
     return output;
   }
 
-  private async run(job: StudioJob) {
-    // Removing a waiting item invalidates its scheduled callback, even if the
-    // same directory was subsequently added again.
-    if (!this.jobs.includes(job)) return;
+  private async run(job: StudioJob, signal: AbortSignal) {
+    if (signal.aborted) return;
+    const session = this.sessions.get(job)!;
     job.status = "running";
     job.startedAt = Date.now();
     this.publish(this.list());
     try {
-      job.output = await this.record({ id: job.id, root: job.root, shareText: this.shares.get(job) }, (stage, message, fraction) => {
-        if (job.status !== "running") return;
+      const output = await this.record({
+        id: job.id, root: job.root, ...session, signal,
+        onErased: async folder => { session.erasedFolder = folder; },
+      }, (stage, message, fraction) => {
+        if (signal.aborted || job.status !== "running") return;
         if (stage !== job.stage) job.stageFraction = undefined;
         if (fraction !== undefined && Number.isFinite(fraction)) {
           // A workbench phase may restart with a smaller count. Only the
@@ -110,13 +144,23 @@ export class StudioQueue {
         job.message = message;
         this.publish(this.list());
       });
+      if (signal.aborted) return;
+      job.output = output;
       job.status = "complete";
       job.stage = 4;
       job.stageFraction = undefined;
       job.message = "";
     } catch (error) {
+      if (signal.aborted) return;
       job.status = "failed";
       job.message = studioMessage(error);
+    } finally {
+      if (signal.aborted && this.jobs.includes(job)) {
+        job.elapsedMs = (job.elapsedMs ?? 0) + Date.now() - job.startedAt;
+        job.startedAt = undefined;
+        job.status = "paused";
+        this.publish(this.list());
+      }
     }
     job.finishedAt = Date.now();
     this.publish(this.list());

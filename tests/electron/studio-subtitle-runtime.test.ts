@@ -6,9 +6,30 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { prepareSubtitleRuntime, pythonFailure } from "../../packages/subtitle-removal/src/runtime";
+import { removeSubtitles } from "../../packages/subtitle-removal/src/index";
 import { formatUserFacingError } from "../../packages/automation-logging/src/error-layout";
 
 const execFileAsync = promisify(execFile);
+
+test("pausing subtitle removal stops the worker and waits for its exit", async t => {
+  const runtimeRoot = await mkdtemp(path.join(tmpdir(), "studio-stop-"));
+  t.after(() => rm(runtimeRoot, { recursive: true, force: true }));
+  await mkdir(path.join(runtimeRoot, "python"));
+  await writeFile(path.join(runtimeRoot, "python/worker.py"), [
+    "import json, os, sys, time",
+    "sys.stdin.read()",
+    "print(json.dumps({'progress': {'index': os.getpid()}}), flush=True)",
+    "time.sleep(10)",
+  ].join("\n"));
+  const controller = new AbortController();
+  let pid = 0;
+  await assert.rejects(removeSubtitles(["sample.mp4"], {
+    runtimeRoot, python: process.platform === "win32" ? "python" : "python3", signal: controller.signal,
+    onProgress: event => { pid = event.index; controller.abort(); },
+  }), { name: "AbortError" });
+  assert.ok(pid > 0);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
 
 test("Windows Store Python errors have an actionable diagnosis", () => {
   const message = "Python was not found; run without arguments to install from the Microsoft Store";

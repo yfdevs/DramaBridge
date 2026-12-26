@@ -18,6 +18,7 @@ export function taskStatusTone(status: string): StatusTone {
     case "waiting":
     case "queued":
       return "waiting";
+    case "pausing":
     case "paused":
       return "paused";
     default:

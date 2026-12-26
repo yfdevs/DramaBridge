@@ -154,7 +154,8 @@ export type StudioJob = {
   root: string;
   title: string;
   source?: "baidu";
-  status: "queued" | "running" | "failed" | "complete";
+  status: "queued" | "running" | "pausing" | "paused" | "failed" | "complete";
+  elapsedMs?: number;
   stage: number;
   stageFraction?: number;
   createdAt: number;
@@ -171,6 +172,8 @@ export const wechatVideoService = {
   addStudioJobs: () => invokeWechatVideo<{ added: number; skipped: number }>("wechat-drama:studio:add"),
   addStudioBaiduJob: (shareText: string, title: string) =>
     invokeWechatVideo<{ added: number; skipped: number }>("wechat-drama:studio:add-baidu", { shareText, title }),
+  pauseStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:pause", id),
+  resumeStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:resume", id),
   removeStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:remove", id),
   retryStudioJob: (id: string) => invokeWechatVideo<void>("wechat-drama:studio:retry", id),
   clearStudioHistory: () => invokeWechatVideo<void>("wechat-drama:studio:clear-history"),

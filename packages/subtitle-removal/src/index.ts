@@ -39,11 +39,13 @@ export async function removeSubtitles(
     runtimeRoot?: string;
     outputDir?: string;
     includeClean?: boolean;
+    signal?: AbortSignal;
     onCompleted?: (count: number) => void;
     onProgress?: (event: RemovalProgress) => void;
   } = {},
 ): Promise<RemovalResult[]> {
   if (!videos.length) return [];
+  options.signal?.throwIfAborted();
   const root = options.runtimeRoot ?? packageRoot();
   const worker = path.join(root, "python", "worker.py");
   const python = options.python ?? resolvePython(root);
@@ -69,16 +71,19 @@ export async function removeSubtitles(
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     stderr = (stderr + chunk).slice(-8192);
   });
+  const stop = () => { child.kill(); };
+  options.signal?.addEventListener("abort", stop, { once: true });
   await new Promise<void>((resolve, reject) => {
     child.once("error", error => reject(pythonFailure(error.message)));
-    child.stdin.once("error", reject);
+    child.stdin.once("error", error => { if (!options.signal?.aborted) reject(error); });
     child.once("close", (code) => {
-      if (code === 0) resolve();
+      if (options.signal?.aborted) reject(options.signal.reason);
+      else if (code === 0) resolve();
       else reject(pythonFailure(stderr.trim() || "字幕擦除进程异常退出"));
     });
     const { modelDir, outputDir, includeClean } = options;
     child.stdin.end(JSON.stringify({ videos, modelDir, outputDir, includeClean, progress: !!options.onProgress }));
-  });
+  }).finally(() => options.signal?.removeEventListener("abort", stop));
   if (protocolError) throw protocolError;
   if (results.length !== videos.length) throw new Error("字幕擦除返回的结果数量不完整");
   return results;
