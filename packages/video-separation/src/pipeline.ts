@@ -18,6 +18,9 @@ export type Manifest = {
   seconds?: number;
   mode?: "split" | "bitrate";
   preserve?: boolean;
+  editingTimeline?: VideoInfo;
+  prefixCount?: number;
+  tailFingerprint?: string;
   merges?: Record<string, Receipt>;
   outputs?: Record<string, Receipt>;
 };
@@ -100,8 +103,10 @@ export type VideoInfo = {
 
 // Matroska and some other containers omit stream.duration. Read video packet
 // timestamps incrementally instead of substituting the audio/container duration.
-async function packetDuration(file: string, rate: number) {
-  const child = spawn(resolveFfprobeExecutablePath(), ["-v", "error", "-select_streams", "v:0", "-show_packets", "-show_entries", "packet=pts_time,duration_time", "-of", "compact=p=0:nk=0", file], { windowsHide: true });
+async function packetDuration(file: string, rate: number, prefixSeconds?: number) {
+  // Allow a small margin for reordered frames at the end of the requested range.
+  const range = prefixSeconds ? ["-read_intervals", "%+" + (prefixSeconds + 1)] : [];
+  const child = spawn(resolveFfprobeExecutablePath(), ["-v", "error", ...range, "-select_streams", "v:0", "-show_packets", "-show_entries", "packet=pts_time,duration_time", "-of", "compact=p=0:nk=0", file], { windowsHide: true });
   let first = Infinity, end = -Infinity, error = "";
   const finished = new Promise<void>((resolve, reject) => {
     child.on("error", reject);
@@ -121,7 +126,7 @@ async function packetDuration(file: string, rate: number) {
   return end - first;
 }
 
-export async function probeVideo(file: string): Promise<VideoInfo> {
+export async function probeVideo(file: string, prefixSeconds?: number): Promise<VideoInfo> {
   const { stdout } = await promisify(execFile)(resolveFfprobeExecutablePath(), ["-v", "error", "-show_streams", "-show_data_hash", "sha256", "-of", "json", file], { windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
   const streams = JSON.parse(stdout).streams as Stream[];
   const video = streams.find(stream => stream.codec_type === "video" && !stream.disposition?.attached_pic);
@@ -132,7 +137,7 @@ export async function probeVideo(file: string): Promise<VideoInfo> {
   // Packet timestamps distinguish actual picture length from that leading gap.
   const rate = (start ? ratio(video.r_frame_rate) : ratio(video.avg_frame_rate)) || ratio(video.r_frame_rate) || 25;
   const declared = Number(video.duration) || Number(video.duration_ts) * ratio(video.time_base);
-  const duration = declared > 0 && !start ? declared : await packetDuration(file, rate);
+  const duration = declared > 0 && !start ? declared : await packetDuration(file, rate, prefixSeconds);
   if (!Number.isFinite(duration) || duration <= 0) throw new Error(`视频时长无效：${file}`);
   const signature = JSON.stringify([video, audio].map(stream => stream && [
     stream.index, stream.codec_type, stream.codec_name, stream.width, stream.height, stream.pix_fmt,
@@ -191,6 +196,8 @@ export async function reuseVideo(file: string, receipt: Receipt | undefined, sta
 }
 
 type EncodeOptions = {
+  // Intermediate editing files don't need upload CBR padding.
+  intermediateThreads?: number;
   source?: VideoInfo;
   encoders?: EncoderSelector;
   concat?: boolean;
@@ -210,12 +217,16 @@ export async function encodeMinimumBitrate(input: string, output: string, start:
   const length = options.expectedFrames === undefined ? duration : options.expectedFrames / source.rate;
   // AAC priming often gives a merged MP4 a ~21 ms video offset. Seek a little
   // early and trim on the original clock instead of decoding from frame zero.
-  const seek = source.start ? Math.max(0, start - 1) : start;
+  const frameCut = options.intermediateThreads && options.expectedFrames !== undefined;
+  const seek = source.start || frameCut ? Math.max(0, start - 1) : start;
   const inputArgs = options.concat
     ? ["-f", "concat", "-safe", "0", "-auto_convert", "1", "-i", input]
     : [...(seek > 0 ? ["-seek_timestamp", "1", "-ss", String(seek)] : []), "-i", input];
-  const trim = source.start || options.concat ? `trim=start=${timestamp}:duration=${length},` : "";
-  const checks = { minimumBitrate, requireAudio: source.hasAudio, expectedFrames: options.expectedFrames };
+  // Keep the audio clock exact while accepting rounding of video PTS at MP4 joins.
+  const videoStart = frameCut ? Math.max(0, timestamp - 0.1 / source.rate) : timestamp;
+  const trim = source.start || options.concat || frameCut ? `trim=start=${videoStart}:duration=${length},` : "";
+  const floor = options.intermediateThreads ? 0 : minimumBitrate;
+  const checks = { minimumBitrate: floor, requireAudio: source.hasAudio, expectedFrames: options.expectedFrames };
   const encode = async (encoder: Encoder, target: number, attempt: number, nvdec = false) => {
     await rm(output, { force: true });
     const format = encoder === "libx264" ? "yuv420p" : "nv12";
@@ -232,10 +243,13 @@ export async function encodeMinimumBitrate(input: string, output: string, start:
       "-vf", filters,
       "-af", `atrim=start=${timestamp},asetpts=PTS-(${timestamp})/TB,aresample=async=1:first_pts=0,apad,atrim=duration=${length}`,
     ];
-    await ffmpeg(["-copyts", "-xerror", ...mapped, "-t", String(length), ...encoderArgs(encoder, target),
+    const encoding = options.intermediateThreads && encoder === "libx264"
+      ? ["-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-threads:v", String(options.intermediateThreads)]
+      : encoderArgs(encoder, target);
+    await ffmpeg(["-copyts", "-xerror", ...mapped, "-t", String(length), ...encoding,
       "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", output], log);
     const info = await probeVideo(output);
-    log("成品码率校验", { output, encoder, nvdec, attempt, targetKbps: target, bitrate: info.bitrate, minimum: minimumBitrate });
+    log("成品码率校验", { output, encoder, nvdec, attempt, targetKbps: target, bitrate: info.bitrate, minimum: floor });
     return info;
   };
   try {
@@ -264,7 +278,7 @@ export async function encodeMinimumBitrate(input: string, output: string, start:
       let info: VideoInfo;
       try {
         info = await encode("libx264", target, attempt);
-        if (info.bitrate >= minimumBitrate) {
+        if (info.bitrate >= floor) {
           await verifyProbedVideo(output, info, duration, log, checks);
           return { ...info, encoder: "libx264" as const };
         }

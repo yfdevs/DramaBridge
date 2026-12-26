@@ -1,7 +1,11 @@
 import type { BrowserContext, Page } from "playwright";
+import path from "node:path";
+import { retryableTranscodeEpisode } from "./episode-submit-trace.js";
 import {
   cleanupEpisodeUploadFiles,
+  ensureVideoMinimumDimensions,
   prepareEpisodeUploadFiles,
+  readVideoStreamMetadata,
 } from "@dramabridge/media-assets";
 import { TENCENT_HUOLONG_DRAMA_ADD_URL } from "../shared/constants.js";
 import { prepareTencentHuolongEpisodeCovers } from "../shared/covers.js";
@@ -175,6 +179,7 @@ type EpisodeBatchSource = {
   count: number;
   prepare: (start: number, end: number) => Promise<string[]>;
   nextBatchEnd?: (start: number, maximumEnd: number) => number;
+  rebuild?: (episode: number, file: string, signal: AbortSignal) => Promise<string>;
 };
 
 export async function uploadTencentHuolongEpisodePages(page: Page, files: string[] | EpisodeBatchSource, options: TencentHuolongRuntimeOptions) {
@@ -186,6 +191,7 @@ export async function uploadTencentHuolongEpisodePages(page: Page, files: string
   let saved = 0;
   const timeout = Math.max(1, options.episodeUploadWaitTimeoutMinutes ?? 120) * 60_000;
   const deadline = Date.now() + timeout;
+  let retryFiles: string[] | undefined;
   try {
     while (saved < count) {
       const { saved: pageSaved, limit } = await waitForUploadWindow(page, saved, deadline);
@@ -196,10 +202,10 @@ export async function uploadTencentHuolongEpisodePages(page: Page, files: string
       // Small streaming batches start sending before a whole page (up to 100
       // episodes) is converted. Existing callers with ready files keep the cap.
       const maximumEnd = Math.min(count, saved + limit);
-      const end = Array.isArray(files) ? maximumEnd
+      const end = retryFiles ? saved + retryFiles.length : Array.isArray(files) ? maximumEnd
         : files.nextBatchEnd?.(saved, maximumEnd) ?? Math.min(maximumEnd, saved + 6);
       if (!Number.isSafeInteger(end) || end <= saved || end > maximumEnd) throw new Error("EPISODE_UPLOAD_BATCH_RANGE_INVALID");
-      const batchFiles = Array.isArray(files) ? files.slice(saved, end) : await files.prepare(saved, end);
+      const batchFiles: string[] = retryFiles ?? (Array.isArray(files) ? files.slice(saved, end) : await files.prepare(saved, end));
       if (batchFiles.length !== end - saved) throw new Error("EPISODE_UPLOAD_BATCH_COUNT_MISMATCH");
       log(options, `[tencent-huolong-drama] 专辑${cid}本页可上传${limit}集，选择第${saved + 1}～${end}集`);
       const batchUrl = page.url();
@@ -226,7 +232,23 @@ export async function uploadTencentHuolongEpisodePages(page: Page, files: string
           if (ready.limit == null || ready.limit < end - saved) throw new Error("VIDEO_UPLOAD_RETRY_CAPACITY_CHANGED: 刷新后可上传数量变化", { cause: error });
         }
       }
-      saved = await submitTencentHuolongVideos(page, options, { cid, saved: end, total: count });
+      try {
+        saved = await submitTencentHuolongVideos(page, options, { cid, saved: end, total: count });
+        retryFiles = undefined;
+      } catch (error) {
+        const episode = retryableTranscodeEpisode(page, saved);
+        if (!episode || retryFiles || Array.isArray(files) || !files.rebuild
+          || page.url() !== batchUrl || Date.now() >= deadline) throw error;
+        log(options, `[tencent-huolong-drama] cid=${cid}，腾讯50009：第${episode}集转码失败，详情仍为${saved}/${count}集。从原片重新编码该集，当前未保存批次仅重试一次`);
+        const index = episode - saved - 1;
+        const replacement = await files.rebuild(episode, batchFiles[index]!, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
+        if (page.url() !== batchUrl || Date.now() >= deadline || (await readUploadWindow(page)).saved !== saved) throw error;
+        retryFiles = batchFiles.slice();
+        retryFiles[index] = replacement;
+        await page.reload({ waitUntil: "domcontentloaded", timeout: Math.min(60_000, Math.max(1, deadline - Date.now())) });
+        if (page.url() !== batchUrl) throw error;
+        continue;
+      }
       if (saved < count) await openNextUploadWindow(page, cid, url.origin);
     }
     return cid;
@@ -251,6 +273,22 @@ async function uploadEpisodeVideos(
     return await uploadTencentHuolongEpisodePages(page, {
       count: pipeline.count,
       nextBatchEnd: (start, end) => pipeline.nextBatchEnd(start, end),
+      async rebuild(episode, file, signal) {
+        const [original] = await pipeline.batch(episode - 1, episode);
+        if (original?.index !== episode) throw new Error(`EPISODE_ORDER_INVALID: 未找到第${episode}集原片`);
+        // Upload files are hard links. Encode into a separate directory owned by this batch.
+        const outputFile = path.join(path.dirname(file), "retry", path.basename(file, path.extname(file)) + ".mp4");
+        const source = await readVideoStreamMetadata(original.sourceFile, signal);
+        await ensureVideoMinimumDimensions({
+          inputFile: original.sourceFile, outputFile, forceTranscode: true, signal,
+          minimumWidth: 1080, minimumHeight: 1080, minimumVideoBitrateKbps: 6300, minimumDurationSeconds: 30,
+        });
+        const output = await readVideoStreamMetadata(outputFile, signal);
+        if (output.durationSeconds > 5400 || Math.abs(output.durationSeconds - source.durationSeconds) > 1) {
+          throw new Error(`EPISODE_REBUILD_INVALID: 第${episode}集重新编码后时长异常`);
+        }
+        return outputFile;
+      },
       async prepare(start, end) {
         log(options, `[tencent-huolong-drama] 等待第${start + 1}～${end}集处理，后续集数继续后台处理`);
         const episodes = await pipeline.batch(start, end);

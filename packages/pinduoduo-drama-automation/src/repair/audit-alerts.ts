@@ -11,7 +11,8 @@ export function detailAuditAlerts(detail: Record<string, unknown>) {
     }
   };
   for (const [key, value] of Object.entries(detail)) {
-    if (key !== "feed_list" && /(reject|fail|warn|audit.*(?:reason|tip|message)|alert)/i.test(key)) visit(value);
+    if (key !== "feed_list" && (key === "tips" || key === "tip_title" ||
+      /(reject|fail|warn|audit.*(?:reason|tip|message)|alert)/i.test(key))) visit(value);
   }
   return [...new Set(alerts)];
 }

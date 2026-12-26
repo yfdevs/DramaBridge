@@ -24,6 +24,7 @@
     "@dramabridge/media-assets": "workspace:*",
     "@dramabridge/platform-prompts": "workspace:*",
     "@napi-rs/canvas": "0.1.100",
+    "exceljs": "^4.4.0",
     "mammoth": "1.11.0",
     "pdf-to-img": "5.0.0",
     "playwright": "1.61.1",

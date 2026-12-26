@@ -1,4 +1,12 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function collectQqAccount(accountId: string): Promise<{
+  platform: "qq-drama"; dramaCount: number; playbackCount: number; startDate: string; endDate: string;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("qq-drama:collection:run", accountId);
+}
+
 export type QqDramaLoginState = "login-required" | "logged-in" | "unknown"
 
 export type QqDramaConfig = {

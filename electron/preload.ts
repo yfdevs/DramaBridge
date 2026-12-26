@@ -57,6 +57,19 @@ function getListenerMap(channel: string) {
 
 // --------- Expose some API to the Renderer process ---------
 contextBridge.exposeInMainWorld('ipcRenderer', {
+  // Passing a callback through contextBridge again can create a different proxy.
+  // Keep the subscription here so cleanup never depends on callback identity.
+  subscribe(channel: string, receive: (...args: unknown[]) => void) {
+    let active = true
+    const subscription = trpcClient.events.subscribe({ channel }, {
+      onData: args => { if (active) receive(...args) },
+    })
+    return () => {
+      if (!active) return
+      active = false
+      subscription.unsubscribe()
+    }
+  },
   on(...args: Parameters<typeof ipcRenderer.on>) {
     const [channel, listener] = args
     const channelListeners = getListenerMap(channel)

@@ -1,5 +1,13 @@
 import { createRpaTasksService } from "../shared/rpa-tasks";
 import type { PinduoduoSourceSettings } from "./defaults";
+
+export async function collectPinduoduoAccount(accountId: string): Promise<{
+  collectedOn: string; creatorCount: number; dramaCount: number; playbackCount: number;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("pinduoduo-drama:collection:run", accountId);
+}
+
 export type PinduoduoDramaLoginState = "login-required" | "logged-in" | "unknown";
 export type PinduoduoUploadProgress = {
   title: string;

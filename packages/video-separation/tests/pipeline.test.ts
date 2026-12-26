@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import childProcess, { execFileSync } from "node:child_process";
-import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveFfmpegExecutablePath } from "@dramabridge/media-assets";
-import { segmentPlan, separateVideos } from "../src/index.js";
+import { segmentPlan, separateVideos, splitEditingPrefix, splitEditingSeries, splitForEditing } from "../src/index.js";
 import { encodeMinimumBitrate, probeVideo, verifyVideo } from "../src/pipeline.js";
 import { createEncoderSelector, type EncoderSelector } from "../src/encoder.js";
 
@@ -35,6 +35,217 @@ function color(file: string, duration: number, value = "red", size = "160x240", 
     "-c:v", "libx264", ...(audioDuration === undefined ? [] : ["-c:a", "aac"]), file]);
 }
 const episode = (directory: string, index = 1) => path.join(directory, `第${index}集.mp4`);
+
+test("studio reads three sources, skips the remaining files and resumes four precise cuts", async t => {
+  const { source } = await fixture(t);
+  const files = [1, 2, 3, 4].map(index => ({ index, file: episode(source, index) }));
+  for (const [i, shade] of ["red", "blue", "green"].entries())
+    color(files[i].file, 90, shade, "96x128", 30, 90);
+  const split = (progress = (_: string) => {}) => splitEditingPrefix(source, files, 61, 4, progress, 2,
+    (_, details) => assert.doesNotMatch(JSON.stringify(details ?? {}), /merged[.]mp4|第4集[.]mp4".*concat/));
+  await assert.rejects(split(m => { if (m.startsWith("切片完成 1/")) throw new Error("stop"); }), /stop/);
+  const result = await split();
+  assert.ok(result.reused >= 1);
+  assert.equal(result.outputs.length, 4);
+  for (const file of result.outputs) {
+    const info = await probeVideo(file);
+    assert.equal(info.frames, 1830);
+    assert.equal(info.duration, 61);
+    assert.ok(Math.abs(info.audioDuration - 61) < 0.04);
+  }
+  const middle = frameHashes(result.outputs[1]);
+  assert.equal(middle[0], middle[869]);
+  assert.notEqual(middle[869], middle[870]);
+  assert.equal(middle[870], middle.at(-1));
+  assert.equal((await split()).reused, 4);
+  await writeFile(result.outputs[2], "broken");
+  assert.equal((await split()).reused, 3);
+  assert.equal((await readdir(path.dirname(result.outputs[0]))).length, 5);
+  // A previous prefix-only run can be extended without encoding the four cuts again.
+  const series = await splitEditingSeries(source, files.slice(0, 3), 61, 4, quiet, quiet);
+  assert.equal(series.reused, 4);
+  const tail = await series.background!;
+  assert.equal(tail.outputs.length, 1);
+  const last = await probeVideo(tail.outputs[0]);
+  assert.equal(last.duration, 26);
+  assert.equal(last.frames, 780);
+  assert.ok(Math.abs(last.audioDuration - 26) < 0.04);
+});
+
+test("studio can resume migration from old full cuts without touching later episodes", async t => {
+  const { source } = await fixture(t);
+  const files = [{ index: 1, file: episode(source, 1) }];
+  color(files[0].file, 10);
+  const old = await splitForEditing(source, files, 2, quiet, 1);
+  const last = await readFile(old.outputs[4]);
+  await assert.rejects(splitEditingPrefix(source, files, 2, 4, message => {
+    if (message.startsWith("切片完成 1/")) throw new Error("stop");
+  }, 1), /stop/);
+  const result = await splitEditingPrefix(source, files, 2, 4, quiet);
+  assert.equal(result.reused, 1);
+  assert.deepEqual(result.outputs, old.outputs.slice(0, 4));
+  assert.deepEqual(await readFile(old.outputs[4]), last);
+});
+
+test("studio bounds packet scans when a long source has no stream duration", async t => {
+  const { source } = await fixture(t);
+  const file = path.join(source, "第1集.mkv");
+  color(file, 20);
+  const prefix = await probeVideo(file, 8);
+  assert.ok(prefix.duration >= 8 && prefix.duration < 11);
+  assert.equal((await probeVideo(file)).duration, 20);
+  const result = await splitEditingPrefix(source, [{ index: 1, file }], 2, 4, quiet);
+  assert.equal((await probeVideo(result.outputs[3])).frames, 50);
+});
+
+test("studio releases four cuts before later files are read and resumes the independent tail", async t => {
+  const { source } = await fixture(t);
+  const files = [1, 2].map(index => ({ index, file: episode(source, index) }));
+  color(files[0].file, 9, "red");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const start = (report = async (_: string) => {}) => splitEditingSeries(source, files, 2, 4, quiet, report);
+  const first = await start(() => gate);
+  assert.equal(first.outputs.length, 4);
+  try {
+    await assert.rejects(start(), /已有视频任务/);
+    for (const file of first.outputs) await access(file);
+    color(files[1].file, 4, "blue");
+  } finally {
+    release();
+  }
+  const tail = await first.background!;
+  assert.deepEqual(tail.outputs, [5, 6, 7].map(i => episode(path.join(source, "split-2s"), i)));
+  assert.deepEqual(await Promise.all(tail.outputs.map(async file => (await probeVideo(file)).frames)), [50, 50, 25]);
+  const join = frameHashes(tail.outputs[0]);
+  assert.notEqual(join[24], join[25]);
+  const again = await start();
+  assert.equal(again.reused, 4);
+  assert.equal((await again.background!).reused, 3);
+  await writeFile(tail.outputs[1], "broken");
+  assert.equal((await (await start()).background!).reused, 2);
+  await rm(files[1].file);
+  color(files[1].file, 4, "green");
+  const changed = await start();
+  assert.equal(changed.reused, 4);
+  assert.equal((await changed.background!).reused, 0);
+});
+
+test("background cuts include the unscanned end of a single long file", async t => {
+  const { source } = await fixture(t);
+  const file = path.join(source, "第1集.mkv");
+  color(file, 12);
+  const series = await splitEditingSeries(source, [{ index: 1, file }], 2, 4, quiet, quiet);
+  assert.equal((await series.background!).outputs.length, 2);
+});
+
+test("studio validates only the required prefix, including short and mixed tracks", async t => {
+  const { source } = await fixture(t);
+  const files = [1, 2].map(index => ({ index, file: episode(source, index) }));
+  color(files[0].file, 3, "red", "96x128", 25);
+  color(files[1].file, 6, "blue", "128x160", 30, 6);
+  await assert.rejects(splitEditingPrefix(source, files, 61, 4, quiet), /244/);
+  await assert.rejects(splitEditingPrefix(source, [...files, files[0]], 2, 4, quiet), /多个视频/);
+  const result = await splitEditingPrefix(source, files, 2, 4, quiet);
+  for (const file of result.outputs) {
+    const info = await probeVideo(file);
+    assert.equal(info.frames, 50);
+    assert.ok(info.hasAudio);
+  }
+});
+
+test("61 second editing cuts keep the total frame count at fractional fps", async t => {
+  const { source } = await fixture(t);
+  const episodes = [1, 2].map(index => ({ index, file: episode(source, index) }));
+  for (const { file } of episodes)
+    ffmpeg(["-f", "lavfi", "-i", "color=s=96x96:r=30000/1001:d=64", "-c:v", "libx264", file]);
+  const { outputs } = await splitForEditing(source, episodes, 61, quiet, 2);
+  const dir = path.join(source, "split-61s");
+  assert.deepEqual(outputs, [1, 2, 3].map(index => episode(dir, index)));
+  assert.deepEqual((await readdir(dir, { withFileTypes: true })).filter(entry => entry.isDirectory()), []);
+  const frames = await Promise.all(outputs.map(async file => (await probeVideo(file)).frames));
+  assert.equal(frames.length, 3);
+  const inputs = await Promise.all(episodes.map(async ({ file }) => (await probeVideo(file)).frames));
+  assert.equal(frames.reduce((a, b) => a + b), inputs.reduce((a, b) => a + b));
+  assert.equal(frames[0], Math.round(61 * 30000 / 1001));
+});
+
+test("flat editing output protects existing files without receipts", async t => {
+  const { source } = await fixture(t);
+  const dir = path.join(source, "split-61s");
+  await mkdir(dir);
+  await writeFile(episode(dir), "user video");
+  color(episode(source), 1);
+  await assert.rejects(splitForEditing(source, [{ index: 1, file: episode(source) }], 61, quiet), /同名文件/);
+  assert.equal(await readFile(episode(dir), "utf8"), "user video");
+});
+
+test("single input skips merge and removes temporary files even on interruption", async t => {
+  const { source } = await fixture(t);
+  const file = episode(source);
+  color(file, 4);
+  const split = (interrupt: boolean) => splitForEditing(source, [{ index: 1, file }], 2, message => {
+    assert.notEqual(message, "正在合并视频");
+    if (interrupt && message.startsWith("正在切片 1/")) throw new Error("stop");
+  }, 1);
+  const { outputs } = await split(false);
+  const cache = path.join(path.dirname(outputs[0]), ".video-separation-cache");
+  await rm(outputs[0]);
+  await assert.rejects(split(true), /stop/);
+  await assert.rejects(access(cache), { code: "ENOENT" });
+  assert.equal((await split(false)).reused, 2);
+  await mkdir(cache);
+  await writeFile(path.join(cache, "merged.mp4"), "old");
+  await writeFile(path.join(cache, "keep.txt"), "user file");
+  await split(false);
+  await assert.rejects(access(path.join(cache, "merged.mp4")), { code: "ENOENT" });
+  assert.equal(await readFile(path.join(cache, "keep.txt"), "utf8"), "user file");
+  await access(file);
+});
+
+test("parallel normalization preserves the source order across mixed sizes", async t => {
+  const { source } = await fixture(t);
+  const episodes = [1, 2, 3, 4].map(index => ({ index, file: episode(source, index) }));
+  for (const { index, file } of episodes)
+    color(file, 1, index < 3 ? "red" : "blue", index % 2 ? "240x320" : "120x160");
+  const messages: string[] = [];
+  const { outputs } = await splitForEditing(source, episodes, 4, m => { messages.push(m); }, 4);
+  assert.equal(outputs.length, 1);
+  assert.ok(messages.some(m => m.includes("4 路") && m.includes("合并")));
+  const frames = frameHashes(outputs[0]);
+  assert.equal(frames.length, 100);
+  assert.equal(frames[0], frames[49]);
+  assert.notEqual(frames[49], frames[50]);
+  assert.equal(frames[50], frames[99]);
+});
+
+test("editing merges before parallel cuts, keeps remainder and reuses verified segments", async t => {
+  const { source } = await fixture(t);
+  const episodes = [1, 2].map(index => ({ index, file: episode(source, index) }));
+  color(episodes[0].file, 3, "red");
+  color(episodes[1].file, 6, "blue");
+  const messages: string[] = [];
+  const split = () => splitForEditing(source, episodes, 2, message => { messages.push(message); }, 3);
+  const first = await split();
+  const cache = path.join(path.dirname(first.outputs[0]), ".video-separation-cache");
+  await assert.rejects(access(cache), { code: "ENOENT" });
+  assert.ok(messages.includes("正在合并视频"));
+  assert.deepEqual(await Promise.all(first.outputs.map(async file => (await probeVideo(file)).duration)),
+    [2, 2, 2, 2, 1]);
+  const middle = frameHashes(first.outputs[1]);
+  assert.equal(middle.length, 50);
+  assert.equal(middle[24], middle[0]);
+  assert.notEqual(middle[24], middle[25]);
+  assert.equal(middle[25], middle[49]);
+  messages.length = 0;
+  assert.equal((await split()).reused, 5);
+  assert.ok(!messages.includes("正在合并视频"));
+  await assert.rejects(access(cache), { code: "ENOENT" });
+  await writeFile(first.outputs[1], "damaged");
+  assert.equal((await split()).reused, 4);
+  await assert.rejects(access(cache), { code: "ENOENT" });
+  assert.deepEqual(frameHashes(first.outputs[1]), middle);
+});
 
 function highBitrate(file: string, picture: string, duration: number, gop: number, frequency = 440, bFrames = 3) {
   ffmpeg(["-f", "lavfi", "-i", picture, "-f", "lavfi", "-i", `sine=frequency=${frequency}:duration=${duration}:sample_rate=48000`,

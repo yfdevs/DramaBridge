@@ -3,6 +3,9 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { runCollectionBatch } from "@/platforms/shared/collection-batch";
+import { Checkbox } from "@/components/ui/checkbox";
+import { OverflowText } from "@/components/ui/overflow-text";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
@@ -17,13 +20,35 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkspaceActions } from "@/components/workspace-toolbar";
 import type { PlatformId, PlatformNavigationItem } from "@/config/navigation";
-import { collectionAccounts, type CollectionAccount } from "@/platforms/shared/collection-accounts";
+import { collectionAccounts, supportsPlaybackDays, type PlaybackDays, type CollectionAccount } from "@/platforms/shared/collection-accounts";
 import { collectKuaishouAccount } from "@/platforms/kuaishou-drama/service";
+import { collectIqiyiAccount, exportIqiyiCollection } from "@/platforms/iqiyi-drama/service";
+import { collectDouyinAccount } from "@/platforms/douyin-drama/service";
+import { collectQqAccount } from "@/platforms/qq-drama/service";
+import { collectWeiboAccount } from "@/platforms/weibo-drama/service";
+import { collectHuolongAccount } from "@/platforms/tencent-huolong-drama/service";
+import { collectPinduoduoAccount } from "@/platforms/pinduoduo-drama/service";
+import { collectBaiduAccount } from "@/platforms/baidu-drama/service";
+import { collectTaobaoAccount } from "@/platforms/taobao-drama/service";
 import { collectionSchedule, collectionSchedules } from "@/platforms/shared/collection-schedules";
 import { managementTableClass } from "./management-layout";
 import { ManagementTableSkeleton } from "./management-skeleton";
 import { LoginStatus } from "./collection-login-status";
 import { useCollectionLoginStates } from "./use-collection-login-states";
+
+function collector(platform: PlatformId) {
+  switch (platform) {
+    case "douyin-drama": return { run: collectDouyinAccount, hint: "采集漫剧列表、抖音当前累计和两端区间新增播放量。红果逐部查询，可能需要几分钟" };
+    case "qq-drama": return { run: collectQqAccount, hint: "采集全部 QQ 漫剧和所选周期的有效播放量" };
+    case "weibo-drama": return { run: collectWeiboAccount, hint: "采集全部微博合集和数据中心的分剧播放量，包含所有发布账号" };
+    case "tencent-huolong-drama": return { run: collectHuolongAccount, hint: "采集全部专辑及专辑播放量，自动等待站内信导出通知，可能需要几分钟" };
+    case "taobao-drama": return { run: collectTaobaoAccount, hint: "登录后可手动采集合集列表和所选周期的合集内容查看次数" };
+    case "pinduoduo-drama": return { run: collectPinduoduoAccount, hint: "按签约主播采集短剧列表，按机构采集累计有效播放量，上架情况由后端判断" };
+    case "baidu-drama": return { run: collectBaiduAccount, hint: "登录后可手动采集短剧列表和免费漫剧累计获利播放量" };
+    case "iqiyi-drama": return { run: collectIqiyiAccount, hint: "登录后可手动采集漫剧列表和累计播放量" };
+    case "kuaishou-drama": return { run: collectKuaishouAccount, hint: "登录后可手动采集短剧列表和所选周期的播放量" };
+  }
+}
 
 function accountIdHint(platform: PlatformId) {
   switch (platform) {
@@ -39,6 +64,8 @@ type AccountActionsProps = {
   onChange: (accounts: CollectionAccount[]) => void;
 };
 
+const customSchedule = { label: "自定义", detail: "自定义", cron: "0 0 * * *" };
+
 function AccountDialog({ platform, account, disabled, onChange }: AccountActionsProps & {
   account?: CollectionAccount;
   disabled?: boolean;
@@ -48,11 +75,14 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
   const [accountName, setAccountName] = useState("");
   const nameInput = useRef<HTMLInputElement>(null);
   const [schedule, setSchedule] = useState(collectionSchedules[0]);
-  const existingSchedule = account && collectionSchedule(account.cron, account.intervalDays);
+  const [playbackDays, setPlaybackDays] = useState<PlaybackDays>(7);
+  const [expression, setExpression] = useState(customSchedule.cron);
+  const custom = schedule.label === customSchedule.label;
+  const existingSchedule = account?.customCron ? customSchedule : account && collectionSchedule(account.cron, account.intervalDays);
   const legacySchedule = account && !existingSchedule
     ? { label: "原频率", detail: "原频率", cron: account.cron }
     : undefined;
-  const schedules = legacySchedule ? [...collectionSchedules, legacySchedule] : collectionSchedules;
+  const schedules = [...collectionSchedules, customSchedule, ...(legacySchedule ? [legacySchedule] : [])];
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const canSave = !saving && Boolean(accountId.trim() && accountName.trim());
@@ -63,7 +93,11 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
     setSaving(true);
     setError("");
     try {
-      const settings = { accountName, cron: schedule.cron, intervalDays: schedule.intervalDays };
+      const settings = {
+        accountName,
+        ...(custom ? { cron: expression, customCron: true as const } : { cron: schedule.cron, intervalDays: schedule.intervalDays }),
+        ...(supportsPlaybackDays(platform.id) ? { playbackDays } : {}),
+      };
       onChange(account
         ? await collectionAccounts.update(platform.id, account.accountId, settings)
         : await collectionAccounts.add(platform.id, { accountId, ...settings }));
@@ -81,6 +115,8 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
       if (next) {
         setAccountId(account?.accountId ?? "");
         setAccountName(account?.accountName ?? "");
+        setPlaybackDays(account?.playbackDays ?? 7);
+        setExpression(account?.customCron && account.cron ? account.cron : customSchedule.cron);
         setSchedule(existingSchedule ?? legacySchedule ?? collectionSchedules[0]);
         setError("");
       }
@@ -90,7 +126,7 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
         ? <DialogTrigger render={<Button size="xs" variant="outline" disabled={disabled} />}>编辑</DialogTrigger>
         : <DialogTrigger render={<Button size="sm" className="min-w-14" />}>添加</DialogTrigger>}
       {/* Transforms would anchor the app's fixed notifications over the save button. */}
-      <DialogContent className="inset-0 m-auto h-fit translate-none sm:max-w-md" showCloseButton={!saving}
+      <DialogContent className="inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] overflow-y-auto translate-none sm:max-w-md" showCloseButton={!saving}
         initialFocus={account ? nameInput : undefined}>
         <DialogHeader>
           <DialogTitle>{account ? "编辑采集账号" : "添加采集账号"}</DialogTitle>
@@ -119,6 +155,23 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
               value={accountName} onChange={event => { setAccountName(event.target.value); setError(""); }}
             />
           </Field>
+          {supportsPlaybackDays(platform.id) && (
+            <fieldset className="grid gap-2">
+              <legend className="mb-2 text-sm font-medium">播放量统计周期</legend>
+              <RadioGroup aria-label="播放量统计周期" disabled={saving} className="flex gap-6"
+                value={String(playbackDays)} onValueChange={value => setPlaybackDays(value === "1" ? 1 : 7)}>
+                <label className="flex cursor-pointer items-center gap-2 text-sm"><RadioGroupItem value="7" />近 7 天</label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm"><RadioGroupItem value="1" />昨天</label>
+              </RadioGroup>
+              <p className="text-xs text-muted-foreground">
+                {platform.id === "douyin-drama"
+                  ? "两端新增播放量截至共同最新完整日，可能早于昨天。抖音累计播放量不受影响。"
+                  : platform.id === "taobao-drama"
+                    ? "淘宝若尚未更新到昨天，以最新完整数据日为准。"
+                    : "按北京时间统计，近 7 天包含昨天，不含今天。"}
+              </p>
+            </fieldset>
+          )}
           <fieldset className="grid gap-2">
             <legend className="mb-2 text-sm font-medium">采集频率</legend>
             <RadioGroup
@@ -138,14 +191,25 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
                 </label>
               ))}
             </RadioGroup>
+            {custom && (
+              <Field>
+                <FieldLabel htmlFor="collection-cron">Cron 表达式</FieldLabel>
+                <Input id="collection-cron" required maxLength={128} spellCheck={false} disabled={saving}
+                  className="font-mono" value={expression} aria-describedby="collection-cron-hint"
+                  onChange={event => { setExpression(event.target.value); setError(""); }} />
+                <FieldDescription id="collection-cron-hint" className="text-xs">
+                  按分、时、日、月、星期填写。例如 <code>0 0 * * *</code> 表示每天零点。
+                </FieldDescription>
+              </Field>
+            )}
             <p aria-live="polite" className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {schedule.cron ? (
                 <>
                   <span>{schedule.intervalDays && (account?.anchorDate ? `从 ${account.anchorDate} 起` : "从保存日起")}{schedule.detail}</span>
-                  <span>Cron <code className="select-text">{schedule.cron}</code></span>
-                  <span>{platform.id === "kuaishou-drama" && schedule !== legacySchedule ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
+                  {!custom && <span>Cron <code className="select-text">{schedule.cron}</code></span>}
+                  <span>{collector(platform.id) && schedule.label !== "原频率" ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
                 </>
-              ) : platform.id === "kuaishou-drama" ? "登录后可手动采集短剧列表和近 7 个完整自然日的播放量" : "仅保存账号，手动采集暂未开放"}
+              ) : collector(platform.id)?.hint ?? "仅保存账号，手动采集暂未开放"}
             </p>
           </fieldset>
           {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
@@ -159,46 +223,22 @@ function AccountDialog({ platform, account, disabled, onChange }: AccountActions
   );
 }
 
-function CollectionActions({ platform, account, onChange, onLogin }: AccountActionsProps & {
-  account: CollectionAccount;
-  onLogin: () => void;
+function DeleteAccounts({ platform, targets, batch, disabled, onChange }: AccountActionsProps & {
+  targets: CollectionAccount[];
+  batch?: boolean;
+  disabled: boolean;
 }) {
-  const [opening, setOpening] = useState(false);
-  const [collecting, setCollecting] = useState(false);
-  const collect = async () => {
-    setCollecting(true);
-    try {
-      const result = await collectKuaishouAccount(account.accountId);
-      toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部短剧`, {
-        description: `${result.startDate} 至 ${result.endDate} 共播放 ${result.playCount} 次`,
-      });
-    } catch (cause) {
-      toast.error("快手采集失败", { description: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      setCollecting(false);
-    }
-  };
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-  const login = async () => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      await collectionAccounts.login(platform.id, account.accountId);
-      onLogin();
-    } catch (cause) {
-      toast.error("无法打开登录窗口", { description: cause instanceof Error ? cause.message : String(cause) });
-    } finally {
-      setOpening(false);
-    }
-  };
   const remove = async () => {
     if (deleting) return;
     setDeleting(true);
     setDeleteError("");
     try {
-      onChange(await collectionAccounts.delete(platform.id, account.accountId));
+      onChange(batch
+        ? await collectionAccounts.deleteMany(platform.id, targets.map(item => item.accountId))
+        : await collectionAccounts.delete(platform.id, targets[0].accountId));
       setConfirmDelete(false);
     } catch (cause) {
       setDeleteError(cause instanceof Error ? cause.message : "删除失败，请重试");
@@ -208,56 +248,164 @@ function CollectionActions({ platform, account, onChange, onLogin }: AccountActi
   };
 
   return (
-    <div className="flex items-center gap-1.5">
-      {platform.id === "kuaishou-drama" ? (
-        <Button size="xs" variant="outline" disabled={collecting} onClick={() => void collect()}>
-          {collecting ? "采集中…" : "手动采集"}
-        </Button>
-      ) : <Tooltip>
-        <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
-          <Button size="xs" variant="outline" disabled>手动采集</Button>
-        </TooltipTrigger>
-        <TooltipContent>手动采集暂未开放</TooltipContent>
-      </Tooltip>}
-      <Button size="xs" variant="outline" disabled={opening || collecting} onClick={() => void login()}>
-        {opening ? "打开中…" : "登录"}
-      </Button>
-      <AccountDialog platform={platform} account={account} disabled={opening || collecting} onChange={onChange} />
-      <AlertDialog open={confirmDelete} onOpenChange={next => {
-        if (deleting) return;
-        setDeleteError("");
-        setConfirmDelete(next);
-      }}>
-        <AlertDialogTrigger render={<Button size="xs" variant="destructive" disabled={opening || collecting} />}>删除</AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>删除采集账号？</AlertDialogTitle>
-            <AlertDialogDescription>
-              <span className="mb-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                <span className="max-w-full break-all font-medium text-foreground">{platform.title} · {account.accountName}</span>
-                <span className="max-w-full break-all text-xs tabular-nums">ID {account.accountId}</span>
-              </span>
-              仅从采集列表中移除，实例账号和登录状态会保留。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" disabled={deleting} onClick={() => void remove()}>
-              {deleting ? "删除中…" : "确认删除"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    <AlertDialog open={confirmDelete} onOpenChange={next => {
+      if (deleting) return;
+      setDeleteError("");
+      setConfirmDelete(next);
+    }}>
+      <AlertDialogTrigger render={<Button size={batch ? "sm" : "xs"} variant="destructive" disabled={disabled} />}>
+        {batch ? "批量删除" : "删除"}
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{batch ? `删除所选的 ${targets.length} 个采集账号？` : "删除采集账号？"}</AlertDialogTitle>
+          <AlertDialogDescription>
+            <span className="mb-2 block max-h-[40vh] overflow-y-auto">
+              {targets.map(account => (
+                <span key={account.accountId} className="flex flex-wrap items-baseline gap-x-2 py-0.5">
+                  <span className="break-all font-medium text-foreground">{platform.title} · {account.accountName}</span>
+                  <span className="break-all text-xs tabular-nums">ID {account.accountId}</span>
+                </span>
+              ))}
+            </span>
+            仅从采集列表中移除，实例账号和登录状态会保留。
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" disabled={deleting} onClick={() => void remove()}>
+            {deleting ? "删除中…" : "确认删除"}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
 export function CollectionAccountsPage({ platform }: { platform: PlatformNavigationItem }) {
+  const hasPeriod = supportsPlaybackDays(platform.id);
   const [accounts, setAccounts] = useState<CollectionAccount[]>();
   const login = useCollectionLoginStates(platform.id, accounts);
+  const [selected, setSelected] = useState(new Set<string>());
+  const [activity, updateActivity] = useState(new Map<string, string>());
+  const [batchProgress, setBatchProgress] = useState("");
+  const targets = accounts?.filter(item => selected.has(item.accountId)) ?? [];
+  const allSelected = targets.length > 0 && targets.length === accounts?.length;
+  const busy = Boolean(batchProgress) || targets.some(item => activity.has(item.accountId) || login.progress.has(item.accountId));
+  const setActivity = (id: string, value?: string) => {
+    updateActivity(previous => {
+      const next = new Map(previous);
+      if (value) next.set(id, value);
+      else next.delete(id);
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (accounts) setSelected(previous => new Set(accounts.filter(item => previous.has(item.accountId)).map(item => item.accountId)));
+  }, [accounts]);
+
+  const openLogin = async (account: CollectionAccount) => {
+    setActivity(account.accountId, "opening");
+    try {
+      await collectionAccounts.login(platform.id, account.accountId);
+      login.opened(account.accountId);
+    } catch (cause) {
+      toast.error("无法打开登录窗口", { description: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setActivity(account.accountId);
+    }
+  };
+  const exportJson = async ({ accountId }: CollectionAccount) => {
+    setActivity(accountId, "exporting");
+    try {
+      const result = await exportIqiyiCollection(accountId);
+      if (result) toast.success(`已导出 ${result.dramaCount} 部漫剧和 ${result.playbackCount} 条播放量记录`, {
+        description: result.filePath,
+      });
+    } catch (cause) {
+      toast.error("导出 JSON 失败", { description: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setActivity(accountId);
+    }
+  };
+  const collection = collector(platform.id);
+  const collect = async (account: CollectionAccount, batch = false) => {
+    if (!collection) return false;
+    setActivity(account.accountId, "检测中…");
+    try {
+      const result = await collection.run(account.accountId);
+      if (batch) return true;
+      const range = "startDate" in result
+        ? result.startDate === result.endDate ? result.endDate : `${result.startDate} 至 ${result.endDate}`
+        : "";
+      if ("seriesCount" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.seriesCount} 部微博合集`, {
+          description: `截至 ${result.asOfDate}，已导入 ${result.playbackCount} 条分剧播放量记录`,
+        });
+      } else if ("albumCount" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.albumCount} 个专辑和 ${result.playbackCount} 条播放量记录`);
+      } else if ("onlineCount" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 个合集，其中 ${result.onlineCount} 个已上架`, {
+          description: `${range}，已导入 ${result.playbackCount} 条合集详情`,
+        });
+      } else if ("platform" in result && result.platform === "douyin-drama") {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部漫剧`, {
+          description: `抖音 ${result.douyinCount} 条，红果 ${result.hongguoCount} 条。新增统计区间为 ${range}`,
+        });
+      } else if ("platform" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部 QQ 漫剧`, {
+          description: `${range}，已导入 ${result.playbackCount} 条有效播放量记录`,
+        });
+      } else if ("collectedOn" in result && "creatorCount" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.creatorCount} 位主播的 ${result.dramaCount} 部短剧`, {
+          description: `已导入 ${result.playbackCount} 条累计有效播放量记录`,
+        });
+      } else if ("collectedOn" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部短剧`, {
+          description: `已导入 ${result.playbackCount} 条漫剧累计获利播放量记录`,
+        });
+      } else if ("asOfDate" in result) {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 个漫剧项目`, {
+          description: `截至 ${result.asOfDate}，已导入 ${result.playbackCount} 条累计播放量记录`,
+        });
+      } else {
+        toast.success(`${account.accountName} 已导入 ${result.dramaCount} 部短剧`, {
+          description: `${range} 共播放 ${result.playCount} 次`,
+        });
+      }
+      return true;
+    } catch (cause) {
+      toast.error(`${platform.title} · ${account.accountName} 采集失败`, { description: cause instanceof Error ? cause.message : String(cause) });
+      return false;
+    } finally {
+      setActivity(account.accountId);
+    }
+  };
+
+  const collectSelected = async () => {
+    if (!collection || busy || !targets.length) return;
+    const failed = new Set<string>();
+    let finished = 0;
+    setBatchProgress(`已完成 0/${targets.length}`);
+    await runCollectionBatch(targets, async account => {
+      if (!await collect(account, true)) failed.add(account.accountId);
+      setBatchProgress(`已完成 ${++finished}/${targets.length}`);
+    });
+    setSelected(failed);
+    setBatchProgress("");
+    if (failed.size) {
+      toast.warning(`采集成功 ${targets.length - failed.size} 个，失败 ${failed.size} 个`, {
+        description: "失败的账号已保留勾选，可重新采集。",
+      });
+    } else {
+      toast.success(`已完成 ${targets.length} 个账号的采集`);
+    }
+  };
+
   const [loadError, setLoadError] = useState("");
   const [attempt, setAttempt] = useState(0);
+  useEffect(() => collectionAccounts.onChange(platform.id, () => setAttempt(value => value + 1)), [platform.id]);
   useEffect(() => {
     let disposed = false;
     setLoadError("");
@@ -273,58 +421,121 @@ export function CollectionAccountsPage({ platform }: { platform: PlatformNavigat
     <main className={`${managementTableClass} h-full`} aria-label={`${platform.title}采集账号`}>
       <WorkspaceActions label="采集账号操作">
         {accounts && <>
-          <span className="text-xs tabular-nums text-muted-foreground">共 {accounts.length} 个账号</span>
+          {targets.length > 0 && !loadError && <>
+            <span role="status" className="text-xs tabular-nums">已选 {targets.length} 个</span>
+            {collection && <Button size="sm" disabled={busy} onClick={() => void collectSelected()}>
+              {batchProgress || "批量手动采集"}
+            </Button>}
+            <DeleteAccounts platform={platform} batch targets={targets} disabled={busy} onChange={setAccounts} />
+            <Button size="sm" variant="ghost" disabled={Boolean(batchProgress)} onClick={() => setSelected(new Set())}>取消选择</Button>
+          </>}
+          {collection && !targets.length && (
+            <Button size="sm" variant="outline" title="打开最近三天的采集请求 JSON 和 cURL"
+              onClick={() => void collectionAccounts.openReports(platform.id).catch(error =>
+                toast.error("无法打开采集请求目录", { description: String(error) }))}>
+              上报记录
+            </Button>
+          )}
           <AccountDialog platform={platform} onChange={setAccounts} />
         </>}
       </WorkspaceActions>
-      <Table aria-label="采集账号列表" className="min-w-[760px] table-fixed" stickyActions>
+      <Table aria-label="采集账号列表" className={hasPeriod || platform.id === "iqiyi-drama" ? "min-w-[860px] table-fixed" : "min-w-[760px] table-fixed"} stickyActions>
         <TableHeader>
           <TableRow>
-            <TableHead>账号 ID</TableHead>
+            <TableHead>
+              <div className="flex items-center gap-3">
+                <Checkbox aria-label="全选采集账号" checked={allSelected}
+                  indeterminate={targets.length > 0 && !allSelected}
+                  disabled={!accounts?.length || Boolean(batchProgress || loadError)}
+                  onCheckedChange={() => setSelected(new Set(allSelected ? [] : accounts?.map(item => item.accountId)))} />
+                账号 ID
+              </div>
+            </TableHead>
             <TableHead>账号名称</TableHead>
             <TableHead className="w-36">采集频率</TableHead>
+            {hasPeriod && <TableHead className="w-24">统计周期</TableHead>}
             <TableHead className="w-28">登录状态</TableHead>
-            <TableHead className="w-64">操作</TableHead>
+            <TableHead className={platform.id === "iqiyi-drama" ? "w-88" : platform.id === "qq-drama" ? "w-72" : "w-64"}>操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {loadError ? (
             <TableRow>
-              <TableCell colSpan={5}>
+              <TableCell colSpan={hasPeriod ? 6 : 5}>
                 <StateView variant="error" title="读取采集账号失败" description={loadError}
                   action={<Button size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>重试</Button>} />
               </TableCell>
             </TableRow>
           ) : !accounts ? (
-            <ManagementTableSkeleton columns={["w-28", "w-24", "w-24", "w-16", "w-48"]} />
+            <ManagementTableSkeleton columns={["w-28", "w-24", "w-24", ...(hasPeriod ? ["w-16"] : []), "w-16", "w-48"]} />
           ) : !accounts.length ? (
             <TableRow>
-              <TableCell colSpan={5}><StateView variant="account" title="暂无采集账号" /></TableCell>
+              <TableCell colSpan={hasPeriod ? 6 : 5}><StateView variant="account" title="暂无采集账号" /></TableCell>
             </TableRow>
-          ) : accounts.map(account => (
-            <TableRow key={account.accountId}>
-              <TableCell className="truncate select-text tabular-nums">{account.accountId}</TableCell>
-              <TableCell className="truncate select-text">{account.accountName}</TableCell>
-              <TableCell>
-                {account.cron ? (
-                  <Tooltip>
-                    <TooltipTrigger render={<span className="cursor-help" tabIndex={0} />}>
-                      {collectionSchedule(account.cron, account.intervalDays)?.detail ?? account.cron}
-                    </TooltipTrigger>
-                    <TooltipContent className="flex-wrap">
-                      {account.intervalDays && <span>从 {account.anchorDate} 起每 {account.intervalDays} 天</span>}
-                      <span>Cron <code>{account.cron}</code>，{platform.id === "kuaishou-drama" && collectionSchedule(account.cron, account.intervalDays) ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
-                    </TooltipContent>
-                  </Tooltip>
-                ) : "仅手动"}
-              </TableCell>
-              <TableCell><LoginStatus state={login.states.get(account.accountId)} /></TableCell>
-              <TableCell>
-                <CollectionActions platform={platform} account={account} onChange={setAccounts}
-                  onLogin={() => login.opened(account.accountId)} />
-              </TableCell>
-            </TableRow>
-          ))}
+          ) : accounts.map(account => {
+            const checked = selected.has(account.accountId);
+            const local = activity.get(account.accountId);
+            const progress = local === "exporting" || local === "opening" ? local : login.progress.get(account.accountId) ?? local;
+            const opening = progress === "opening";
+            const disabled = Boolean(progress || (checked && batchProgress));
+            return (
+              <TableRow key={account.accountId} data-state={checked ? "selected" : undefined}>
+                <TableCell>
+                  <div className="flex items-center gap-3">
+                    <Checkbox aria-label={`选择账号 ${account.accountName} ${account.accountId}`}
+                      checked={checked} disabled={Boolean(batchProgress)}
+                      onCheckedChange={value => {
+                        const next = new Set(selected);
+                        if (value) next.add(account.accountId);
+                        else next.delete(account.accountId);
+                        setSelected(next);
+                      }} />
+                    <OverflowText className="min-w-0 truncate select-text tabular-nums">{account.accountId}</OverflowText>
+                  </div>
+                </TableCell>
+                <TableCell className="truncate select-text">{account.accountName}</TableCell>
+                <TableCell>
+                  {account.cron ? (
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="cursor-help" tabIndex={0} />}>
+                        {collectionSchedule(account.cron, account.intervalDays)?.detail ?? (account.cron === "0 0 * * *" ? "每天 00:00" : account.cron)}
+                      </TooltipTrigger>
+                      <TooltipContent className="flex-wrap">
+                        {account.intervalDays && <span>从 {account.anchorDate} 起每 {account.intervalDays} 天</span>}
+                        <span>Cron <code>{account.cron}</code>，{collector(platform.id) && (account.customCron || collectionSchedule(account.cron, account.intervalDays)) ? "应用运行时按本机时间执行" : "暂不自动执行"}</span>
+                      </TooltipContent>
+                    </Tooltip>
+                  ) : "仅手动"}
+                </TableCell>
+                {hasPeriod && <TableCell>{account.playbackDays === 1 ? "昨天" : "近 7 天"}</TableCell>}
+                <TableCell><LoginStatus state={login.states.get(account.accountId)} /></TableCell>
+                <TableCell>
+                  <div className="flex items-center gap-1.5">
+                    {collection ? (
+                      <Button size="xs" variant="outline" disabled={disabled} onClick={() => void collect(account)}>
+                        {progress && !opening && progress !== "exporting" ? progress : "手动采集"}
+                      </Button>
+                    ) : <Tooltip>
+                      <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
+                        <Button size="xs" variant="outline" disabled>手动采集</Button>
+                      </TooltipTrigger>
+                      <TooltipContent>手动采集暂未开放</TooltipContent>
+                    </Tooltip>}
+                    {platform.id === "iqiyi-drama" && (
+                      <Button size="xs" variant="outline" disabled={disabled} onClick={() => void exportJson(account)}>
+                        {progress === "exporting" ? "导出中…" : "导出 JSON"}
+                      </Button>
+                    )}
+                    <Button size="xs" variant="outline" disabled={disabled} onClick={() => void openLogin(account)}>
+                      {opening ? "打开中…" : "登录"}
+                    </Button>
+                    <AccountDialog platform={platform} account={account} disabled={disabled} onChange={setAccounts} />
+                    <DeleteAccounts platform={platform} targets={[account]} disabled={disabled} onChange={setAccounts} />
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </main>

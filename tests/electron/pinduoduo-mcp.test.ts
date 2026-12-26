@@ -5,10 +5,26 @@ import { createPddTools } from "../../electron/platforms/pinduoduo-drama/mcp";
 
 test("PDD limits writes to explicit, validated episode requests and tracks jobs across requests", async (t) => {
   const calls: unknown[] = [];
+  let cover = {};
+  let running = false;
+  let holdAccounts: Promise<void> | undefined;
+  let notifyAccounts!: () => void;
+  const accountsStarted = new Promise<void>(resolve => { notifyAccounts = resolve; });
   const server = await startMcpServer(
     [
       createPddTools(async (request) => {
         calls.push(request);
+        if (request.action === "accounts") {
+          notifyAccounts();
+          await holdAccounts;
+        }
+        if (request.action === "worker_start") running = true;
+        if (request.action === "worker_stop") running = false;
+        if (request.action.startsWith("worker_")) return { running };
+        if (request.action === "history") return { rows: [{ accountKey: "a".repeat(64), uid: "12",
+          topic: "23", title: "样本", episodes: [{ stage: "replaced" }], ...cover }] };
+        if (request.action === "audit_catalog") return { uid: "12", pages: 1, total: 1, checkedAt: "2026-12-23",
+          rows: [{ topic: "23", title: "样本", count: 1, auditStatus: 1 }] };
         if (request.action === "handoff") return { handedOff: true, stage: "pending_upload" };
         return { stage: "accepted", newId: "94" };
       }),
@@ -36,6 +52,61 @@ test("PDD limits writes to explicit, validated episode requests and tracks jobs 
   };
   const input = { uid: "12", accountKey: "a".repeat(64), topic: "23", feedId: "32", position: 1 };
   const tools = (await call("", {})).tools;
+  for (const name of ["audit_report", "repair_diagnosis", "review_drama", "repair_service_status",
+    "start_repair_service", "stop_repair_service", "queue_rebuild", "list_upload_issues",
+    "inspect_publish_batch", "confirm_publish_batch", "retry_failed_upload", "inspect_bound_videos",
+    "inspect_repair_receipts", "confirm_repair_receipts"])
+    assert.ok(tools.some((tool: { name: string }) => tool.name === "pdd_" + name));
+  assert.equal((await call("pdd_audit_report", { scope: "catalog" })).isError, true);
+  for (const name of ["confirm_publish_batch", "retry_failed_upload", "confirm_repair_receipts"])
+    assert.equal((await call("pdd_" + name, { confirmed: false })).isError, true);
+  const audit = (await call("pdd_audit_report", { accountKey: input.accountKey })).structuredContent;
+  const report = (await call("pdd_job", { jobId: audit.jobId })).structuredContent;
+  assert.equal(report.state, "completed");
+  assert.equal(report.result.summary.decidedPassPercent, 100);
+  assert.equal(report.result.rows[0].topic, "23");
+  assert.deepEqual(calls.splice(0), [{ action: "history" },
+    { action: "audit_catalog", accountKey: input.accountKey, uid: "12", topics: ["23"] }]);
+  assert.equal((await call("pdd_repair_diagnosis", {})).structuredContent.total, 0);
+  assert.deepEqual(calls.splice(0), [{ action: "history" }]);
+  const coverTarget = { accountKey: input.accountKey, uid: input.uid, topic: input.topic };
+  const expectedSha = "c".repeat(64);
+  cover = { coverIssue: "封面涉及违规信息；短剧审核未通过，请修改；短剧审核未通过，请修改：封面涉及违规信息",
+    coverCheckedAt: 2, coverRepair: { stage: "saved", updatedAt: 1, sha: expectedSha } };
+  const issues = (await call("pdd_list_cover_issues", coverTarget)).structuredContent;
+  assert.equal(issues.rows[0].expectedSha, expectedSha);
+  assert.equal(issues.rows[0].nextTool, "pdd_renew_drama_cover");
+  assert.equal((await call("pdd_repair_diagnosis", {})).structuredContent.rows[0].nextTool, "pdd_renew_drama_cover");
+  assert.equal((await call("pdd_renew_drama_cover", { ...coverTarget, expectedSha })).isError, true);
+  assert.deepEqual(calls.splice(0), [{ action: "history" }, { action: "history" }]);
+  const renew = { ...coverTarget, expectedSha, confirmed: true };
+  const coverJob = (await call("pdd_renew_drama_cover", renew)).structuredContent;
+  assert.equal((await call("pdd_job", { jobId: coverJob.jobId })).structuredContent.state, "completed");
+  assert.deepEqual(calls.splice(0), [{ action: "renew_cover", ...renew }]);
+  cover = {};
+  for (const action of ["start_repair_service", "stop_repair_service"])
+    assert.equal((await call("pdd_" + action, {})).isError, true);
+  assert.equal((await call("pdd_start_repair_service", { confirmed: true })).structuredContent.running, true);
+  assert.deepEqual(calls.splice(0), [{ action: "worker_start" }]);
+  let release!: () => void;
+  holdAccounts = new Promise<void>(resolve => { release = resolve; });
+  const accounts = call("pdd_accounts", {});
+  try {
+    await Promise.race([accountsStarted, accounts.then(() => assert.fail("expected pending account query"))]);
+    assert.equal((await call("pdd_repair_service_status", {})).structuredContent.running, true);
+    assert.equal((await call("pdd_stop_repair_service", { confirmed: true })).structuredContent.running, false);
+  } finally {
+    release();
+    await accounts;
+  }
+  assert.deepEqual(calls.splice(0), [{ action: "accounts" }, { action: "worker_status" }, { action: "worker_stop" }]);
+  const rebuild = { accountKey: input.accountKey, uid: input.uid, topic: input.topic,
+    batch: [{ position: 1, feedId: "32", sha: "a".repeat(64), declaration: 1 }] };
+  assert.equal((await call("pdd_queue_rebuild", { ...rebuild, confirmed: false })).isError, true);
+  assert.equal(calls.length, 0);
+  const queued = (await call("pdd_queue_rebuild", { ...rebuild, confirmed: true })).structuredContent;
+  assert.equal((await call("pdd_job", { jobId: queued.jobId })).structuredContent.state, "completed");
+  assert.deepEqual(calls.splice(0), [{ ...rebuild, confirmed: true, action: "queue_rebuild" }]);
   const prepare = tools.find((tool: { name: string }) => tool.name === "pdd_prepare_drama");
   assert.equal(prepare.inputSchema.properties.editPlan.maxLength, 2000);
   assert.match(prepare.inputSchema.properties.position.description, /作品名称/);

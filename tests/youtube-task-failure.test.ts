@@ -133,3 +133,26 @@ test("local material disks and Baidu cloud capacity keep separate task feedback"
   assert.match(cloud.title, /百度网盘云端空间不足/);
   assert.doesNotMatch(cloud.title + cloud.reason + cloud.action, /Google|YouTube|本地磁盘/);
 });
+
+test("legacy Demucs fast fail shows the native exit code and leaves other processes alone", () => {
+  const task = {status: "failed", progress: {stage: "separating", failure: {
+    code: "PROCESS_FAILED", exitCode: 1,
+    detail: "demucs 分离失败：Command ['python.exe', 'separation_worker.py'] returned non-zero exit status 3221226505.",
+  }}} as YoutubeTask;
+  const failure = youtubeTaskFailure(task)!;
+  assert.equal(failure.code, "DEMUCS_FAST_FAIL");
+  assert.equal(failure.exitCode, 3221226505);
+  assert.match(failure.reason, /0xC0000409/);
+  task.progress!.failure!.detail = "ffmpeg returned non-zero exit status 3221226505.";
+  assert.notEqual(youtubeTaskFailure(task)?.code, "DEMUCS_FAST_FAIL");
+});
+
+test("legacy Baidu extraction failure shows the archive and errno instead of the JS stack", () => {
+  const detail = "RuntimeError: 转存分享目录与扫描素材：Error: 网盘解压失败：十元饭堂关门以后-网盘资料.zip；errno=31189 \n    at a (<anonymous>:845:42)\n    at async <anonymous>:823:25";
+  const task = {status: "failed", progress: {stage: "downloading", failure: {code: "PROCESS_FAILED", detail}}} as YoutubeTask;
+  const failure = youtubeTaskFailure(task)!;
+  assert.equal(failure.code, "NETDISK_ARCHIVE_FAILED");
+  assert.equal(youtubeFailureObservation(failure), "网盘解压失败：十元饭堂关门以后-网盘资料.zip；errno=31189");
+  assert.equal(failure.detail, detail);
+  assert.match(youtubeFailureEvidence(detail), /errno=31189/);
+});

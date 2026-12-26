@@ -27,13 +27,15 @@ export function ReuseApprovedDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger render={<Button size="sm" disabled={busy} />}>转入整剧重建</DialogTrigger>
       <DialogContent>
-        <DialogTitle>将已过审的成片用于整剧重建</DialogTitle>
+        <DialogTitle>使用已验收的成片重建整剧</DialogTitle>
         <DialogDescription>
           《{drama.title}》· {drama.accountName} · 原剧 ID {drama.topic}
         </DialogDescription>
         <p className="text-sm">
-          这部剧审核失败，已单独过审的 {drama.episodes.length}{" "}
-          集无法逐集替换。确认后，应用将核对每集的原视频和验收版本，下载网盘全集并换入成片。
+          共 {drama.episodes.length} 集成片，其中 {drama.episodes.filter(ep => ep.stage === "approved").length} 集已单独过审。
+          确认后，应用会核对每集的原视频和验收版本，下载网盘全集并换入成片。
+          请确认已复看全部成片，已有内容声明沿用原值。
+          {drama.episodes.some(ep => !ep.declaration) && "未声明的集将按 AI 生成提交，请确认与实际内容相符。"}
         </p>
         <p className="text-sm text-destructive">
           全集和账号核对通过后，会删除原失败剧并重新上传、创建和绑定。删除不可撤销。
@@ -72,14 +74,14 @@ export function RebuildStatus({ drama }: { drama: RepairDrama }) {
       )}
       {job?.newTopic && <span className="select-text tabular-nums">新剧 ID {job.newTopic}</span>}
       <span className="min-w-0 text-muted-foreground">
-        {failed
+        {job?.phase === "creating" && drama.recoveryNote ? drama.recoveryNote : failed
           ? (job?.phase === "deleting"
               ? "原剧删除结果待核对。"
               : hasDeleted
                 ? "原剧已删除，重试会先核对历史进度。"
                 : "原剧已保留。") + (failed.note || "请查看下方备注。")
           : job?.awaitingBinding
-            ? "正在等平台同步剧集，核对通过后自动继续。"
+            ? "后台核对回执与真实集号，过审后自动补绑定。"
             : job?.phase === "done"
               ? "已核对新剧全部视频的绑定结果。"
               : job?.phase === "deleting"

@@ -188,7 +188,7 @@ export function McpPage() {
           {urls.length === 1 && <p className="text-xs">未检测到局域网地址，请连接网络后刷新。</p>}
           <p className="flex gap-2 text-xs leading-5 text-muted-foreground">
             <InfoIcon className="mt-0.5 size-4 shrink-0" />
-            无需验证。能连接此服务的局域网设备都能提交、查看和控制百度网盘 MCP 下载任务，也能查询平台、拼多多达人和剧集并创建改剧任务。拼多多改剧下载、剪辑验收、补传与替换仅限本机。
+            本机和局域网可使用全部工具，无需验证。任何能连接此服务的设备都能增删采集账号、打开登录窗口、控制下载、上传和替换剧集。请仅在可信网络中使用。
           </p>
         </section>
         <Accordion multiple defaultValue={["setup"]} className="border-y">
@@ -259,7 +259,20 @@ export function McpPage() {
           </div>
           <p className="text-xs leading-5 text-muted-foreground">
             发送给 AI 后，工具 <code className="text-foreground">list_platforms</code>{" "}
-            会返回平台运行状态，支持按状态筛选。
+            会返回平台运行状态，支持按状态筛选。本机和局域网都可以管理采集账号，例如“列出抖音采集账号，检查哪些需要重新登录”。支持添加、编辑、删除账号和打开登录窗口。
+          </p>
+        </section>
+        <section className="space-y-3 border-b pb-5">
+          <h2 className="pt-4 font-semibold">远程排查错误与清理日志</h2>
+          <p className="text-[13px] leading-6 text-muted-foreground">
+            仅在可信局域网内分享上方地址。请核对弹窗中的请求方 IP，确认后才会返回本机的错误摘要。摘要可能包含业务信息。
+          </p>
+          <div className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
+            <span className="select-text text-[13px]">查询软件和所有平台最近的 30 条错误，按原因分组，给出修复建议。</span>
+            <CopyButton text="调用 diagnostic_errors 查询软件和所有平台最近的 30 条错误，按原因分组，给出修复建议。" label="复制诊断指令" />
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">
+            也可以说“预览微信视频号只保留今天日志能清理多少”。确认清理后，本机还会弹窗核对数量，历史日志移入回收站，账号和素材保留。
           </p>
         </section>
         <section className="space-y-3 border-b pb-5">

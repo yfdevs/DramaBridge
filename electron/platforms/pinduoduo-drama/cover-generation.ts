@@ -27,7 +27,7 @@ export async function generateRepairCover(source: CoverSynopsis, reason: string,
   const generated = await client.generateImage({ prompt, model, count: 1, size: "1536x2048", watermark: false });
   const bytes = generated.images[0]?.data;
   if (!bytes?.length || bytes.length > 32 * 1024 * 1024) throw Error("AI 未返回有效的新封面");
-  await writeFile(join(folder, "generated-image"), bytes, { flag: "wx" });
+  await writeFile(join(folder, "generated-image.png"), bytes, { flag: "wx" });
   // Contain preserves the complete title when a provider ignores the requested ratio.
   const output = await sharp(bytes).rotate().resize(900, 1200, { fit: "contain", background: "#ece8df" }).jpeg({ quality: 92 }).toBuffer();
   if (output.length > 5 * 1024 * 1024) throw Error("AI 封面超过平台大小限制");

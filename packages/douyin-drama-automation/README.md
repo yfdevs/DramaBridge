@@ -11,10 +11,10 @@
 
 抖音与仓库中的快手、淘宝、腾讯火龙果、爱奇艺适配器保持同一职责边界：后台 RPA 页面负责账号和业务字段，桌面端按后台启用账号启动独立浏览器，并执行 `READY 列表 -> claim -> Zod 校验 -> report`。
 
-- 启用账号：`POST /dramaAiRpa/douyin/accountConfig/page`；
-- 待执行任务：`POST /dramaAiRpa/douyin/accountTask/page`；
-- 领取任务：`POST /dramaAiRpa/douyin/rpa/claim`；
-- 结果回报：`POST /dramaAiRpa/douyin/rpa/report`。
+- 启用账号：`POST /douyin/accountConfig/page`；
+- 待执行任务：`POST /douyin/accountTask/page`；
+- 领取任务：`POST /douyin/rpa/claim`；
+- 结果回报：`POST /douyin/rpa/report`。
 
 用户选择的 `是否 AI、分类、男女频、是否系列剧、版权专区 IP 改编、版权书名` 均由后台任务页写入 `payloadJson.douyinPlaylet`，不在桌面配置页重复维护。桌面配置只保留接口地址、运行和排障参数。
 

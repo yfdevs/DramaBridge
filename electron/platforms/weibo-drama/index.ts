@@ -1,4 +1,5 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerWeiboCollection } from "./collection";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
@@ -588,8 +589,14 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
   };
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerWeiboDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("weibo-drama", id => storagePaths(readConfig(), id));
+  const list = registerCollectionAccountHandlers("weibo-drama", id => storagePaths(readConfig(), id));
+  stopCollection = registerWeiboCollection(list, id => {
+    const config = readConfig();
+    return storagePaths(config, id);
+  });
   registerAccountControl({
     platform: "weibo-drama",
     controller: runtimeController,
@@ -680,5 +687,6 @@ export function stopWeiboDramaPlatformRuntime() {
 }
 
 export function stopWeiboDramaPlatformService() {
+  stopCollection?.();
   return runtimeController.stop();
 }

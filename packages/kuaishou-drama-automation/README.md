@@ -13,7 +13,7 @@
 当前已实现：
 
 - 快手经营者平台登录态复用和基础表单填写。
-- 接入 `/dramaAiRpa/kuaishou` 后端接口：读取启用账号、查询 READY 任务、领取任务，并回写成功或失败结果。
+- 接入 `/kuaishou` 后端接口：读取启用账号、查询 READY 任务、领取任务，并回写成功或失败结果。
 - 每个启用账号使用独立浏览器登录态并持续轮询任务，轮询间隔由桌面端配置控制。空闲轮询只访问任务接口，
   不刷新或跳转浏览器页面；领取到任务后会新建专用标签页处理，并在任务结束后关闭。
 - 任务通过 `publishType` 选择发布“付费”“广告”“三个广告版本”“五个广告版本”“六个广告版本”“八个广告版本”或“全部”；字段缺失、`null`、空字符串或“全部”时按顺序发布 1 个付费版本和 8 个广告版本。
@@ -46,8 +46,8 @@
 
 - 服务页先勾选本机要运行的账号；选择保存在本机 `electron-store` 中，不会自动启动全部账号。
 - 每个应用进程生成一个 `workerId`：电脑标识经过哈希处理，再附加进程 UUID；各账号共用该进程身份。
-- `POST /dramaAiRpa/kuaishou/rpa/claim` 发送 `{ accountTaskId, workerId }`。只有后台原子领取成功，且返回匹配的 `accountTaskId`、`workerId` 和正整数 `attemptCount` 后才能上传。明确的领取冲突会跳过候选；其他业务拒绝会暂停领取。
-- `POST /dramaAiRpa/kuaishou/rpa/report` 发送领取时的 `workerId`、`attemptCount` 和结果。后台必须按领取者和轮次校验，并支持相同结果重复回写；旧轮次不得覆盖新轮次。
+- `POST /kuaishou/rpa/claim` 发送 `{ accountTaskId, workerId }`。只有后台原子领取成功，且返回匹配的 `accountTaskId`、`workerId` 和正整数 `attemptCount` 后才能上传。明确的领取冲突会跳过候选；其他业务拒绝会暂停领取。
+- `POST /kuaishou/rpa/report` 发送领取时的 `workerId`、`attemptCount` 和结果。后台必须按领取者和轮次校验，并支持相同结果重复回写；旧轮次不得覆盖新轮次。
 - 本机 SQLite 独立记录快手领取、提交与结果。领取响应丢失、程序中断或部分版本已提交时，该任务进入“需要核实”，不会自动重新领取。服务页可在停止服务、人工处理平台与后台状态后重新检查。
 - 上报超时仅重试已保存的原结果，不会重新上传，也不会把成功改成失败。后台拒绝回写时停止自动补报，显示待处理记录；服务启动时也会补报此前账号留下的结果。
 - 提交审核后至少保留任务页 10 秒，并继续验证成功。多电脑去重依赖后台原子领取与轮次校验，需所有运行电脑使用支持这些字段的新客户端。
@@ -83,7 +83,7 @@ node scripts/kuaishou-drama-reset-uploading.mjs --dry-run --skip-ids 1498
 
 可将相同参数传给 `.cmd` 启动器或 `pnpm kuaishou-drama:reset-uploading`。`--username` 可指定后台账号；自动调用时可使用 `--password-stdin` 从管道传入密码，避免把密码作为命令行参数。完整帮助：`node scripts/kuaishou-drama-reset-uploading.mjs --help`。
 
-执行前先登录后台，避免匿名调用重试接口返回 401。脚本使用 `/dramaAiRpa/kuaishou/rpa/report` 和 `/dramaAiRpa/kuaishou/accountTask/retry/{id}`：核对任务状态与领取身份，携带原 `workerId`、`attemptCount` 回写中断，再重试到 `READY`，不伪造成功或直接改库。时长是筛选规则，并非执行器心跳，仍在执行的长任务可通过跳过列表保留。
+执行前先登录后台，避免匿名调用重试接口返回 401。脚本使用 `/kuaishou/rpa/report` 和 `/kuaishou/accountTask/retry/{id}`：核对任务状态与领取身份，携带原 `workerId`、`attemptCount` 回写中断，再重试到 `READY`，不伪造成功或直接改库。时长是筛选规则，并非执行器心跳，仍在执行的长任务可通过跳过列表保留。
 
 默认只自动恢复本脚本此前已回写失败、但重试未完成的 `FAILED` 遗留任务，不批量重试其他正常失败任务；显式 `--ids` 或 `--resume-failed` 可将其纳入处理。不会重置成功任务。网络异常会停止后续操作；操作记录保存在 `.cache/kuaishou-reset-时间.json`。
 
@@ -93,6 +93,6 @@ node scripts/kuaishou-drama-reset-uploading.mjs --dry-run --skip-ids 1498
 
 ### 用户上传的版本封面
 
-领取任务后通过 `GET /dramaAiRpa/kuaishou/dramaExtraInfo/images/detailByDramaId?dramaId=...` 读取最新的 `imagesJson`。图片对象保留上传接口返回的元数据，增加 `version`（从 1 开始，1 表示首个广告版及付费版）和 `kind`（`drama` 横版剧封面 / `episode` 竖版分集封面）。后台通过 `POST /dramaAiRpa/kuaishou/dramaExtraInfo/images/save` 保存完整列表。
+领取任务后通过 `GET /kuaishou/dramaExtraInfo/images/detailByDramaId?dramaId=...` 读取最新的 `imagesJson`。图片对象保留上传接口返回的元数据，增加 `version`（从 1 开始，1 表示首个广告版及付费版）和 `kind`（`drama` 横版剧封面 / `episode` 竖版分集封面）。后台通过 `POST /kuaishou/dramaExtraInfo/images/save` 保存完整列表。
 
 每个版本、每个方向独立选择用户上传图片；缺项沿用原有封面准备 / AI 生成逻辑。旧数据没有列表或版本元数据时保持原有行为。上传图片下载或处理失败会报错，不会静默替换为 AI 图片。后台封面上传、替换、删除立即保存；新建剧目先保存获得 dramaId 再上传。

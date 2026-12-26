@@ -182,6 +182,7 @@ export function bindingRows(d: Topic, records: Map<string, Entry>, members: Memb
       !row ||
       row.position !== position ||
       !row.newId ||
+      row.versionConflict ||
       row.newId !== newId ||
       !["accepted", "review", "approved"].includes(row.stage)
     )

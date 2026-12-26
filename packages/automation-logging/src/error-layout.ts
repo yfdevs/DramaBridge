@@ -10,6 +10,8 @@ export function splitAiRequestDiagnostics(value: string) {
 
 export function formatUserFacingError(value: string): string {
   const normalized = value.replace(/^(?:Error:\s*)+/g, "").trim();
+  if (/Python was not found|Microsoft Store.*execution aliases/is.test(normalized))
+    return "未找到可用的 Python，Windows 商店快捷方式无法运行脚本。\n处理建议：请联网重试自动安装，或安装 64 位 Python 3.12 后重启应用。";
   if (!normalized) return "操作未完成，未获取到具体原因。\n处理建议：检查任务页面的提示；如仍无法确认，请提供任务编号联系维护人员";
   if (/^[\x00-\x7f]+$/.test(normalized)) {
     const explanation = /fetch failed|network error|ECONNREFUSED|ECONNRESET|ENOTFOUND/i.test(normalized)

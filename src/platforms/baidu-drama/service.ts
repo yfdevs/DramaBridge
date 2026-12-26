@@ -1,4 +1,12 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function collectBaiduAccount(accountId: string): Promise<{
+  collectedOn: string; dramaCount: number; playbackCount: number;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("baidu-drama:collection:run", accountId);
+}
+
 export type BaiduDramaLoginState = "login-required" | "logged-in" | "unknown"
 
 export type BaiduDramaConfig = {

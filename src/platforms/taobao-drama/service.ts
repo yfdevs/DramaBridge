@@ -1,5 +1,13 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
 import type { TaskSweepResult } from "@dramabridge/automation-logging"
+
+export async function collectTaobaoAccount(accountId: string): Promise<{
+  startDate: string; endDate: string; dramaCount: number; onlineCount: number; playbackCount: number;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("taobao-drama:collection:run", accountId);
+}
+
 export type TaobaoDramaLoginState = "login-required" | "verification-required" | "logged-in" | "unknown"
 export type TaobaoDramaAccount = {
   accountId: string; accountName: string; loginAccount?: string | null; status: string

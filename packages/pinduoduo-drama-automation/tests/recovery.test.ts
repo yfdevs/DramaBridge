@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Page } from "playwright";
-import { confirmedReplacement, recoverRepairTask } from "../src/repair/recovery.js";
+import { confirmedReplacement, recoverRepairTask, reconcileRebuiltInsertions, pendingRecuts } from "../src/repair/recovery.js";
 import { appendEntries, episodeRecords, processRepairQueue, type Entry } from "../src/repair/episode-journal.js";
 import { saveRebuild, readRebuild } from "../src/repair/rebuild-log.js";
 import type { CatalogDrama } from "../src/repair/rebuild.js";
@@ -19,6 +19,40 @@ function detail(order = ["21", "12"]) {
   return { topic_id: topic, topic_title: title, status: 1, feeds_count: 2, order,
     feed_list: order.map((feed_id, i) => ({ feed_id, desc: `${title}-第${i + 1}集`, status: 1, publish_time: 1 })) };
 }
+test("rebuild receipts follow a verified recut on the new topic only at the documented gap", () => {
+  const state = { uid, topic: "111", newTopic: topic, title, count: 2, batchKey: "c".repeat(64),
+    phase: "publishing" as const, pendingIds: ["12", "11"], publishedIds: [], pendingCount: 2, updatedAt: 1 };
+  const parents = [{ ...row, recoveryIssues: [{ topic, feedId: "11", position: 1, reason: "拒审" }] }];
+  const edit = { ...row, feedId: "18", order: ["12"], stage: "replaced" as const, time: 2, count: 2,
+    unbound: true, insertedAt: 0, sha: "a".repeat(64), editPlanSha: "a".repeat(64), editPlan: "新版" };
+  assert.deepEqual(reconcileRebuiltInsertions(state, detail(), parents, [edit]).pendingIds, ["12", "21"]);
+  for (const invalid of [{ ...edit, newId: "22" }, { ...edit, insertedAt: 1 }, { ...edit, order: ["13"] },
+    { ...edit, time: 1 }, { ...edit, stage: "approved" as const }, { ...edit, editPlanSha: "b".repeat(64) }])
+    assert.equal(reconcileRebuiltInsertions(state, detail(), parents, [invalid]), state);
+  assert.equal(reconcileRebuiltInsertions(state, detail(), [row], [edit]), state);
+  assert.equal(reconcileRebuiltInsertions(state, detail(["21","99"]), parents, [edit]), state);
+});
+
+test("adjacent rejected slots in a pending rebuild require exact approved fresh receipts for both", () => {
+  const state = { uid, topic: "111", newTopic: topic, title, count: 2, batchKey: "c".repeat(64),
+    phase: "publishing" as const, pendingIds: ["12", "11"], publishedIds: [], pendingCount: 2, updatedAt: 1 };
+  const issues = ["11","12"].map((feedId, i) => ({ feedId, position: i + 1, topic, reason: "拒审" }));
+  const edits = issues.map((issue, i) => ({ ...row, ...issue, newId: String(21 + i),
+    stage: "approved" as const, time: 2, order: [], declaration: 1, unbound: true, editPlanSha: row.sha, editPlan: "新版" }));
+  assert.deepEqual(pendingRecuts(state, detail([]), issues, edits)?.pendingIds, ["22","21"]);
+  const chained = [{ ...edits[0]!, feedId: "31" }, edits[1]!];
+  const links = new Map([["11", "30"], ["30", "31"]]);
+  assert.deepEqual(pendingRecuts(state, detail([]), issues, chained, links)?.pendingIds, ["22","21"]);
+  assert.equal(pendingRecuts(state, detail(["30"]), issues, chained, links), undefined);
+  links.set("31", "30");
+  assert.equal(pendingRecuts(state, detail([]), issues, chained, links), undefined);
+  assert.equal(pendingRecuts(state, detail([]), issues, edits.slice(1)), undefined);
+  for (const change of [{ stage: "review" as const }, { newId: "22" }, { newId: "11" }, { feedId: "13" },
+    { editPlanSha: "wrong" }, { versionConflict: "changed" }, { position: 2 }, { time: 1 }])
+    assert.equal(pendingRecuts(state, detail([]), issues, [{ ...edits[0]!, ...change }, edits[1]!]), undefined);
+  assert.equal(pendingRecuts(state, detail(["11"]), issues, edits), undefined);
+});
+
 test("lost edit receipt confirms the entire intended order, including unaffected episodes", () => {
   const records = new Map([[row.feedId, row]]);
   assert.equal(confirmedReplacement(detail(), records), true);
@@ -68,6 +102,18 @@ test("recovery requests persist a backoff, including browser failures and app re
   assert.deepEqual(calls, ["recover_task"]);
   assert.equal((await episodeRecords(f.journal)).get(row.feedId)?.recoveryAttempts, 1);
 });
+test("a rejected title stays on hold across background and explicit recovery", async t => {
+  const f = await fixture(t, { ...row, stage: "upload_failed", allowRebuild: true, declaration: 1,
+    recoveryCheckedAt: 1, note: "PINDUODUO_DRAMA_CREATE_REJECTED: 短剧名称不符合要求，请修改名字后重新提报" });
+  await saveRebuild(f.dir, { uid, topic, title, count: 2, batchKey: "c".repeat(64),
+    folder: "full-test", manifest: "d".repeat(64), phase: "deleted", publishedIds: [], updatedAt: 1 });
+  const calls: string[] = [];
+  await processRepairQueue(f.root, async ({ action }) => { calls.push(action); return {}; }, () => false);
+  assert.deepEqual(calls, []);
+  assert.equal((await recoverRepairTask(f.args)).state, "waiting");
+  assert.equal((await episodeRecords(f.journal)).get(row.feedId)?.stage, "upload_failed");
+});
+
 test("an ambiguous creation receipt is never retried or reclassified as a definite rejection", async t => {
   const f = await fixture(t, { ...row, stage: "upload_failed", allowRebuild: true, declaration: 1 });
   await saveRebuild(f.dir, { uid, topic, title, count: 2, batchKey: "c".repeat(64),
@@ -82,6 +128,39 @@ test("an ambiguous creation receipt is never retried or reclassified as a defini
   assert.equal((await readRebuild(f.dir))?.phase, "creating");
   assert.equal((await episodeRecords(f.journal)).get(row.feedId)?.stage, "upload_failed");
 });
+test("a recorded 400 needs two empty catalog reads and a missing original before a single retry", async t => {
+  const f = await fixture(t);
+  const file = join(f.dir, row.feedId, "fixture");
+  await mkdir(join(f.dir, row.feedId), { recursive: true });
+  await writeFile(file, "recut");
+  const sha = await digest(file);
+  const accepted = join(f.dir, row.feedId, "已验收", sha);
+  await mkdir(accepted, { recursive: true });
+  await copyFile(file, join(accepted, episodeFileName(title, 1)));
+  await saveRebuild(f.dir, { uid, topic, title, count: 2, batchKey: "c".repeat(64),
+    folder: "full-test", manifest: "d".repeat(64), phase: "creating", publishedIds: [], updatedAt: 1 });
+  const failed: Entry = { ...row, sha, newId: undefined, stage: "upload_failed", batchId: "test",
+    allowRebuild: true, declaration: 1, note: "PINDUODUO_DRAMA_CREATE_HTTP_ERROR: HTTP 400，请先核对是否已创建" };
+  await appendEntries(f.journal, [failed, { ...failed, batchId: "later", note: "创建结果待核对" }]);
+  const page = { evaluate: async (_: unknown, request: { endpoint: string; body: { need_show_offline: boolean } }) => {
+    if (request.endpoint.endsWith("/detail")) return { body: { success: false, error_code: 300015 } };
+    assert.equal(request.body.need_show_offline, true);
+    return { body: { success: true, result: { topic_list: [], has_more: false } } };
+  } } as unknown as Page;
+  const run = () => recoverRepairTask({ ...f.args, page });
+  assert.match((await run()).note, /400/);
+  assert.match((await run()).note, /等待平台目录同步/);
+  const state = (await readRebuild(f.dir))!;
+  await saveRebuild(f.dir, { ...state, creationCheck: { ...state.creationCheck!, emptyAt: 1 } });
+  assert.equal((await run()).state, "resumed");
+  assert.equal((await readRebuild(f.dir))?.phase, "deleted");
+  assert.equal((await episodeRecords(f.journal)).get(row.feedId)?.stage, "pending_upload");
+  await saveRebuild(f.dir, { ...state, creationRetried: true });
+  await appendEntries(f.journal, [failed]);
+  assert.match((await run()).note, /已重试一次/);
+  assert.equal((await readRebuild(f.dir))?.phase, "creating");
+});
+
 test("approved missing episode recovery identifies all blank bound videos before releasing insertion", async t => {
   const f = await fixture(t, { ...row, stage: "approved", note: "无法确认缺集位置" });
   let identified = 0;

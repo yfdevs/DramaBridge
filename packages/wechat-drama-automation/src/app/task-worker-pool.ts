@@ -9,6 +9,7 @@ import {
   type VideoSizePolicy,
 } from "@dramabridge/media-assets";
 import PQueue from "p-queue";
+import type { MaterialWorker } from "./material-worker.js";
 import {
   normalizeClaimedTaskConfig,
   resolveRunCachePath,
@@ -104,6 +105,7 @@ export class TaskWorkerPool {
     private readonly classifyOwnershipLocally?: Parameters<typeof findOwnershipProjectProofFiles>[0]["classifyLocally"],
     private readonly taskWatchdog?: TaskWatchdog,
     private readonly canClaimTask: (id: string) => boolean = () => true,
+    private readonly materialWorker?: MaterialWorker,
   ) {
     const settings = getWechatVideoRuntimeSettings();
     this.materialPreparationQueue = new PQueue({
@@ -193,6 +195,10 @@ export class TaskWorkerPool {
       videoAccountName: worker.videoAccount.name,
     }, async () => {
       const videoAccountId = worker.videoAccount.id;
+      if (this.materialWorker) {
+        return this.materialWorker.run(videoAccountId, worker.abortController.signal,
+          () => this.canClaimTask(videoAccountId), this.serviceConfig.worker.slowEmptyClaimDelayMs);
+      }
       const inFlightTasks = new Set<Promise<void>>();
       const prefetchLimit = Math.max(
         1,

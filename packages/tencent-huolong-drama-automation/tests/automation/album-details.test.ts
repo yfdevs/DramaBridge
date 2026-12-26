@@ -18,16 +18,18 @@ import { createTencentHuolongTaskFixture } from "../fixtures/task-fixture.js";
 process.env.PLAYWRIGHT_BROWSERS_PATH = path.resolve(import.meta.dirname, "../../../../.cache/playwright-browsers");
 const { chromium } = await import("playwright");
 
-test("centered local typography preserves long publication titles and fits every titled format", () => {
+test("bottom titles stay clear of faces and cropping across formats and typefaces", () => {
   const ctx = createCanvas(1, 1).getContext("2d");
   for (const [width, height] of [[1920, 1080], [770, 1080], [1500, 1200]] as const) {
-    for (const title of ["光", "车位风波", "离开之后，听见你的声音", "一二三四五六七八九十一二三四五六七八九十"]) {
-      const lines = layoutHuolongTitle(ctx, title, width, height);
+    for (const theme of ["都市", "古风", "悬疑", "言情"])
+    for (const title of ["光", "车位风波", "陪护表上少一人", "离开之后，听见你的声音", "一二三四五六七八九十一二三四五六七八九十"]) {
+      const lines = layoutHuolongTitle(ctx, title, width, height, theme);
+      if (title === "陪护表上少一人") assert.equal(lines.length, 1);
       assert.equal(lines.map(line => line.text).join(""), title);
       let top = height as number;
       let bottom = 0;
       for (const { text, x, y, size } of lines) {
-        assert.ok(size >= Math.min(width, height) * 0.11);
+        assert.ok(size >= Math.min(width, height) * 0.07 && size <= height * 0.135);
         const box = ctx.measureText(text);
         const left = x - box.actualBoundingBoxLeft;
         const right = x + box.actualBoundingBoxRight;
@@ -36,8 +38,8 @@ test("centered local typography preserves long publication titles and fits every
         top = Math.min(top, y - box.actualBoundingBoxAscent);
         bottom = Math.max(bottom, y + box.actualBoundingBoxDescent);
       }
-      assert.ok(top > height * 0.24 && bottom < height * 0.8);
-      assert.ok(Math.abs((top + bottom) / 2 - height / 2) < height * 0.06);
+      assert.ok(top > height * 2 / 3);
+      assert.ok(Math.abs(bottom - height * 0.91) < 1);
     }
   }
 });
@@ -91,7 +93,10 @@ test("episode stills replace the unrelated netdisk poster, then the revised text
       const ranking = width === 2450;
       if (ranking) assert.equal(lit, 0);
       else {
-        assert.ok(lit > width * height * 0.02, "rendered an actual large title onto the blank fixture");
+        assert.ok(lit > width * height * 0.005, "rendered a readable title onto the blank fixture");
+        assert.ok(!pixels.subarray(0, Math.floor(height * 2 / 3) * width * 4)
+          .some((value, index) => index % 4 === 0 && value > 200), "no text above the lower third");
+        assert.match(request.prompt, /画面底部.*遮挡人脸/);
         assert.ok(request.prompt.includes(task.playlet.title));
         assert.ok(!request.prompt.includes(task.originalTitle));
       }

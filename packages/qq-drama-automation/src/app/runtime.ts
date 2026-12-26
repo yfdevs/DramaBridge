@@ -494,7 +494,7 @@ export async function startQqDramaRuntime(
   configureQqDramaLogger(options);
   cleanupOldLogFiles(options);
 
-  // QQ 有反爬要求，这里启动的是本机正式版 Chrome，并复用 userDataDir 保存登录态。
+  // 与采集共用 Chromium 配置和该账号的登录目录。
   log(options, `[qq-drama] starting browser: userDataDir=${userDataDir}`);
   context = await launchQqDramaBrowserContext(userDataDir, options);
   await installFixedPageTitle(

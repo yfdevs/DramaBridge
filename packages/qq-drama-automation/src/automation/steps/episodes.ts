@@ -114,51 +114,41 @@ async function retryFailedEpisodeRows(
   }
 }
 
+export function parseEpisodeUploadStatus(
+  header: string,
+  expectedCount: number,
+  failedText = "",
+): EpisodeUploadStatus {
+  const text = normalizeUiText(header);
+  if (failedText || /失败|未能上传|上传异常/.test(text)) {
+    return { status: "failed", text, failedText };
+  }
+  if (/处理中|上传中|等待上传|排队中/.test(text)) {
+    return { status: "processing", text };
+  }
+
+  // “已添加 N / N 集”只表示已选满文件，不能用来判断上传完成。
+  const completed = text.match(/视频已完成\s*(\d+)\s*\/\s*(\d+)\s*集/)
+    ?? text.match(/(\d+)\s*\/\s*(\d+)\s*集\s*已完成/);
+  const succeeded = completed
+    ? Number(completed[1]) === expectedCount && Number(completed[2]) === expectedCount
+    : Number(text.match(/全部\s*(\d+)\s*集上传完成/)?.[1]) === expectedCount;
+  if (succeeded) return { status: "succeeded", text };
+  if (completed || /进度\s*\d+\s*\/\s*\d+\s*集/.test(text)) {
+    return { status: "processing", text };
+  }
+  return { status: "waiting", text };
+}
+
 async function readEpisodeUploadStatus(page: Page, episodeCount: number): Promise<EpisodeUploadStatus> {
-  return page.evaluate((expectedCount): EpisodeUploadStatus => {
-    const normalize = (value: string | null | undefined) =>
-      value?.replace(/\s+/g, " ").trim() ?? "";
-    const uploadHeader = document.querySelector<HTMLElement>(".upload-header-left");
-    const root = uploadHeader ?? document.body;
-    const text = normalize(root.textContent);
-    const failedText = normalize(root.querySelector<HTMLElement>(".stat-error")?.textContent);
-    const hasFailure =
-      Boolean(failedText) || /(?:\d+\s*集)?失败|上传失败|未能上传|上传异常/.test(text);
-
-    if (hasFailure) {
-      return {
-        status: "failed",
-        text,
-        failedText,
-      };
-    }
-
-    const completedMatch = text.match(/(\d+)\s*\/\s*(\d+)\s*集已完成/);
-    const completedCount = Number(completedMatch?.[1] ?? -1);
-    const totalCount = Number(completedMatch?.[2] ?? -1);
-    const hasSuccess =
-      (completedCount === expectedCount && totalCount === expectedCount) ||
-      text.includes(`全部 ${expectedCount} 集上传完成`);
-
-    if (hasSuccess) {
-      return {
-        status: "succeeded",
-        text,
-      };
-    }
-
-    if (/处理中|上传中|等待上传|进度\s*\d+\s*\/\s*\d+\s*集/.test(text)) {
-      return {
-        status: "processing",
-        text,
-      };
-    }
-
+  const { header, error } = await page.evaluate(() => {
+    const root = document.querySelector(".upload-header-left") ?? document.body;
     return {
-      status: "waiting",
-      text,
+      header: root.textContent ?? "",
+      error: root.querySelector(".stat-error")?.textContent ?? "",
     };
-  }, episodeCount);
+  });
+  return parseEpisodeUploadStatus(header, episodeCount, normalizeUiText(error));
 }
 
 async function waitForEpisodeUploadComplete(

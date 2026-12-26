@@ -9,6 +9,7 @@ export async function transferNormalizedEpisodeVideos(o: {
   listOwn: (path: string, refresh?: boolean) => Promise<Entry[]>;
   createDirectory: (parent: string, name: string) => Promise<Entry>;
   transferOne: (source: Entry, dest: string, materialKind?: "video" | "cover") => Promise<{ item: Entry; transferred: boolean }>;
+  batchTransferUrl?: string;
   request: (url: string, init: unknown) => Promise<Entry>; token: string;
   identical: (a: Entry, b: Entry) => boolean;
   normalizeChecksum: (value: unknown) => string | undefined;
@@ -121,6 +122,66 @@ export async function transferNormalizedEpisodeVideos(o: {
     if (!extension) throw new Error('选中的视频格式不受支持：' + file.name);
     return (o.bundleMode || o.bundleCovers) ? `${file.index}${extension}` : `${o.versionTitle || o.title}-第${file.index}集${extension}`;
   };
+  // Baidu's multi-select save accepts one fsidlist. Reconcile even a lost
+  // response by content, and never replay an already visible file.
+  const saveGroup = async (destination: string, files: Entry[]) => {
+    const saved = new Map<string, Entry>();
+    if (!o.batchTransferUrl || !files.length) return saved;
+    if (new Set(files.map(name)).size !== files.length) throw new Error('同一批素材有重名文件，已停止转存');
+    let missing = files;
+    const reconcile = async () => {
+      const listed = new Map((await o.listOwn(destination, true)).map(item => [name(item), item]));
+      missing = files.filter(file => {
+        const item = listed.get(name(file));
+        if (!item) {
+          if (saved.has(name(file))) throw new Error('已核验的网盘文件消失，停止重复转存：' + name(file));
+          return true;
+        }
+        if (!o.identical(file, item)) throw new Error('目标文件内容冲突：' + destination + '/' + name(file));
+        saved.set(name(file), item);
+        return false;
+      });
+    };
+    await reconcile();
+    const maxRetries = 10;
+    for (let attempt = 0; missing.length && attempt <= maxRetries; attempt++) {
+      if (attempt) console.log(`[baidu-transfer] 第${attempt}/${maxRetries}次重试，仅补转${missing.length}个缺失文件`);
+      const ids = missing.map(id);
+      if (ids.some(value => !value) || new Set(ids).size !== ids.length) throw new Error('素材文件 ID 缺失或重复，已停止转存');
+      let code: number;
+      let unavailable = false;
+      try {
+        const response = await o.request(o.batchTransferUrl, { method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+          body: new URLSearchParams({ fsidlist: JSON.stringify(ids), path: destination }) });
+        code = Number(response.errno ?? response.error_code ?? -1);
+        if (code === -6) throw new Error('百度网盘登录已过期，请在客户端重新登录');
+        if (![0, 2, 4, 1504].includes(code)) throw new Error('百度网盘批量转存失败，errno=' + code + '；' + (response.show_msg || response.errmsg || '请检查分享和网盘容量'));
+      } catch (error) {
+        const detail = String(error);
+        if (/BAIDU_NETDISK_(?:RISK|IDENTITY)/.test(detail)
+          || !/HTTP (?:404|408|5\d\d)|接口请求超时|网络请求失败|Failed to fetch|NetworkError/i.test(detail)) throw error;
+        unavailable = /HTTP 404.*\/share\/transfer/.test(detail);
+        code = 4;
+      }
+      // A successful asynchronous task may still be running. Never resubmit it.
+      const polls = code === 0 ? 35 : code === 2 ? 3 : 10;
+      for (let i = 0; i < polls && missing.length; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        await reconcile();
+      }
+      if (!missing.length || code === 2) break; // Existing duplicates use transferOne's verified reuse path.
+      if (code === 0 || attempt === maxRetries) {
+        const target = destination + '/' + name(missing[0]!);
+        if (unavailable) throw new Error('[BAIDU_TRANSFER_UNAVAILABLE] 百度网盘转存接口 /share/transfer 返回 HTTP 404，回查仍缺少：' + target);
+        throw new Error('百度网盘批量转存未确认，errno=' + code + '；回查仍缺少：' + target);
+      }
+      await new Promise(resolve => setTimeout(resolve, 10_000));
+      await reconcile();
+    }
+    return saved;
+  };
+  const batchSize = 10;
   const coverIds: string[] = [];
   progress(0, '转存视频');
   const parent = o.parentDirectoryName ? await o.createDirectory('/', o.parentDirectoryName) : undefined;
@@ -187,10 +248,14 @@ export async function transferNormalizedEpisodeVideos(o: {
         coverIds.push(id(target));
       }
     } else if (!o.bundleMode) {
-      for (const image of covers) {
-        const copied = await o.transferOne(image, String(cover.path), "cover");
-        if (!o.identical(image, copied.item)) throw new Error('封面转存文件身份未确认：' + name(image));
-        coverIds.push(id(copied.item));
+      for (let offset = 0; offset < covers.length; offset += batchSize) {
+        const batch = covers.slice(offset, offset + batchSize);
+        const grouped = await saveGroup(String(cover.path), batch);
+        for (const image of batch) {
+          const item = grouped.get(name(image)) ?? (await o.transferOne(image, String(cover.path), "cover")).item;
+          if (!o.identical(image, item)) throw new Error('封面转存文件身份未确认：' + name(image));
+          coverIds.push(id(item));
+        }
       }
     }
     const videos = await o.createDirectory(rootPath, videoFolderName);
@@ -220,17 +285,16 @@ export async function transferNormalizedEpisodeVideos(o: {
     const collision = existing.find(e => name(e) === targetName);
     if (collision && !o.identical(file, collision)) throw new Error('目标文件内容冲突：' + rootPath + '/' + targetName);
   }
-  // Keep transfers sequential, but amortize rename and directory verification
-  // over small batches. This bounds recovery work if one request fails.
-  const batchSize = 10;
   for (let offset = 0; offset < selected.files.length; offset += batchSize) {
-    const batch = selected.files.slice(offset, offset + batchSize);
+    const batch: Entry[] = selected.files.slice(offset, offset + batchSize);
+    const grouped = await saveGroup(rootPath, batch.filter(file => !confirmedTargets.has(videoName(file))));
     const pending: { file: Entry; item: Entry; targetName: string }[] = [];
     for (const file of batch) {
       const targetName = videoName(file);
       let target = confirmedTargets.get(targetName);
       if (!target) {
-        const copied = await o.transferOne(file, rootPath);
+        const item = grouped.get(name(file));
+        const copied = item ? { item, transferred: true } : await o.transferOne(file, rootPath);
         if (!o.identical(file, copied.item)) throw new Error('转存文件身份未确认：' + file.name);
         if (copied.transferred) transferredItemCount++;
         if (name(copied.item) !== targetName) {

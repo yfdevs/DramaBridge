@@ -2,6 +2,9 @@ import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { wechatDataSyncConnectionDefaults } from "./data-sync-defaults";
 import { registerWechatDataSyncHandlers, stopWechatDataSync, getWechatDataSyncLegacyDirectory } from "./data-sync";
+import { checkTaskStudio, prepareTaskStudio, registerStudioVideo } from "./studio-video";
+import { splitEditingSeries } from "@dramabridge/video-separation";
+import type { MaterialCheckpoint } from "@dramabridge/wechat-drama-automation";
 import { registerAccountControl } from "../shared/account-control";
 import { normalizeFeishuPollSeconds } from "../../integrations/feishu/task-handlers";
 import { registerWechatRecreationHandlers, stopWechatRecreation } from "./netdisk";
@@ -538,14 +541,36 @@ async function startRuntime() {
   process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath()
 
   const { startWechatVideoRuntime } = await import('@dramabridge/wechat-drama-automation')
+  const settings = readConfig()
+  const journal = createValidatedStore<{ jobs: Record<string, MaterialCheckpoint> }>({
+    name: 'wechat-video-materials', defaults: { jobs: {} },
+  })
+  const aiClient = createConfiguredAiClient()
   return startWechatVideoRuntime({
-    settings: readConfig(),
+    settings,
+    materialHost: {
+      root: settings.localEpisodeVideoRoot,
+      requiredImages: Number.parseInt(settings.jianyingOwnershipProofCount, 10) || 4,
+      imageCache: path.join(settings.runDataDir, 'cache', 'wechat-video'),
+      aiClient,
+      load: key => journal.get('jobs')[key],
+      save: (key, value) => journal.set('jobs', { ...journal.get('jobs'), [key]: value }),
+      download: request => ensureBaiduNetdiskShareDownloaded({ ...request, requesterPlatform: 'wechat-drama' }),
+      split: async (folder, episodes, progress) => {
+        const first = await splitEditingSeries(folder, episodes, 61, 4, progress, progress)
+        if (!first.background) throw new Error('未启动整剧切片')
+        const remaining = await first.background
+        return [...first.outputs, ...remaining.outputs]
+      },
+      checkStudio: checkTaskStudio,
+      studio: prepareTaskStudio,
+    },
     taskWatchdog: staleTaskMonitor("wechat-drama", { apiBaseUrl: () => readConfig().apiBaseUrl }),
     reportStore: {
       load: () => getStore().get('pendingTaskReports') ?? [],
       save: (reports) => getStore().set('pendingTaskReports', reports),
     },
-    ownershipAiClient: createConfiguredAiClient(),
+    ownershipAiClient: aiClient,
     ensureBaiduNetdiskResource: (request) => ensureBaiduNetdiskShareDownloaded({
       ...request,
       requesterPlatform: "wechat-drama",
@@ -568,6 +593,7 @@ export function registerWechatVideoPlatformHandlers() {
     onStarted: id => getStore().set('config', normalizeConfig({ ...readConfig(), selectedVideoAccountIds: [...new Set([...readConfig().selectedVideoAccountIds.split(',').filter(Boolean), id])].join(',') })),
   });
   registerWechatDataSyncHandlers(readConfig);
+  registerStudioVideo(() => wechatPlatformLogger('studio-video'));
   registerWechatRecreationHandlers(readConfig);
   ipcMain.handle("wechat-drama:tasks:cleanup", () => staleTaskMonitor("wechat-drama", { apiBaseUrl: () => readConfig().apiBaseUrl }).sweep());
   staleTaskMonitor("wechat-drama", { apiBaseUrl: () => readConfig().apiBaseUrl });

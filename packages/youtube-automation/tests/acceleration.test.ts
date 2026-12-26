@@ -56,13 +56,13 @@ test("working GPU runtimes are preserved and unsupported hardware does not trigg
   assert.ok(cpu.logs.includes("unsupported GPU"));
 });
 
-test("a GPU wheel that still cannot execute kernels or the cached model fails verification visibly", async () => {
+test("failed model verification remains visible", async () => {
   const f = fixture({backend: "cuda", packages: ["torch==vendor-version"]}, [
     {device: "cpu", errors: []},
     {device: "cpu", backend: "cuda", model_check: "failed", errors: ["driver unavailable"]},
   ]);
   const verify = await prepareYoutubeAcceleration(f.options);
-  await assert.rejects(verify(), /GPU 实测未通过.*driver unavailable/);
+  await assert.rejects(verify(), /运行时实测未通过.*driver unavailable/);
 });
 
 test("desktop installer upgrades a CPU runtime before dependencies and verifies GPU execution afterward", async () => {
@@ -97,5 +97,86 @@ test("desktop installer upgrades a CPU runtime before dependencies and verifies 
   } finally {
     runtime.dispose();
     await rm(root, {recursive: true, force: true, maxRetries: 3, retryDelay: 100});
+  }
+});
+
+test("GPU install or kernel failures allow verified CPU separation", async () => {
+  for (const installFails of [false, true]) {
+    const cpu = {device: "cpu", backend: "cpu", torch_available: true, errors: ["未检测到 CUDA"]};
+    const f = fixture({backend: "cuda", packages: ["torch==fixture"]}, [cpu, cpu]);
+    if (installFails) f.options.networkExecute = async () => { throw new Error("download failed"); };
+    await (await prepareYoutubeAcceleration(f.options))();
+    assert.match(f.logs.join(" "), /实际设备：cpu.*未检测到 CUDA.*通过 CPU 运算检查/);
+  }
+});
+
+test("cancelling GPU installation stops dependency preparation", async () => {
+  const f = fixture({backend: "cuda", packages: ["torch==fixture"]}, [{device: "cpu", errors: []}]);
+  const controller = new AbortController();
+  f.options.networkExecute = async () => { controller.abort(new Error("cancelled")); throw new Error("download failed"); };
+  await assert.rejects(prepareYoutubeAcceleration({...f.options, signal: controller.signal}), /cancelled/);
+});
+
+test("managed Windows startup verifies isolated CUDA, reuses it and falls back without touching CPU", {
+  skip: process.platform !== "win32", timeout: 30000,
+}, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "youtube-cuda-start-"));
+  const runtime = new YoutubePythonRuntime();
+  const sourceDirectory = path.join(root, "source");
+  const options = {
+    sourceDirectory, workingDirectory: root, pythonExecutable: "", mediaDirectories: [],
+    settings: {proxy: "", paused: true}, netdisk: async () => null, saveSettings: () => {}, log: () => {},
+  };
+  try {
+    const run = promisify(execFile);
+    await run("python", ["-m", "venv", "--without-pip", path.join(root, "python-env")]);
+    const site = path.join(root, "python-env", "Lib", "site-packages");
+    const app = path.join(sourceDirectory, "app");
+    await mkdir(app, {recursive: true});
+    await mkdir(path.join(site, "pip"));
+    await writeFile(path.join(site, "pip", "__init__.py"), "");
+    await writeFile(path.join(site, "torch.py"), "device='cpu'");
+    const trace = path.join(root, "downloads");
+    await writeFile(path.join(site, "pip", "__main__.py"), `
+import sys
+from pathlib import Path
+assert 'torch==2.11.0+cu128' in sys.argv
+target=Path(sys.argv[sys.argv.index('--target')+1])/'torch'
+target.mkdir(parents=True)
+(target/'__init__.py').write_text("device='cuda'")
+with open(${JSON.stringify(trace)},'a') as f: f.write('1')
+`);
+    await writeFile(path.join(app, "acceleration.py"), `
+import sys,json,torch
+from pathlib import Path
+flag=Path(__file__).with_name('policy').read_text()
+if '--plan' in sys.argv:
+    result={'backend':'cpu'} if flag=='cpu' else {'backend':'cuda','index':'https://vendor.example/cu128','packages':['torch==2.11.0+cu128']}
+else:
+    device='cpu' if flag=='fail' else torch.device
+    result=dict(device=device,backend=device,torch_available=True,errors=[],model_check='failed' if flag=='fail' else 'passed')
+print(json.dumps(result))
+`);
+    await writeFile(path.join(app, "desktop_bridge.py"), `
+import json,sys,torch
+sys.stdin.readline()
+print(json.dumps(dict(kind='ready',port=1,apiTransport='stdio-v1')),flush=True)
+for line in sys.stdin:
+    request=json.loads(line)
+    if request['kind']=='stop': break
+    print(json.dumps({'kind':'api-result','status':200,'value':torch.device,'id':request['id']}),flush=True)
+`);
+    for (const policy of ["cpu", "cuda", "cuda", "fail", "cuda"]) {
+      await writeFile(path.join(app, "policy"), policy);
+      await runtime.start(options);
+      assert.equal(await runtime.request("/api/environment"), policy === "cuda" ? "cuda" : "cpu");
+      assert.equal(Boolean(runtime.status().accelerationWarning), policy === "fail");
+      await runtime.stop();
+    }
+    assert.equal(await readFile(trace, "utf8"), "1");
+    assert.equal(await readFile(path.join(site, "torch.py"), "utf8"), "device='cpu'");
+  } finally {
+    await runtime.stop();
+    await rm(root, {recursive: true, force: true, maxRetries: 3});
   }
 });

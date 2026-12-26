@@ -35,6 +35,11 @@
     "!node_modules/pdfjs-dist/{build,legacy/build}/*.map",
   ],
   extraResources: [
+    {
+      from: "packages/subtitle-removal",
+      to: "subtitle-removal",
+      filter: ["python/*.py", "python/requirements.txt", "models/generator.py", "models/sttn.pth"],
+    },
     { from: "packages/media-assets/models/clip-q8", to: "media-vision" },
     { from: "packages/jianying/python", to: "jianying-automation", filter: ["**/*.py"] },
     {

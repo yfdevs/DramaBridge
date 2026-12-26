@@ -321,8 +321,8 @@ async function startBaiduNetdiskCdpPromise(
 
   const currentStatus = await checkBaiduNetdiskCdpStatus({ ...options, port });
   // Recheck immediately before an automatic restart. A timeout is inconclusive.
-  if (options.automatic && currentStatus.probeIssue !== "refused" ||
-      currentStatus.ready && !options.restart) {
+  if ((options.automatic && currentStatus.probeIssue !== "refused") ||
+      (currentStatus.ready && !options.restart)) {
     return {
       status: currentStatus,
       executablePath: currentStatus.executablePath ?? "",
@@ -365,7 +365,7 @@ async function startBaiduNetdiskCdpPromise(
   await launch(macLauncher?.executable ?? executablePath, macLauncher?.args);
   let status = await waitForCdpStatus({ port, executablePath }, waitMs);
   let launchMode: "direct" | "managed" = macLauncher ? "managed" : "direct";
-  if (!macLauncher && !status.ready && !status.cdpRunning) {
+  if (!macLauncher && status.probeIssue === "refused") {
     // Older clients accept the switch directly. Newer clients may remove it
     // during bootstrap; adapt in our own cache without changing their files.
     log("百度网盘未保留调试端口，准备独立启动适配", { executablePath });

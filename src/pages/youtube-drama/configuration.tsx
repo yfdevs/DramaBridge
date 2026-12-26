@@ -218,10 +218,13 @@ export function YoutubeConfigurationPage() {
               查看日志
             </Button>
           </div>
-          {status.installing && (
+          {(status.installing || status.starting) && (
             <p role="status" className="text-xs text-muted-foreground">
               {status.installStage || "正在准备环境…"}
             </p>
+          )}
+          {status.accelerationWarning && (
+            <p role="status" className="text-xs text-[var(--config-warning)]">{status.accelerationWarning}</p>
           )}
           {environment ? (
             <div aria-label="环境检查结果" className="space-y-3 rounded-lg bg-muted/40 p-3">
@@ -268,8 +271,13 @@ export function YoutubeConfigurationPage() {
               </div>
               {environment.acceleration && (
                 <p className="text-xs leading-5 text-muted-foreground">
-                  人声分离：{environment.acceleration.device === "cpu" ? "CPU" : `GPU（${environment.acceleration.name || environment.acceleration.device}）`}
-                  {environment.acceleration.device === "cpu" && "。未启用 AI 显卡加速；支持的显卡可点击准备环境安装对应运行时。"}
+                  人声分离：{environment.acceleration.torch_available === false ? (
+                    <span className="font-medium text-destructive">PyTorch 不可用，请重新安装依赖。</span>
+                  ) : environment.acceleration.device === "cpu" ? "CPU（可正常使用，处理速度较慢）" : `GPU（${environment.acceleration.name || environment.acceleration.device}）`}
+                  {environment.acceleration.torch_version && `，PyTorch ${environment.acceleration.torch_version}`}
+                  {!status.running && !status.starting && environment.acceleration.device === "cpu" &&
+                    environment.acceleration.errors.some(error => error.includes("NVIDIA")) &&
+                    " 启动服务时会检查驱动，并为兼容的托管环境自动准备 GPU 加速。"}
                   {environment.acceleration.errors.length > 0 && ` 检测详情：${environment.acceleration.errors.join("；")}`}
                 </p>
               )}

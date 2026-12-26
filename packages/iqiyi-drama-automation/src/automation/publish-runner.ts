@@ -157,8 +157,22 @@ export async function openIqiyiCreatePage(
   await saveCredentialState(context, options).catch(() => undefined);
 }
 
-async function validateIqiyiBasicFields(page: Page) {
-  await throwIfIqiyiFormInvalid(page);
+async function validateIqiyiBasicFields(page: Page, releaseDate: string) {
+  try {
+    await throwIfIqiyiFormInvalid(page);
+  } catch (error) {
+    // Changing onlineTime validates publishDate while it is still empty. The old
+    // message can remain visible during the date picker's exit transition.
+    if (!(error instanceof Error) || error.message !== "IQIYI_DRAMA_FORM_INVALID: 发行日期：不可为空") {
+      throw error;
+    }
+    const field = page.locator(".mp-form-item:visible:has(label[for=publishDate])");
+    const input = field.locator("input:visible").first();
+    if (!await input.count() || await input.inputValue() !== releaseDate) throw error;
+    const stale = field.locator(".mp-form-item__error").filter({ hasText: /^\s*不可为空\s*$/u });
+    await stale.first().waitFor({ state: "hidden", timeout: 2_000 }).catch(() => { throw error; });
+    await throwIfIqiyiFormInvalid(page);
+  }
   // These current-account fields can be prefilled by the platform. Never log their values.
   const empty = await page.locator(".mp-form-item.is-required:visible").evaluateAll((fields) => {
     const required = ["contactUser", "contactPhone", "contactEmail", "cost", "onlineTime", "publishDate", "nadouProApplyId"];
@@ -233,13 +247,14 @@ export async function fillIqiyiBasicFields(
     kind: "date",
     required: true,
   });
+  const releaseDate = releaseDateFor(taskRunTime);
   await fillIqiyiField(page, options, {
     aliases: ["发行日期"],
-    value: releaseDateFor(taskRunTime),
+    value: releaseDate,
     kind: "date",
     required: true,
   });
-  await validateIqiyiBasicFields(page);
+  await validateIqiyiBasicFields(page, releaseDate);
 }
 
 export async function fillIqiyiContentText(

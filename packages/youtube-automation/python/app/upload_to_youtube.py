@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from fractions import Fraction
@@ -20,7 +21,7 @@ from pipeline_events import emit, ensure_running, PipelineStopped, timed_stage, 
 from ffmpeg_progress import run_ffmpeg, run_media_process, input_duration
 from merge_plan import build_merge_plan, video_differences, MERGE_PIPELINE_VERSION, PREPARATION_VERSION
 from merge_timeline import analyze_timeline, audio_filter as timeline_audio_filter, video_filter as timeline_video_filter
-from pipeline_failure import PipelineFailure, describe_failure, emit_failure
+from pipeline_failure import PipelineFailure, describe_failure, emit_failure, safe_detail, redact_log
 from upload_recovery import file_identity, recover_upload_state, pending_result
 from media_repair import repair_source, media_failure, infrastructure_failure
 from media_probe import run_probe
@@ -939,17 +940,63 @@ def probe_readable(path: Path) -> bool:
     return r.returncode == 0
 
 
+def separation_resources():
+    if os.name != "nt":
+        return ""
+    import ctypes
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                    ("sizes", ctypes.c_uint64 * 7)]
+
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        return ""
+    total, available, _, commit, *_ = status.sizes
+    return f" 可用内存={available >> 20}/{total >> 20} MiB，可用提交额度={commit >> 20} MiB"
+
+
+def run_separation_worker(cmd):
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    tail = deque(maxlen=8)
+    started = time.monotonic()
+    next_sample = started + 60
+    # Keep stdout/stdin attached to the queue for progress and stop checks.
+    with subprocess.Popen(cmd, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                          errors="replace", env=env, **hidden_process_options()) as process:
+        print(f"[Demucs] PID={process.pid}，Python {sys.version.split()[0]}{separation_resources()}", flush=True)
+        while line := process.stderr.readline(8192):
+            if not line.strip():
+                continue
+            line = redact_log(line.rstrip())
+            print(line, flush=True)
+            progress = re.search(r"(\d+)%\|", line)
+            if not progress:
+                tail.append(line)
+            elif time.monotonic() >= next_sample:
+                print(f"[Demucs] PID={process.pid}，进度={progress[1]}%{separation_resources()}", flush=True)
+                next_sample = time.monotonic() + 60
+    code = process.returncode
+    summary = (f"Demucs PID={process.pid}，耗时 {time.monotonic() - started:.1f} 秒，"
+               f"退出码={code} (0x{code & 0xffffffff:08X}){separation_resources()}")
+    print(f"[Demucs] {summary}", flush=True)
+    return code, summary, safe_detail("\n".join(tail))
+
+
 def separate_vocals(wav: Path, out_dir: Path, fast: bool = False) -> Path:
     """隔离运行 Demucs，只保存人声并透传模型加载和推理进度"""
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-u", str(Path(__file__).with_name("separation_worker.py")), str(wav), str(out_dir)]
+    cmd = [sys.executable, "-u", "-X", "faulthandler", str(Path(__file__).with_name("separation_worker.py")), str(wav), str(out_dir)]
     if fast:
         cmd += ["--fast"]
-    try:
-        subprocess.run(cmd, check=True, env={**os.environ, "PYTHONIOENCODING": "utf-8"}, **hidden_process_options())
-    except subprocess.CalledProcessError as e:
-        detail = e.stderr.decode(errors="replace")[-500:] if e.stderr else str(e)
-        raise SystemExit(f"demucs 分离失败：{detail}")
+    print(f"[Demucs] 输入音频={wav.stat().st_size / 1048576:.1f} MiB，快速模式={fast}", flush=True)
+    code, summary, detail = run_separation_worker(cmd)
+    if code:
+        detail = summary + ("\n" + detail[-1500:] if detail else "")
+        marker = "[DEMUCS_FAST_FAIL] " if code & 0xffffffff == 0xC0000409 else ""
+        failure = describe_failure(f"{marker}Demucs 分离失败：{detail}", exit_code=code)
+        raise PipelineFailure(failure)
     vocals = out_dir / "htdemucs" / wav.stem / "vocals.wav"
     if not vocals.exists():
         raise SystemExit(f"demucs 未产出预期文件：{vocals}")

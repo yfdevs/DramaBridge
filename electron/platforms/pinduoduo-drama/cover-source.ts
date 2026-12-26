@@ -7,15 +7,17 @@ export type CoverSynopsis = {
   sources: { url: string; sheet: string; row: number; summary: string; pddSummary: string }[];
 };
 export function synopsisRows(table: TableSnapshot, title: string, url: string): CoverSynopsis["sources"] {
-  const column = (name: string) => {
+  const column = (name: string, optional = false) => {
     const found = table.headers.flatMap((header, i) => header.trim() === name ? [i] : []);
+    if (!found.length && optional) return undefined;
     if (found.length !== 1) throw Error(`“${table.sheet.title}”需要唯一的“${name}”列`);
     return found[0]!;
   };
-  const titleIndex = column("剧名"), summary = column("简介"), pddSummary = column("拼多多简介");
+  const titleIndex = column("剧名")!, summary = column("简介", true), pddSummary = column("拼多多简介", true);
   const rows = table.rows.filter(row => row.values[titleIndex]?.trim() === title.trim()).map(row => ({
     url, sheet: table.sheet.title, row: row.number,
-    summary: row.values[summary]?.trim() ?? "", pddSummary: row.values[pddSummary]?.trim() ?? "",
+    summary: summary === undefined ? "" : row.values[summary]?.trim() ?? "",
+    pddSummary: pddSummary === undefined ? "" : row.values[pddSummary]?.trim() ?? "",
   }));
   if (new Set(rows.map(row => JSON.stringify([row.summary, row.pddSummary]))).size > 1)
     throw Error(`“${table.sheet.title}”的“${title}”存在简介不同的同名记录，禁止猜选`);
@@ -30,7 +32,7 @@ export class PinduoduoCoverSource {
         [PINDUODUO_FULL_SOURCE_URL, "拼多多进度表-11月启用"],
         [PINDUODUO_DEFAULT_SOURCE_TABLE_URL, "拼多多-新剧"],
       ].map(async ([url, sheet]) => ({ url: url!, table: await this.tables.read(url!, sheet!, {
-        columns: ["剧名", "简介", "拼多多简介"], sheetId: new URL(url!).searchParams.get("sheet") ?? undefined,
+        columns: ["剧名"], optionalColumns: ["简介", "拼多多简介"], sheetId: new URL(url!).searchParams.get("sheet") ?? undefined,
       }) })));
       this.cached = { at: Date.now(), tables };
     }

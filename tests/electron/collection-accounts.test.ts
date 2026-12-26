@@ -43,6 +43,7 @@ test("edit locks the ID and preserves the schedule anchor, delete is confirmed a
     await assert.rejects(invoke("update", id, { ...settings, accountName: "  " }), /请填写账号名称/);
     await assert.rejects(invoke("update", id, { ...settings, cron: legacy.cron }), /采集频率/);
     await assert.rejects(invoke("update", id, { ...settings, intervalDays: 3 }), /采集频率/);
+    await assert.rejects(invoke("update", id, { ...settings, playbackDays: 1 }), /不支持/);
     await assert.rejects(invoke("update", "missing", settings), /没有这个采集账号/);
     await assert.rejects(invoke("delete", "missing"), /没有这个采集账号/);
     assert.deepEqual(await invoke("list"), [original, legacy]);
@@ -87,6 +88,19 @@ test("edit locks the ID and preserves the schedule anchor, delete is confirmed a
         ...(index === 2 ? { intervalDays: 3, anchorDate: formatISO(new Date(), { representation: "date" }) } : {}),
       }, legacy]);
     }
+    await edit.click();
+    await dialog.getByRole("radio", { name: "自定义" }).click();
+    const expression = dialog.getByLabel("Cron 表达式");
+    assert.equal(await expression.inputValue(), "0 0 * * *");
+    await expression.fill("0 25 * * *");
+    await save.click();
+    await dialog.getByRole("alert").waitFor();
+    await expression.fill("0 0 * * *");
+    await save.click();
+    await row.getByText("每天 00:00").waitFor();
+    await edit.click();
+    assert.equal(await expression.inputValue(), "0 0 * * *");
+    await dialog.getByRole("button", { name: "取消" }).click();
     const other = table.getByRole("row").filter({ hasText: legacy.accountId });
     await other.getByRole("button", { name: "编辑" }).click();
     assert.ok(await dialog.getByRole("radio", { name: "原频率" }).isChecked());
@@ -103,7 +117,7 @@ test("edit locks the ID and preserves the schedule anchor, delete is confirmed a
     await remove.click();
     await confirm.getByRole("button", { name: "确认删除" }).click();
     await row.waitFor({ state: "detached" });
-    await page.getByText("共 1 个账号").waitFor();
+    assert.equal(await table.getByRole("row").count(), 2);
     await assert.rejects(invoke("login", id), /没有这个采集账号/);
     await app.close();
     app = await launch();
@@ -130,6 +144,7 @@ test("collection follows service, isolates accounts, validates schedules and off
     page.on("pageerror", error => errors.push(error.message));
     const links = page.locator('.app-sidebar-content a[href^="#/"][href$="-drama/service"]');
     await links.first().waitFor();
+    const periodPlatforms = ["kuaishou-drama", "qq-drama", "taobao-drama", "douyin-drama"];
     const ids = await links.evaluateAll(nodes => nodes.map(node => node.getAttribute("href")!.split("/")[1]));
     assert.equal(ids.length, 14);
     assert.equal(new Set(ids).size, ids.length);
@@ -146,7 +161,8 @@ test("collection follows service, isolates accounts, validates schedules and off
       const routes = await page.getByRole("tab").evaluateAll(nodes => nodes.map(node => node.getAttribute("href")));
       const service = routes.indexOf(`#/${platform}/service`);
       assert.ok(service >= 0);
-      assert.equal(routes[service + (platform === "pinduoduo-drama" ? 2 : 1)], `#/${platform}/collection`);
+      const hasRepair = ["pinduoduo-drama", "tencent-huolong-drama"].includes(platform);
+      assert.equal(routes[service + (hasRepair ? 2 : 1)], `#/${platform}/collection`);
       await table.getByText("暂无采集账号").waitFor();
       await add.click();
       const hint = await dialog.locator("#collection-account-id-hint").innerText();
@@ -154,7 +170,13 @@ test("collection follows service, isolates accounts, validates schedules and off
       if (platform === "tiktok-drama") assert.match(hint, /default/);
       if (platform === "pinduoduo-drama") assert.match(hint, /手机号/);
       assert.ok(await dialog.getByRole("radio", { name: "仅手动" }).isChecked());
-      assert.equal(await dialog.getByRole("radio").count(), schedules.length);
+      assert.equal(await dialog.getByRole("radiogroup", { name: "采集频率" }).getByRole("radio").count(), schedules.length + 1);
+      const period = dialog.getByRole("radiogroup", { name: "播放量统计周期" });
+      assert.equal(await period.count(), Number(periodPlatforms.includes(platform)));
+      if (periodPlatforms.includes(platform)) {
+        assert.ok(await period.getByRole("radio", { name: "近 7 天" }).isChecked());
+        await period.getByRole("radio", { name: "昨天" }).click();
+      }
       const schedule = schedules[i % schedules.length];
       await dialog.getByRole("radio", { name: schedule.label, exact: true }).click();
       if (schedule.cron) assert.equal(await dialog.locator("code").textContent(), schedule.cron);
@@ -167,6 +189,12 @@ test("collection follows service, isolates accounts, validates schedules and off
       const row = table.getByRole("row").filter({ hasText: accountId });
       assert.deepEqual((await row.getByRole("cell").allTextContents()).slice(0, 3),
         [accountId, `测试账号 ${i}`, schedule.detail]);
+      if (periodPlatforms.includes(platform)) {
+        assert.equal(await row.getByRole("cell").nth(3).innerText(), "昨天");
+        await assert.rejects(page.evaluate(id => (window as unknown as IpcWindow).ipcRenderer.invoke(
+          id + ":collection-accounts:add", { accountId: "bad", accountName: "非法周期", playbackDays: 3 },
+        ), platform), /统计周期/);
+      }
       if (i < schedules.length && schedule.cron) {
         await row.getByText(schedule.detail).hover();
         const tooltip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: schedule.cron });
@@ -174,11 +202,12 @@ test("collection follows service, isolates accounts, validates schedules and off
         if (anchorDates.has(platform)) assert.ok((await tooltip.innerText()).includes(anchorDates.get(platform)!));
       }
       const manual = row.getByRole("button", { name: "手动采集", exact: true });
-      assert.equal(await manual.isEnabled(), platform === "kuaishou-drama");
-      if (platform === "kuaishou-drama") {
-        await assert.rejects(page.evaluate(() => (window as unknown as IpcWindow).ipcRenderer.invoke(
-          "kuaishou-drama:collection:run", "未添加的账号",
-        )), /采集账号无效/);
+      const supported = ["kuaishou-drama", "iqiyi-drama", "baidu-drama", "taobao-drama", "pinduoduo-drama", "tencent-huolong-drama", "weibo-drama", "qq-drama", "douyin-drama"].includes(platform);
+      assert.equal(await manual.isEnabled(), supported);
+      if (supported) {
+        await assert.rejects(page.evaluate(id => (window as unknown as IpcWindow).ipcRenderer.invoke(
+          id + ":collection:run", "未添加的账号",
+        ), platform), /采集账号无效/);
       }
       assert.ok(await row.getByRole("button", { name: "登录", exact: true }).isEnabled());
       await row.getByText("未登录", { exact: true }).waitFor();
@@ -186,9 +215,11 @@ test("collection follows service, isolates accounts, validates schedules and off
       assert.ok(await row.getByRole("button", { name: "删除", exact: true }).isEnabled());
       const buttonsFit = await row.getByRole("cell").last().evaluate(cell => cell.scrollWidth <= cell.clientWidth);
       assert.ok(buttonsFit, platform + " action buttons fit without clipping");
-      if (i === 0) {
+      if (!supported) {
         await manual.locator("..").hover();
         await page.locator('[data-slot="tooltip-content"]').filter({ hasText: "手动采集暂未开放" }).waitFor();
+      }
+      if (i === 0) {
         await add.click();
         await dialog.getByLabel("账号 ID").fill(accountId);
         await dialog.getByLabel("账号名称").fill("重复账号");
@@ -234,6 +265,7 @@ test("collection follows service, isolates accounts, validates schedules and off
       ), id);
       const expected = [{
         accountId, accountName: `测试账号 ${i}`, cron: schedules[i % schedules.length].cron,
+        ...(periodPlatforms.includes(id) ? { playbackDays: 1 } : {}),
         ...(anchorDates.has(id) ? { intervalDays: 3, anchorDate: anchorDates.get(id) } : {}),
       }];
       if (i === 0) expected.unshift({ accountId: "002", accountName: "备用账号", cron: null });

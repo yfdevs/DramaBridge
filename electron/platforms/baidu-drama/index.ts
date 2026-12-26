@@ -1,5 +1,6 @@
 import { accountRunPaths, assetPaths, runPaths } from "@dramabridge/file-utils";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { registerBaiduCollection } from "./collection";
 import { accountProfileAliases } from "../shared/account-profiles";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
@@ -573,11 +574,18 @@ export function openBaiduDramaLogDir() {
   return openExistingPath(paths.logDir);
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerBaiduDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("baidu-drama", id => {
+  const target = (id: string) => {
     const config = readConfig();
     const profile = accountProfiles.resolve(id, key => storagePaths(config, key).userDataDir);
     return storagePaths(config, profile);
+  };
+  const list = registerCollectionAccountHandlers("baidu-drama", target);
+  stopCollection = registerBaiduCollection(list, id => {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    return target(id);
   });
   registerAccountControl({ platform: "baidu-drama", controller: runtimeController, start: startRuntime, status });
   registerBaiduRuntimeAssetCleanup();
@@ -642,5 +650,6 @@ export function stopBaiduDramaPlatformRuntime() {
 }
 
 export function stopBaiduDramaPlatformService() {
+  stopCollection?.();
   return runtimeController.stop();
 }

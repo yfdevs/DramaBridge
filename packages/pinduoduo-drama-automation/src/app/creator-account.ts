@@ -6,6 +6,8 @@ import { requestPinduoduoPageApi } from "../repair/page-api.js";
 import { PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
 import { log } from "../shared/logger.js";
 import type { PinduoduoDramaRuntimeOptions } from "../shared/types.js";
+import { readLoginSignals } from "@dramabridge/browser-window";
+import { PinduoduoLoginRequiredError, isPinduoduoLoginRequired } from "../shared/login-required.js";
 
 const SIGNED_CREATORS_PATH = "/api/cafe/anchor/list_signed_anchors";
 const USER_INFO_PATH = "/api/cafe/login/user_info";
@@ -98,6 +100,7 @@ export async function resolvePinduoduoCreator(
 ): Promise<PinduoduoCreatorAccount> {
   const page = taskPage ?? await context.newPage();
   try {
+    if (new URL(page.url()).pathname.startsWith("/register")) throw new PinduoduoLoginRequiredError();
     if (taskPage && creatorRequests.has(page) && page.url().startsWith(PINDUODUO_MCN_ORIGIN + "/home/"))
       return await readCreatorOnPage(page, options);
     options.signal?.throwIfAborted();
@@ -116,6 +119,9 @@ export async function resolvePinduoduoCreator(
     }, { timeout: 30_000 }) : undefined;
     void agencyResponse?.catch(() => undefined);
     await page.goto(PINDUODUO_CREATOR_MANAGEMENT_LIST_URL, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    const signals = await readLoginSignals(page).catch(() => undefined);
+    if (new URL(page.url()).pathname.startsWith("/register") || signals?.login)
+      throw new PinduoduoLoginRequiredError();
     if (loginResponse) {
       const payload = parsePinduoduoRead(z.object({ success: z.literal(true), result: z.object({ user_name: z.string() }) }), await (await loginResponse).json(), "读取登录账号");
       const loginName = payload.result.user_name.trim();
@@ -133,7 +139,6 @@ export async function resolvePinduoduoCreator(
       }
     }
     let previousPage = 0;
-    let retries = 0;
     while (true) {
       options.signal?.throwIfAborted();
       const response = await responsePromise;
@@ -143,15 +148,19 @@ export async function resolvePinduoduoCreator(
         data = parsePinduoduoRead(creatorListSchema, await response.json(), "读取签约达人列表");
       } catch (error) {
         if (!(error instanceof PinduoduoReadError) || error.code !== "1050001" || previousPage) throw error;
-        if (retries >= 2) throw new SignedCreatorListUnavailable(error.code, "读取签约达人列表", "系统异常");
-        retries++;
-        log(options, "warn", "runtime", "读取签约达人列表暂时失败，正在重试", { code: error.code, attempt: retries });
-        await delay(1500 * retries, undefined, { signal: options.signal });
-        responsePromise = Promise.all([
-          page.waitForResponse(isCreatorListResponse, { timeout: 30000 }),
-          page.reload({ waitUntil: "domcontentloaded" }),
-        ]).then(([list]) => list);
-        continue;
+        try {
+          const body: unknown = response.request().postDataJSON();
+          creatorRequests.set(page, body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {});
+        } catch { creatorRequests.set(page, {}); }
+        for (let retry = 1; retry <= 2; retry++) {
+          log(options, "warn", "runtime", "读取签约达人列表暂时失败，仅重查接口", { code: error.code, attempt: retry });
+          await delay(1500 * retry, undefined, { signal: options.signal });
+          try { return await readCreatorOnPage(page, options); }
+          catch (next) {
+            if (!(next instanceof PinduoduoReadError) || next.code !== "1050001") throw next;
+          }
+        }
+        throw new SignedCreatorListUnavailable(error.code, "读取签约达人列表", "系统异常");
       }
       const { result } = data;
       if (result.page !== previousPage + 1) throw new Error("拼多多主播列表分页异常，已停止选择主播");
@@ -176,6 +185,13 @@ export async function resolvePinduoduoCreator(
       creatorId: creator.room_id,
     });
     return creator;
+  } catch (error) {
+    const signals = await readLoginSignals(page).catch(() => undefined);
+    if (isPinduoduoLoginRequired(error) || new URL(page.url()).pathname.startsWith("/register") || signals?.login) {
+      await options.onLoginState?.("login-required");
+      throw error instanceof PinduoduoLoginRequiredError ? error : new PinduoduoLoginRequiredError(undefined, { cause: error });
+    }
+    throw error;
   } finally {
     if (!taskPage) await page.close().catch(() => undefined);
   }

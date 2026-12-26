@@ -21,6 +21,13 @@ export async function isolatedDesktop(t: TestContext, { checkBaiduStartup = fals
   const bootstrap = path.join(directory, "bootstrap.mjs");
   await writeFile(bootstrap, `
     import { app } from "electron";
+    import { Server } from "node:http";
+    // Give each test its own loopback MCP endpoint even when the real app is open.
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function(port, host, ...args) {
+      if (port === 18440 && host === "0.0.0.0") return listen.call(this, 0, "127.0.0.1", ...args);
+      return listen.apply(this, arguments);
+    };
     const directory = ${JSON.stringify(directory)};
     app.setPath("userData", directory);
     app.on("browser-window-created", (_, window) => {

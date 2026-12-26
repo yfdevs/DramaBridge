@@ -12,6 +12,8 @@ export const repairTopicPageSchema = z.object({ success: z.literal(true), result
   has_more: z.boolean(), total_count: z.number().int().nonnegative().optional(),
   topic_list: z.array(z.object({
     topic_id: topicId, title: z.string(), status: z.number().int(), plan_count: z.number().int().nonnegative(),
+    feeds_count: z.number().int().nonnegative().nullish(), user_can_edit: z.boolean().nullish(),
+    cannot_publish_video_edit: z.boolean().nullish(),
     reject_tips: z.unknown().optional(), short_feed_failed_tips: z.unknown().optional(), page_context: z.string().optional(),
     user_can_delete: z.boolean().nullish(), agency_short_play_del_audit_status: z.number().int().nullish(),
     wait_online: z.boolean().nullish(), charge: z.unknown().optional(), gmt_modified: z.union([z.number(), z.string()]).nullish(),

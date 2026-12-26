@@ -1,3 +1,4 @@
+import { repairPrompt } from "@/platforms/pinduoduo-drama/repair-prompt";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -92,33 +93,7 @@ export function RepairGuide({
       (ambiguous(account) ? "（accountKey 以 " + account.accountKey.slice(0, 8) + " 开头）" : "") +
       "，无法唯一匹配时请先问我。"
     : "如果有多个拼多多账号，请先让我选一个。";
-  const target = specific
-    ? "只按下方名单逐部处理。每次向 pdd_next_repair 传一个剧名（target.title），只下载问题集。重名、未找到或没有问题集时记录原因并继续，最后汇总。"
-    : "先继续未完成的剧。没有未完成的任务时，找一部问题剧建任务，下载问题集原片。";
-  const finish =
-    step === "download"
-      ? "下载后列出剧名、问题集、原因和原片路径，不剪辑、不上传。"
-      : step === "edit"
-        ? "按问题逐集剪辑并复看，告诉我改了哪里和成片路径，不上传、不替换。"
-        : "逐集剪辑、复看并验收，用 editPlan 记录实际修改时间段、改动和原因。本剧全部问题集都通过验收后，再用 pdd_handoff_episode 逐集交接。普通补传传 allowRebuild=false。审核失败的剧需先确认我已授权删除原剧并重建，再为该剧每集传 allowRebuild=true。软件核齐全集并换入成片后才会删除原剧、重新创建并绑定。任一集失败或未完成时整剧暂停，列出还缺哪些集。保留所有原片和成片，不等上传或审核。" +
-          (specific ? "" : "本剧交接完就处理下一部，直到没有问题集。");
-  const prompt =
-    "请用 pdd-repair 和 DramaBridge MCP 处理拼多多短剧。" +
-    intro +
-    "\n" +
-    target +
-    "从作品管理按剧名查未通过作品，结合短剧详情核对。以作品名中的集号和视频 ID 为准，不按列表顺序猜集号。" +
-    "\n" +
-    (step === "download"
-      ? ""
-      : "逐集调用 pdd_prepare_drama 时，用 editPlan 写明原片时间段、具体改动和原因。") +
-    finish +
-    (specific
-      ? "每部完成后继续下一部，名单处理完即停止。\n\n剧名清单（共 " +
-        dramas.length +
-        " 部）\n" +
-        dramas.join("\n")
-      : "");
+  const prompt = repairPrompt(intro, step, specific ? dramas : undefined);
   const hint = unavailable
     ? "所选账号不可用，请重新选择。"
     : specific && !dramas.length
@@ -206,7 +181,7 @@ export function RepairGuide({
           </TabsContent>
           <TabsContent value="auto" className="text-xs text-muted-foreground">
             {step === "handoff"
-              ? "交接齐后，审核失败的剧会先备齐全集，再删除原剧并重新建剧绑定。其他剧批量补传。任一集未完成，整剧暂停。"
+              ? "逐部处理，交接后继续。整剧审核失败时，只有获得删除原剧并重建的授权后才可重建。"
               : "只处理当前一部，完成后停止。"}
           </TabsContent>
         </Tabs>

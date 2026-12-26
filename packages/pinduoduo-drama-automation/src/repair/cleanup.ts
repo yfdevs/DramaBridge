@@ -24,6 +24,8 @@ async function cleanupPlan(root: string, raw: z.infer<typeof request>) {
   dir = resolve(dir);
   const journal = join(dir, "history.jsonl");
   const records = await episodeRecords(journal);
+  if ([...records.values()].some(row => row.coverRepair && row.coverRepair.stage !== "saved"))
+    throw Error("封面修复或保存结果尚未核对，不能清理素材");
   if (!records.size || [...records.values()].some(row => !["replaced", "rebuilt"].includes(row.stage)))
     throw Error("仅可清理全部替换完成或重建完成的剧，未完成和结果待核对的任务必须保留素材");
   const rebuild = await readRebuild(dir);

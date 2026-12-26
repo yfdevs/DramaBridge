@@ -87,3 +87,16 @@ test("retries only a confirmed empty selection, at most twice", () => {
     assert.equal(canRetryEmptyEpisodeSelection(new Error(`${code}: error`), [], 0), false);
   }
 });
+
+test("50009 recovery requires a single in-batch rejection and unchanged verified counts", async () => {
+  const { rejectedTranscodeEpisode } = await import("../../src/automation/episode-submit-trace.js");
+  const attempt = { requestedAt: "", path: "", httpStatus: 200, code: 50009, message: "《早七点的乡镇顺风车-第50集》转码失败，请检查视频源是否异常" };
+  const trace = { cid: "sample", saved: 56, total: 81, detailCounts: "29/81", attempts: [attempt] };
+  assert.equal(rejectedTranscodeEpisode(trace, 29), 50);
+  for (const change of [
+    { detailCounts: undefined }, { detailCounts: "30/81" }, { detailCounts: "29/82" },
+    { detailCountsChanged: true }, { detailCheckError: "timeout" }, { attempts: [attempt, attempt] },
+    { attempts: [{ ...attempt, code: 123 }] }, { attempts: [{ ...attempt, httpStatus: 503 }] },
+    ...["第29集转码失败", "第57集转码失败", "第50集重复", "第50集、第51集转码失败"].map(message => ({ attempts: [{ ...attempt, message }] })),
+  ]) assert.equal(rejectedTranscodeEpisode({ ...trace, ...change }, 29), undefined);
+});

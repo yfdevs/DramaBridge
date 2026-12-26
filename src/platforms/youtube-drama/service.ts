@@ -9,6 +9,7 @@ export type YoutubeConfig = {
   webPort: number;
 };
 export type YoutubeStatus = {
+  accelerationWarning?: string;
   running: boolean;
   starting: boolean;
   installing: boolean;
@@ -27,7 +28,7 @@ export type YoutubeEnvironment = {
   modules: Record<string, boolean>;
   ffmpeg: boolean;
   ffprobe: boolean;
-  acceleration?: { device: string; name?: string; torch_version?: string; errors: string[] };
+  acceleration?: { torch_available?: boolean; device: string; name?: string; torch_version?: string; errors: string[] };
 };
 export type YoutubeAccount = {
   id: string;
@@ -74,6 +75,11 @@ export type YoutubeTask = {
   retry_at?: string | null;
   payload: {
     resourceName: string;
+    episodeCount?: number | null;
+    timeoutSeconds?: number;
+    fast?: boolean;
+    description?: string;
+    tags?: string[];
     title?: string;
     privacy?: string;
     mode?: string;

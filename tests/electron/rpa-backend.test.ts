@@ -462,3 +462,34 @@ test("failed task refresh retains the checkpoint instead of discarding an unackn
   runner.start(); await until(() => runner.status().phase === "error"); await runner.stop();
   assert.ok(saved);
 });
+
+for (const failure of [
+  '保存分享到网盘失败：已自动重试5次；最后请求错误=百度网盘接口 HTTP 404：/share/transfer；method=POST；目标=/成片60%/剧-第6集.mp4',
+  '[BAIDU_TRANSFER_UNAVAILABLE] 百度网盘转存接口 /share/transfer 返回 HTTP 404，回查仍缺少：/成片60%/剧-第6集.mp4',
+]) test('WeChat reports Baidu transfer outage and defers the next claim: ' + failure.slice(0, 10), async () => {
+  let saved: TransferCheckpoint | undefined;
+  let claims = 0;
+  const reports: any[] = [];
+  const api = backend((path, body) => {
+    if (path.endsWith('/page')) return ok({ total: 2, data: [{ id: 7 }, { id: 8 }] });
+    if (path.endsWith('/claim')) {
+      claims++;
+      return ok({ ...identity, platform: 'wechat-drama', originalTitle: '测试剧', payloadJson: payload });
+    }
+    reports.push(body);
+    return ok(true);
+  });
+  const runner = new TransferRunner({ backend: api, platform: 'wechat-drama', pollSeconds: 30, changed() {},
+    journal: { load: () => saved, save: value => { saved = value; } },
+    transfer: async () => { throw new Error(failure); } });
+  try {
+    runner.start();
+    await until(() => !!runner.status().nextReadAt);
+    assert.equal(claims, 1);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].rpaStatus, 'FAILED');
+    assert.match(reports[0].errorMessage, /百度网盘转存接口.*HTTP 404.*第6集/);
+    assert.doesNotMatch(reports[0].errorMessage, /模型/);
+    assert.ok(Date.parse(runner.status().nextReadAt!) - Date.now() > 14 * 60_000);
+  } finally { await runner.stop(); }
+});

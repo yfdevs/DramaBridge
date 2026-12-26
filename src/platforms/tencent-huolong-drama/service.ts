@@ -1,4 +1,12 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function collectHuolongAccount(accountId: string): Promise<{
+  albumCount: number; playbackCount: number; collectedOn: string;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("tencent-huolong-drama:collection:run", accountId);
+}
+
 export type TencentHuolongDramaLoginState = "login-required" | "logged-in" | "unknown"
 
 export type TencentHuolongDramaConfig = {

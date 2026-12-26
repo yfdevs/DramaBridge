@@ -45,15 +45,19 @@ const signedInPaths: Record<string, string> = {
 async function offlineBrowser(app: ElectronApplication) {
   return app.evaluateHandle(() => {
     const { chromium } = globalThis.require("playwright") as typeof import("playwright");
+    // Standalone saved-session checks must also stay offline.
+    globalThis.require("playwright").request.newContext = async () => {
+      throw Error("offline fixture");
+    };
     const launch = chromium.launchPersistentContext.bind(chromium);
-    const sessions: { directory: string; context: BrowserContext; visible: boolean }[] = [];
+    const sessions: { directory: string; context: BrowserContext; visible: boolean; channel?: string }[] = [];
     chromium.launchPersistentContext = async (directory, options) => {
       const context = await launch(directory, { channel: "chromium", headless: true, offline: true, viewport: null });
       await context.route("**/*", route => route.fulfill({
         contentType: "text/html; charset=utf-8",
         body: "<title>平台</title><body>测试登录<script>document.title='网站改写的标题'</script></body>",
       }));
-      sessions.push({ directory, context, visible: options?.headless === false });
+      sessions.push({ directory, context, visible: options?.headless === false, channel: options?.channel });
       return context;
     };
     const accountRequests: string[] = [];
@@ -320,6 +324,10 @@ test("interactive login uses the saved ID and name, instance profile and no acco
           lookup ? "profile-key" : accountId, "chromium-profile");
       assert.equal(opened.directory, expected, platform);
       assert.equal(opened.visible, true, platform);
+      if (platform === "qq-drama") {
+        assert.equal(await fixture.evaluate(f => f.sessions.at(-1)!.channel), "chromium");
+        assert.equal(opened.url, "https://" + host + signedInPaths[platform]);
+      }
       assert.equal(opened.count, ++count, platform);
       assert.equal(opened.tabs, 1, platform);
       assert.equal(new URL(opened.url).origin, "https://" + host, platform);
@@ -333,6 +341,10 @@ test("interactive login uses the saved ID and name, instance profile and no acco
         const tab = f.sessions.at(-1)!.context.pages()[0]!;
         await tab.evaluate(value => { document.body.textContent = value; }, value);
       }, text);
+      if (platform === "baidu-drama") {
+        await setBody("切换\n去工作台\n功能导航");
+        await status("logged-in", true);
+      }
       await setBody("请扫码登录");
       await status("login-required", true);
       if (platform === "wechat-drama") {
@@ -344,6 +356,8 @@ test("interactive login uses the saved ID and name, instance profile and no acco
       if (platform === "douyin-drama") {
         await setBody("退出登录");
         await status("logged-in", true);
+        await setBody("");
+        await status("logged-in", true);
         await fixture.evaluate(async f => {
           const tab = f.sessions.at(-1)!.context.pages()[0]!;
           await tab.goto("https://unrelated.example.test/page/workspace");
@@ -354,6 +368,9 @@ test("interactive login uses the saved ID and name, instance profile and no acco
       await fixture.evaluate(async (f, route) => {
         const tab = f.sessions.at(-1)!.context.pages()[0]!;
         await tab.goto(route, { waitUntil: "domcontentloaded" });
+        if (new URL(route).hostname === "aishortdrama.qq.com") {
+          await tab.context().addCookies(["csrf_token", "access_token"].map(name => ({ name, value: "test", url: route })));
+        }
       }, "https://" + host + signedInPaths[platform]);
       await setBody("内容管理");
       await status("logged-in", true);

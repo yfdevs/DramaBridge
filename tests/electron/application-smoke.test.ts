@@ -93,13 +93,12 @@ test("built Electron app supports platform IPC, settings, database and smooth co
       await page.waitForFunction(() => Boolean(document.querySelector(".app-workspace")?.textContent?.trim()));
       assert.ok(await page.locator(".app-workspace").innerText(), `${route} renders`);
     }
-    await page.evaluate(() => { location.hash = "/pinduoduo-drama/logs"; });
-    const levelSelector = page.getByRole("combobox", { name: "日志级别" });
-    await levelSelector.click();
-    await page.getByRole("listbox").waitFor({ state: "visible" });
+    await page.evaluate(() => { location.hash = "/pinduoduo-drama/repair"; });
+    await page.getByRole("button", { name: "更多", exact: true }).click();
+    await page.getByRole("menu").waitFor({ state: "visible" });
     await page.screenshot({ path: path.join(cache, "electron-corners-menu.png") });
     await page.keyboard.press("Escape");
-    await page.getByRole("listbox").waitFor({ state: "hidden" });
+    await page.getByRole("menu").waitFor({ state: "hidden" });
 
     if (await electron.evaluate(({ safeStorage }) => safeStorage.isEncryptionAvailable())) {
       const key = await page.evaluate(async () => {
@@ -130,8 +129,15 @@ test("built Electron app supports platform IPC, settings, database and smooth co
       const style = getComputedStyle(element);
       return { shape: style.getPropertyValue("corner-shape"), radius: style.borderTopLeftRadius };
     });
-    assert.ok(["squircle", "superellipse(2)"].includes(corners.shape));
+    assert.ok(["round", "superellipse(1)"].includes(corners.shape));
     assert.ok(Number.parseFloat(corners.radius) > 0);
+    const surface = await page.locator(".app-workspace").evaluate(element => {
+      const style = getComputedStyle(element);
+      return { shape: style.getPropertyValue("corner-shape"), left: parseFloat(style.borderTopLeftRadius), right: parseFloat(style.borderTopRightRadius) };
+    });
+    assert.ok(["squircle", "superellipse(2)"].includes(surface.shape));
+    assert.ok(surface.left > 14);
+    assert.equal(surface.right, 0);
     const round = await page.locator(".rounded-full").first().evaluate((element) => ({
       shape: getComputedStyle(element).getPropertyValue("corner-shape"),
       radius: getComputedStyle(element).borderTopLeftRadius,
@@ -176,11 +182,11 @@ test("built Electron app supports platform IPC, settings, database and smooth co
       assert.equal(initialApi.config.enabled, false);
       assert.equal(initialApi.status.running, false);
       await page.evaluate(() => { location.hash = "/app/config"; });
-      const apiSwitch = page.getByRole("switch", { name: "开启接口服务" });
+      const apiSwitch = page.getByRole("switch", { name: "本机下载接口" });
       await apiSwitch.waitFor();
       await page.locator("#port").fill(String(apiPort));
       await apiSwitch.click();
-      await page.waitForFunction(() => document.body.innerText.includes("运行中 · http://127.0.0.1:"));
+      await page.waitForFunction(() => document.body.innerText.includes("运行中：http://127.0.0.1:"));
       const api = await page.evaluate(() => window.ipcRenderer.invoke("app:config:external-api:get"));
       assert.equal(api.config.enabled, true);
       assert.equal(api.config.port, String(apiPort));

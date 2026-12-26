@@ -1,0 +1,18 @@
+{
+  "name": "@dramabridge/subtitle-removal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "setup": "python python/setup_models.py",
+    "erase": "tsx src/cli.ts",
+    "test": "tsx tests/run.ts"
+  },
+  "devDependencies": {
+    "@types/node": "latest",
+    "tsx": "^4.23.12",
+    "typescript": "7.0.2"
+  }
+}

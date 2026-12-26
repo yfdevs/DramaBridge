@@ -22,8 +22,10 @@ import {
 
 type BaiduAction = "start" | "restart";
 
-export function BaiduNetdiskPanel() {
-  const [status, setStatus] = useState<BaiduNetdiskCdpStatus | null>(null);
+export function BaiduNetdiskPanel({ status, onStatus }: {
+  status: BaiduNetdiskCdpStatus | null;
+  onStatus: (status: BaiduNetdiskCdpStatus) => void;
+}) {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusRefreshing, setStatusRefreshing] = useState(false);
   const [actionPending, setActionPending] = useState<BaiduAction | null>(null);
@@ -64,7 +66,7 @@ export function BaiduNetdiskPanel() {
 
     try {
       const nextStatus = await getBaiduNetdiskStatus();
-      setStatus(nextStatus);
+      onStatus(nextStatus);
       setStatusError(null);
     } catch (error) {
       setStatusError(baiduNetdiskErrorMessage(error));
@@ -77,12 +79,6 @@ export function BaiduNetdiskPanel() {
   useEffect(() => {
     void refreshStatus();
   }, []);
-
-  useEffect(() => {
-    if (statusRefreshing || actionPending || !status || status.ready || !status.supported) return;
-    const timer = window.setTimeout(() => void refreshStatus(), 3000);
-    return () => window.clearTimeout(timer);
-  }, [status, statusRefreshing, actionPending]);
 
   useEffect(() => {
     let disposed = false;
@@ -162,7 +158,7 @@ export function BaiduNetdiskPanel() {
 
       try {
         const result = await controlBaiduNetdiskCdp(restart);
-        setStatus(result.status);
+        onStatus(result.status);
       } catch (error) {
         toast.error(restart ? "百度网盘重启失败" : "百度网盘启动失败", {
           description: baiduNetdiskErrorMessage(error),
@@ -227,7 +223,6 @@ export function BaiduNetdiskPanel() {
           </Button>
         </div>
 
-        {status && !status.ready && <p className="text-xs text-muted-foreground">{status.message}</p>}
         {status?.os === "darwin" ? (
           <p className="text-xs text-muted-foreground">
             首次连接需联网准备组件；客户端打开后，如提示登录，请先完成登录

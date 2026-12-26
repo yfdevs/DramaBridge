@@ -23,7 +23,7 @@
 | JSON 字段 | 中文名称 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `browser.userDataDir` | 单账号浏览器登录态目录 | `.drama-runs/wechat-miniprogram-drama/auth/accounts/default/chromium-profile` | 仅命令行单 profile 模式使用；服务模式固定使用 `.drama-runs/wechat-miniprogram-drama/auth/accounts/<小程序ID>`。 |
-| `taskApiPrefix` | 小程序任务接口前缀 | `/dramaAiRpa/wechatMiniProgram` | 领取、认领和回调均使用该独立前缀，避免与微信视频号任务队列混用。 |
+| `taskApiPrefix` | 小程序任务接口前缀 | `/wechatMiniProgram` | 领取、认领和回调均使用该独立前缀，避免与微信视频号任务队列混用。 |
 | `browser.headless` | 是否无头运行 | `false` | `false` 会显示浏览器窗口，便于扫码登录。 |
 | `browser.slowMo` | 操作延迟 | `20` | 单位毫秒。 |
 | `browser.keepOpenOnError` | 出错后保持浏览器打开 | `true` | 方便排查失败页面。 |
@@ -73,7 +73,7 @@
 
 服务会为每个小程序启动一个独立 worker。worker 会按小程序 ID 领取任务，领到后立即执行，执行完成后再领取下一单；没有领到任务时会短暂等待。当前 `requestWechatMiniProgramTaskApi` 是未接入网络的正式接口占位方法，`createMockWechatMiniProgramClaimResponse` 生成包含 `code/msg/data/payloadJson` 的正式响应结构，`createMockWechatMiniProgramTask` 将其转换为 worker 使用的测试任务。正式接口可用后只需实现占位方法；响应中的 `data: null` 代表当前没有任务，不会再回退到模拟任务。
 
-`/dramaAiRpa/rpa/failCallback` 请求体：
+`/rpa/failCallback` 请求体：
 
 ```json
 {

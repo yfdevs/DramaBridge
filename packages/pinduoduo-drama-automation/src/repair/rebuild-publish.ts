@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { PinduoduoBindingPending } from "../shared/binding-pending.js";
 import { PinduoduoSubmissionRejected } from "../shared/submission.js";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -96,7 +97,9 @@ async function readPublished(run: RebuildRun) {
   const state = run.state();
   const { uid, newTopic } = state;
   if (!newTopic) throw Error("缺少新剧 ID，禁止继续发布");
-  const deadline = Date.now() + run.timeoutMs;
+  // Publication can take minutes; receipt synchronization must yield to other
+  // dramas instead of occupying the worker for the upload timeout (up to hours).
+  const deadline = Date.now() + Math.min(run.timeoutMs, 15_000);
   let failures = 0;
   for (let interval = 2000; ; interval = Math.min(30000, interval * 2)) {
     run.signal?.throwIfAborted();
@@ -112,7 +115,7 @@ async function readPublished(run: RebuildRun) {
     failures = 0;
     const remaining = deadline - Date.now();
     if (remaining <= 0)
-      throw Error(
+      throw new PinduoduoBindingPending(
         `已收到本批 ${state.pendingCount} 集发布回执，新剧暂显示 ${detail.order.length} 集。请稍后重试核对，已发布的视频不会重复提交`,
       );
     await delay(Math.min(interval, remaining), undefined, { signal: run.signal });
@@ -121,7 +124,7 @@ async function readPublished(run: RebuildRun) {
 
 export async function verifyCatalogAfterDelete(page: Page, state: RebuildState) {
   for (let attempt = 0; ; attempt++) {
-    const found = await exactTopics(page, state.uid, state.title);
+    const found = await exactTopics(page, state.uid, state.title, !!state.creationRetried && !state.newTopic);
     if (state.newTopic ? found.size === 1 && found.has(state.newTopic) : found.size === 0) return;
     // The catalog may lag a successful create or delete. Only re-read the
     // list in that case, never retry the destructive request.
@@ -226,6 +229,7 @@ export async function publishRebuiltDrama(run: RebuildRun) {
       publishedIds: ids,
       pendingCount: undefined,
       pendingIds: undefined,
+      bindingIntent: undefined,
     });
   }
   const prior = state().publishedIds.length;
@@ -320,6 +324,7 @@ export async function publishRebuiltDrama(run: RebuildRun) {
       publishedIds: verified,
       pendingCount: undefined,
       pendingIds: undefined,
+      bindingIntent: undefined,
     });
     retain();
   }

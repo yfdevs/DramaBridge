@@ -166,69 +166,7 @@ export async function stageFullDrama(
       options.signal?.throwIfAborted();
       const position = i + 1;
       const edit = accepted.get(position);
-      let target = join(root, fileName(title, position, edit ?? original));
-      try {
-        // Fix only untouched masters, before the irreversible delete. An
-        // accepted edit must retain its exact reviewed bytes throughout.
-        if (edit) {
-          await copyFile(edit, target, constants.COPYFILE_EXCL);
-        } else {
-          const meta = await readVideoStreamMetadata(original, options.signal);
-          if (meta.durationSeconds <= 30 || Math.max(meta.width, meta.height) < 1920) {
-            target = join(root, episodeFileName(title, position));
-            await renderSegments(original, target, "all", options.signal);
-          } else if (Math.min(meta.width, meta.height) < 1080 || meta.videoBitrateKbps < 6000) {
-            target = join(root, episodeFileName(title, position));
-            await ensureVideoMinimumDimensions({
-              inputFile: original,
-              outputFile: target,
-              minimumWidth: 1080,
-              minimumHeight: 1080,
-              minimumVideoBitrateKbps: 6000,
-              minimumDurationSeconds: 30,
-              signal: options.signal,
-            });
-          } else {
-            await copyFile(original, target, constants.COPYFILE_EXCL);
-          }
-        }
-        await verifyEditStreams(target, options.signal);
-      } catch (error) {
-        options.signal?.throwIfAborted();
-        const reason = error instanceof Error ? error.message : String(error);
-        throw Error("全集第 " + position + " 集规格检查失败，原剧已保留。" + reason, {
-          cause: error,
-        });
-      }
-      // Fast demux all packets, including the tail. Reading a valid header
-      // alone is insufficient for a truncated cloud download.
-      try {
-        const { stderr } = await exec(
-          resolveFfmpegExecutablePath(),
-          [
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-i",
-            target,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-c",
-            "copy",
-            "-f",
-            "null",
-            "-",
-          ],
-          { windowsHide: true, signal: options.signal, timeout: 180000 },
-        );
-        if (stderr.trim()) throw Error("文件损坏");
-      } catch {
-        options.signal?.throwIfAborted();
-        throw Error("全集第 " + position + " 集数据不完整或无法读取，原剧已保留");
-      }
+      await stageEpisodeFile(options, root, title, position, original, edit);
     }
     return await checkedStage(root, title, edits, count);
   } finally {
@@ -236,4 +174,71 @@ export async function stageFullDrama(
     // downloader's active-use reference, never issue a cloud or local deletion.
     releaseLocalMaterial(resource);
   }
+}
+
+export async function stageEpisodeFile(options: RebuildResources, root: string, title: string, position: number, original: string, edit?: string) {
+  let target = join(root, fileName(title, position, edit ?? original));
+  try {
+    // Fix only untouched masters, before the irreversible delete. An
+    // accepted edit must retain its exact reviewed bytes throughout.
+    if (edit) {
+      await copyFile(edit, target, constants.COPYFILE_EXCL);
+    } else {
+      const meta = await readVideoStreamMetadata(original, options.signal);
+      if (meta.durationSeconds <= 30 || Math.max(meta.width, meta.height) < 1920) {
+        target = join(root, episodeFileName(title, position));
+        await renderSegments(original, target, "all", options.signal);
+      } else if (Math.min(meta.width, meta.height) < 1080 || meta.videoBitrateKbps < 6000) {
+        target = join(root, episodeFileName(title, position));
+        await ensureVideoMinimumDimensions({
+          inputFile: original,
+          outputFile: target,
+          minimumWidth: 1080,
+          minimumHeight: 1080,
+          minimumVideoBitrateKbps: 6000,
+          minimumDurationSeconds: 30,
+          signal: options.signal,
+        });
+      } else {
+        await copyFile(original, target, constants.COPYFILE_EXCL);
+      }
+    }
+    await verifyEditStreams(target, options.signal);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    const reason = error instanceof Error ? error.message : String(error);
+    throw Error("全集第 " + position + " 集规格检查失败，原剧已保留。" + reason, {
+      cause: error,
+    });
+  }
+  // Fast demux all packets, including the tail. Reading a valid header
+  // alone is insufficient for a truncated cloud download.
+  try {
+    const { stderr } = await exec(
+      resolveFfmpegExecutablePath(),
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-i",
+        target,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-c",
+        "copy",
+        "-f",
+        "null",
+        "-",
+      ],
+      { windowsHide: true, signal: options.signal, timeout: 180000 },
+    );
+    if (stderr.trim()) throw Error("文件损坏");
+  } catch {
+    options.signal?.throwIfAborted();
+    throw Error("全集第 " + position + " 集数据不完整或无法读取，原剧已保留");
+  }
+  return target;
 }

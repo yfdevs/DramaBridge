@@ -1,3 +1,5 @@
+import { PinduoduoBindingPending } from "../src/shared/binding-pending.js";
+import { PinduoduoLoginRequiredError } from "../src/shared/login-required.js";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createHash } from "node:crypto";
@@ -28,6 +30,7 @@ import { episodeFileName } from "../src/repair/episode-media.js";
 import { renderedPlan } from "../src/repair/edit-plan.js";
 import { readRebuild, saveRebuild } from "../src/repair/rebuild-log.js";
 import { resolveEpisodes } from "../src/repair/episode-works.js";
+import { inspectRepairReceipts } from "../src/repair/receipt-inspection.js";
 
 const accountKey = "a".repeat(64),
   uid = "123",
@@ -68,6 +71,16 @@ const entry = (position: number, stage: Entry["stage"]): Entry => ({
   time: Date.now(),
   declaration: stage === "ready" ? undefined : 1,
 });
+test("only an explicitly queued recut may recover the exact rejection hidden by an approved unbound work", () => {
+  const old = { feedId: "1002", desc: title + "-第2集.", status: 205, publishTime: 100 };
+  const approved = { ...old, feedId: "2022", status: 300, publishTime: 200 };
+  const resolve = (id: string) => resolveEpisodes(d, [old], [old, approved], 3, new Map([[id, 2]]))
+    .sources.find(ep => ep.position === 2);
+  assert.equal(resolve("2022"), undefined);
+  assert.equal(resolve("1002")?.feedId, old.feedId);
+  assert.equal(resolve("1002")?.recut, true);
+});
+
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "drama-queue-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -88,6 +101,78 @@ async function fixture(t: TestContext) {
   };
   return { root, dir, journal, ready };
 }
+
+test("a recut of a rejected unbound upload replaces its exact predecessor in the queue", async t => {
+  const { root, journal } = await fixture(t);
+  const old: Entry = {
+    ...entry(2, "rejected"), feedId: "9002", newId: "1002", recoveryState: "editing",
+    sha: "b".repeat(64), editPlanSha: "b".repeat(64), time: Date.now() - 10000,
+  };
+  const recut = entry(2, "pending_upload");
+  await appendEntries(journal, [old, recut, { ...entry(3, "approved"), newId: "8003" }]);
+  const before = await readFile(journal, "utf8");
+  const [drama] = await listEpisodeHistory(root);
+  assert.equal(drama!.batch.ready, true);
+  assert.equal(drama!.batch.total, 1);
+  assert.equal(drama!.recoveryState, undefined);
+  const calls: string[] = [];
+  await processRepairQueue(root, async request => {
+    calls.push(request.action);
+    if (request.action === "get") return { topic, title, auditStatus: 1 };
+    assert.deepEqual(verifyBatch(d, await episodeRecords(journal), request.batch as ReturnType<typeof queuedBatch>)
+      .map(ep => ep.feedId), ["1002"]);
+  }, () => false);
+  assert.deepEqual(calls, ["get", "upload"]);
+  assert.equal(await readFile(journal, "utf8"), before);
+});
+
+test("same position alone, an unchanged file or a bound original cannot retire a rejection", async t => {
+  const { journal } = await fixture(t);
+  const old = { ...entry(2, "rejected"), feedId: "9002", newId: "1002", time: Date.now() - 10000 };
+  for (const other of [old, { ...old, sha: "a".repeat(64), newId: "9999" },
+    { ...old, sha: "a".repeat(64), unbound: false }]) {
+    await appendEntries(journal, [other, entry(2, "pending_upload")]);
+    assert.equal((await episodeRecords(journal)).size, 2);
+    assert.deepEqual(queuedBatch((await episodeRecords(journal)).values()), []);
+  }
+});
+
+test("recuts clear only their matching rejection holds and require fresh authorization on title failure", async t => {
+  const { root, journal } = await fixture(t);
+  const old = { ...entry(2, "rejected"), time: 1, newId: "8002", sha: "a".repeat(64) };
+  const approved: Entry = { ...entry(1, "approved"), newId: "8001", recoveryState: "editing",
+    recoveryIssues: [{ topic, position: 2, feedId: "8002", reason: "未通过" }] };
+  await appendEntries(journal, [approved, old, { ...entry(2, "pending_upload"), sha: old.sha, editPlanSha: old.sha }]);
+  assert.equal((await listEpisodeHistory(root))[0]!.recoveryState, "editing");
+  await appendEntries(journal, [{ ...entry(2, "pending_upload"), allowRebuild: false }]);
+  const calls: string[] = [];
+  const run = async ({ action }: { action: string }) => {
+    calls.push(action);
+    return { uid, topic, title, auditStatus: 2 };
+  };
+  await processRepairQueue(root, run, () => false);
+  await processRepairQueue(root, run, () => false);
+  const drama = (await listEpisodeHistory(root))[0]!;
+  assert.deepEqual(calls, ["get"]);
+  assert.equal(drama.auditStatus, 2);
+  assert.match(drama.recoveryNote!, /授权/);
+  assert.equal(drama.episodes[1]!.stage, "pending_upload");
+});
+
+test("a newer editable file holds both queued upload and automatic replacement of the old receipt", async t => {
+  const { root, journal, dir } = await fixture(t);
+  const folder = join(dir, "1002", "成片");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, episodeFileName(title, 2)), "final cut");
+  const calls: string[] = [];
+  for (const stage of ["pending_upload", "approved"] as const) {
+    await appendEntries(journal, [{ ...entry(2, "ready"), time: 1 },
+      { ...entry(2, stage), newId: stage === "approved" ? "8002" : undefined }]);
+    await processRepairQueue(root, async cmd => { calls.push(cmd.action); }, () => false);
+    assert.match((await listEpisodeHistory(root))[0]!.batch.hold!, /验收新版/);
+  }
+  assert.deepEqual(calls, []);
+});
 
 test("automatic blank-number recovery adds only verified episodes, downloads them and never uploads unfinished edits", async t => {
   const { root, journal } = await fixture(t);
@@ -535,6 +620,29 @@ test("unordered publish IDs are reconciled within one submitted set and never ac
   assert.deepEqual(matchReturnedBatch(rows, time, [x, y]), []);
 });
 
+test("MCP repair receipt confirmation rechecks the browser and never publishes a second time", async t => {
+  const { dir, journal } = await fixture(t);
+  const time = Date.now();
+  await appendEntries(journal, [{ ...entry(2, "sending"), time }]);
+  const hit = { feedId: "2002", desc: episodeFileName(title, 2).slice(0, -4), publishTime: time + 400 };
+  const feeds = [hit];
+  const page = {
+    url: () => "https://mcn.pinduoduo.com/home/creator/manage?uid=" + uid,
+    evaluate: async () => ({ body: { success: true, result: { total: feeds.length, feeds } } }),
+  } as unknown as import("playwright").Page;
+  const read = (revision?: string) => inspectRepairReceipts(page, uid, topic, dir, journal,
+    async () => {}, revision ? { time, revision } : undefined);
+  const revision = (await read()).batches?.[0]?.revision;
+  assert.ok(revision);
+  feeds.push({ ...hit, feedId: "2003" });
+  await assert.rejects(read(revision), /停止确认/);
+  assert.equal((await episodeRecords(journal)).get("1002")?.stage, "sending");
+  feeds.pop();
+  assert.equal((await read(revision)).stage, "accepted");
+  assert.equal((await episodeRecords(journal)).get("1002")?.newId, "2002");
+  await assert.rejects(read(revision), /停止确认/);
+});
+
 test("only a complete unique set of new works can reconcile a lost receipt, regardless of return order", () => {
   const time = Date.now();
   const sending = [2, 3].map((n) => ({ ...entry(n, "sending"), time }));
@@ -727,4 +835,99 @@ test("history and uploads follow original creation order even after new edits an
     [topic, "556"],
   );
   assert.equal(rows[0]?.createdAt, 100);
+});
+
+test("automatic retry retains backoff while accepting a new version resets it", async t => {
+  const { root, journal, ready } = await fixture(t);
+  const first = await ready(1);
+  await appendEntries(journal, [{ ...entry(1, "upload_failed"), declaration: 1,
+    recoveryAttempts: 3, recoveryCheckedAt: 123, recoveryState: "waiting" }]);
+  await handoffEpisode(root, first.input, true);
+  let saved = (await episodeRecords(journal)).get("1001")!;
+  assert.equal(saved.recoveryAttempts, 3);
+  assert.equal(saved.recoveryCheckedAt, 123);
+  await appendEntries(journal, [{ ...saved, stage: "ready", editPlan: "保留已复看的本版方案", editPlanSha: sha }]);
+  await handoffEpisode(root, first.input);
+  saved = (await episodeRecords(journal)).get("1001")!;
+  assert.equal(saved.recoveryAttempts, 0);
+  assert.equal(saved.recoveryCheckedAt, undefined);
+});
+
+test("an approved unbound episode still recovers its missing position when a transient read overwrote the note", async t => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(2, "approved"), newId: "2002",
+    note: "读取作品第 3 页失败：系统异常（平台码 40002）", recoveryCheckedAt: 1,
+    automationCheckedAt: Date.now(),
+  }]);
+  const calls: string[] = [];
+  await processRepairQueue(root, async ({ action }) => { calls.push(action); }, () => false);
+  assert.deepEqual(calls, ["recover_task"]);
+});
+
+
+test("login expiry pauses an account without marking queued videos as upload failures", async t => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [entry(1, "pending_upload")]);
+  const second = join(root, accountKey, uid, "556");
+  const otherAccount = "b".repeat(64);
+  const other = join(root, otherAccount, uid, "557");
+  for (const dir of [second, other]) {
+    await mkdir(dir, { recursive: true });
+    await appendEntries(join(dir, "history.jsonl"), [entry(1, "pending_upload")]);
+  }
+  const seen: string[] = [];
+  await processRepairQueue(root, async command => {
+    seen.push(String(command.accountKey));
+    if (command.accountKey === accountKey) throw new PinduoduoLoginRequiredError();
+  }, () => false);
+  assert.equal(seen.filter(key => key === accountKey).length, 1);
+  assert.ok(seen.includes(otherAccount));
+  assert.equal((await episodeRecords(journal)).get("1001")?.stage, "pending_upload");
+  assert.equal((await episodeRecords(join(second, "history.jsonl"))).get("1001")?.stage, "pending_upload");
+  seen.length = 0;
+  await processRepairQueue(root, async command => { seen.push(String(command.accountKey)); }, () => false, key => key !== accountKey);
+  assert.deepEqual(seen, [otherAccount]);
+});
+
+
+test("pending binding recovery runs without failed episodes and cannot enter another upload", async t => {
+  const { root, dir, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(1, "pending_upload"), recoveryCheckedAt: Date.now() - 120000, recoveryAttempts: 100 }]);
+  await saveRebuild(dir, { uid, topic, title, count: 3, batchKey: "c".repeat(64), folder: "full-test",
+    manifest: "d".repeat(64), phase: "publishing", publishedIds: [], newTopic: "777",
+    pendingCount: 3, pendingIds: ["21", "22", "23"], updatedAt: 1 });
+  const calls: string[] = [];
+  await processRepairQueue(root, async command => { calls.push(command.action); }, () => false);
+  await processRepairQueue(root, async command => { calls.push(command.action); }, () => false);
+  assert.deepEqual(calls, ["recover_task"]);
+  assert.equal((await episodeRecords(journal)).get("1001")?.stage, "pending_upload");
+});
+
+test("a delayed binding keeps its receipts and lets the next drama upload instead of marking a failure", async t => {
+  const { root, dir, journal } = await fixture(t);
+  await appendEntries(journal, [entry(1, "pending_upload")]);
+  const second = join(root, accountKey, uid, "556");
+  await mkdir(second, { recursive: true });
+  await appendEntries(join(second, "history.jsonl"), [entry(1, "pending_upload")]);
+  const calls: string[] = [];
+  await processRepairQueue(root, async command => {
+    if (command.action !== "upload") return;
+    calls.push(String(command.topic));
+    if (command.topic === topic) {
+      await saveRebuild(dir, { uid, topic, title, count: 3, batchKey: "c".repeat(64), folder: "full-test",
+        manifest: "d".repeat(64), phase: "publishing", publishedIds: [], newTopic: "777",
+        pendingCount: 3, pendingIds: ["21", "22", "23"], updatedAt: 1 });
+      throw new PinduoduoBindingPending("发布回执已保留，等待核对绑定");
+    }
+  }, () => false);
+  assert.deepEqual(calls, [topic, "556"]);
+  const saved = (await episodeRecords(journal)).get("1001")!;
+  assert.equal(saved.stage, "pending_upload");
+  assert.equal(saved.recoveryState, "waiting");
+});
+
+test("confirmed content rejection pauses automation instead of retrying the rejected version", async t => {
+  const { root, journal } = await fixture(t);
+  await appendEntries(journal, [{ ...entry(1, "upload_failed"), recoveryState: "editing", recoveryCheckedAt: 1 }]);
+  await processRepairQueue(root, async () => assert.fail("must wait for a new accepted edit"), () => false);
 });

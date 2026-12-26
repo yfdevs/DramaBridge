@@ -1,4 +1,9 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { qqDramaBrowserLaunchOptions } from "../../../packages/qq-drama-automation/src/automation/browser-session";
+import { QQ_DRAMA_ADD_URL } from "../../../packages/qq-drama-automation/src/shared/constants";
+import { registerQqCollection } from "./collection";
+import { observeQqLogin } from "./login-diagnostics";
+import { logMain } from "../../main-logger";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
@@ -443,11 +448,14 @@ async function startRuntime(selectedAccountIds: unknown) {
   return createAccountRuntimeGroup(selectedAccountIds, (id, canClaimTask) => startAccountRuntime([id], canClaimTask));
 }
 
+function browserDelayMs(config: QqDramaConfig) {
+  return Math.max(0, Number.parseFloat(config.operationDelaySeconds) || 0) * 1000;
+}
+
 async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: () => boolean) {
   process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
 
   const config = readConfig();
-  const operationDelayMs = Math.max(0, Number.parseFloat(config.operationDelaySeconds) || 0) * 1000;
   const logRetentionDays = Math.max(1, Number.parseInt(config.logRetentionDays, 10) || 3);
   const baiduNetdiskDownloadRetryAttempts = Math.max(
     0,
@@ -521,7 +529,7 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
         config: {
           browser: {
             headless: config.headless === "true",
-            slowMo: operationDelayMs,
+            slowMo: browserDelayMs(config),
           },
         },
       });
@@ -564,8 +572,22 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
   };
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerQqDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("qq-drama", id => storagePaths(readConfig(), id));
+  const collectionTarget = (id: string) => {
+    const config = readConfig();
+    return {
+      ...storagePaths(config, id),
+      // 与上剧一样先让 QQ 恢复会话，未登录时由平台跳转到登录页。
+      url: QQ_DRAMA_ADD_URL,
+      browser: qqDramaBrowserLaunchOptions(browserDelayMs(config)),
+      observeLogin: (page: import("playwright").Page) => observeQqLogin(page, result =>
+        logMain("warn", "QQ 登录诊断", result, "collection")),
+    };
+  };
+  const list = registerCollectionAccountHandlers("qq-drama", collectionTarget);
+  stopCollection = registerQqCollection(list, collectionTarget);
   registerAccountControl({ platform: "qq-drama", controller: runtimeController, start: startRuntime, status });
   registerQqRuntimeAssetCleanup();
   scheduleQqCopyrightProofCleanup();
@@ -642,5 +664,6 @@ export function stopQqDramaPlatformRuntime() {
 }
 
 export function stopQqDramaPlatformService() {
+  stopCollection?.();
   return runtimeController.stop();
 }

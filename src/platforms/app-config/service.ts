@@ -7,6 +7,9 @@ export type GlobalAppConfig = {
   backendBaseUrl: string;
   backendUsername: string;
   backendPassword: string;
+  collectionBaseUrl: string;
+  collectionUsername: string;
+  collectionPassword: string;
   theme: AppTheme;
   aiApiKey: string;
   aiBaseURL: string;
@@ -18,6 +21,7 @@ export type GlobalAppConfig = {
   baiduNetdiskAutoConnectOnStartup: boolean;
   runDataRoot: string;
   localMaterialRoot: string;
+  dagouxiongInstallDir: string;
 };
 
 export type GlobalAppConfigResult = {
@@ -91,6 +95,6 @@ export const globalAppConfigService = {
     invokeGlobalAppConfig<AiConfigTestResult>("app:config:test", config),
   testLocalVision: () => invokeGlobalAppConfig<{ elapsedMs: number }>("app:config:test-local-vision"),
   openArkApiKeyPage: () => invokeGlobalAppConfig<void>("app:config:open-ark-api-key-page"),
-  selectDirectory: (key: "runDataRoot" | "localMaterialRoot", currentPath?: string) =>
+  selectDirectory: (key: "runDataRoot" | "localMaterialRoot" | "dagouxiongInstallDir", currentPath?: string) =>
     invokeGlobalAppConfig<string | null>("app:config:select-directory", key, currentPath),
 };

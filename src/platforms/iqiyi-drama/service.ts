@@ -1,4 +1,19 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function exportIqiyiCollection(accountId: string): Promise<{
+  filePath: string; dramaCount: number; playbackCount: number;
+} | null> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中导出");
+  return window.ipcRenderer.invoke("iqiyi-drama:collection:export-json", accountId);
+}
+
+export async function collectIqiyiAccount(accountId: string): Promise<{
+  asOfDate: string; dramaCount: number; playbackCount: number;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("iqiyi-drama:collection:run", accountId);
+}
+
 export type IqiyiDramaLoginState = "login-required" | "logged-in" | "unknown"
 
 export type IqiyiDramaConfig = {

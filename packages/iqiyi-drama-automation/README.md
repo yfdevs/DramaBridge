@@ -1,5 +1,7 @@
 # @dramabridge/iqiyi-drama-automation
 
+漫剧项目列表和累计播放量的上报参数见[爱奇艺漫剧采集接口](../../docs/platform-data/iqiyi-collection.md)。
+
 爱奇艺创作者平台自动化运行时，按任务类型分别进入：
 
 - 短剧：`https://creator.iqiyi.com/miniPlay/project/create`

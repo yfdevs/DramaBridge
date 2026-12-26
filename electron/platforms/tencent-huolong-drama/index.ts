@@ -1,4 +1,6 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerHuolongCollection } from "./collection";
+import { registerHuolongRepair } from "./repair";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
@@ -341,8 +343,17 @@ export function openTencentHuolongDramaLogDir() {
   return openExistingPath(logDir);
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerTencentHuolongDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("tencent-huolong-drama", id => storagePaths(readConfig(), id));
+  const list = registerCollectionAccountHandlers("tencent-huolong-drama", id => storagePaths(readConfig(), id));
+  const resolve = (id: string) => {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    const config = readConfig();
+    return storagePaths(config, id);
+  };
+  stopCollection = registerHuolongCollection(list, resolve);
+  registerHuolongRepair(list, resolve);
   registerAccountControl({ platform: "tencent-huolong-drama", controller: controller, start: startRuntime, status });
   registerRuntimeAssetCleanupRoot({
     platform: "tencent-huolong-drama",
@@ -402,5 +413,6 @@ export function stopTencentHuolongDramaPlatformRuntime() {
 }
 
 export function stopTencentHuolongDramaPlatformService() {
+  stopCollection?.();
   return controller.stop();
 }

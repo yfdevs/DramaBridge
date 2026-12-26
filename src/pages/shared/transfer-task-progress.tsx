@@ -6,7 +6,7 @@ import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import type { RecreationTask } from "@/platforms/feishu/task-types";
 import { formatErrorMessageLayout } from "@dramabridge/automation-logging/error-layout";
 
-const steps = ["检查任务", "整理并转存素材", "生成分享链接", "保存结果"];
+const transferSteps = ["检查任务", "整理并转存素材", "生成分享链接", "保存结果"] as const;
 const successColor = "text-emerald-700 dark:text-emerald-400";
 // Remember a bounded set of task appearances so navigating back or polling
 // cannot replay the initial check animation for an execution already shown.
@@ -49,18 +49,41 @@ function CompletionFlight({ flight, onArrive }: { flight: Flight; onArrive: (fli
   );
 }
 
-export function TransferTaskProgress({ task, detail, completedSteps, phase, processing, failed, complete }: {
-  task: RecreationTask;
+type ProgressState = {
   detail?: string;
   completedSteps: number;
   phase: string;
   processing: boolean;
   failed: boolean;
   complete: boolean;
+};
+
+export function TransferTaskProgress({ task, ...state }: ProgressState & { task: RecreationTask }) {
+  return <FourStepProgress {...state} steps={transferSteps} executionKey={task.id + ":" + task.createdAt}
+    title={task.originalTitle} subtitle={<>
+      {Number.isFinite(task.episodeCount) ? `共 ${task.episodeCount} 集，计划转存 ${task.downloadCount} 集` : "集数待修正"}
+      {task.results.length > 1 && `，已生成 ${task.results.filter(result => result.shareUrl).length}/${task.results.length} 个版本链接`}
+    </>} totalCount={task.downloadCount} reported={task.state === "completed" ? task.downloadCount : task.progress?.completed}
+    stage={task.progress?.stage} />;
+}
+
+export function FourStepProgress({ steps, executionKey, title, subtitle, totalCount, reported, stage = "", material,
+  detail, completedSteps, phase, processing, failed, complete, idle = false, plain = false }: ProgressState & {
+  steps: readonly [string, string, string, string];
+  executionKey: string;
+  title: string;
+  subtitle: React.ReactNode;
+  totalCount: number;
+  reported?: number;
+  stage?: string;
+  idle?: boolean;
+  plain?: boolean;
+  material?: { preparation: string; action: string; unit: string; prepared: boolean };
 }) {
   const reducedMotion = useReducedMotion();
   const confirmed = Math.min(steps.length, Math.max(0, completedSteps));
-  const executionKey = `${task.id}:${task.createdAt}`;
+  const shimmer = material && processing && !failed && !complete ? "motion-safe:shimmer" : undefined;
+  const unit = material?.unit ?? "集";
   const [displayed, setDisplayed] = useState(
     !seenExecutions.has(executionKey) && processing && !complete && !failed ? 0 : confirmed,
   );
@@ -77,12 +100,10 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
   const sources = useRef<Array<HTMLSpanElement | null>>([]);
   const videoSource = useRef<HTMLSpanElement>(null);
   const destination = useRef<HTMLSpanElement>(null);
-  const total = Number.isFinite(task.downloadCount) ? Math.max(0, Math.floor(task.downloadCount)) : 0;
-  const reported = task.state === "completed" ? total : task.progress?.completed;
+  const total = Number.isFinite(totalCount) ? Math.max(0, Math.floor(totalCount)) : 0;
   const count = typeof reported === "number" && Number.isFinite(reported) ? Math.min(total, Math.max(0, Math.floor(reported))) : 0;
   const [episodes, setEpisodes] = useState(count);
   const latest = useRef({ steps: confirmed, episodes: count });
-  const stage = task.progress?.stage || "";
   const [hasCovers, setHasCovers] = useState(stage.includes("封面"));
   useEffect(() => { if (stage.includes("封面")) setHasCovers(true); }, [stage]);
 
@@ -135,13 +156,13 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
   const percent = Math.round((displayed + (displayed === 1 ? materialRatio : 0)) / steps.length * 100);
   const observedEpisodes = Math.max(episodes, count);
   const actualPercent = Math.round((confirmed + (confirmed === 1 && total > 0 ? observedEpisodes / total : 0)) / steps.length * 100);
-  const scanned = confirmed > 1 || observedEpisodes > 0 || Boolean(stage && !stage.includes("扫描"));
+  const scanned = confirmed > 1 || observedEpisodes > 0 || (material?.prepared ?? Boolean(stage && !stage.includes("扫描")));
   const coversActive = stage.includes("封面") && confirmed === 1;
   const videoDone = confirmed > 1 || (total > 0 && observedEpisodes >= total);
   const subsections = [
-    { key: "scan", label: "扫描素材", Icon: SearchIcon, done: scanned, active: !scanned },
+    { key: "scan", label: material?.preparation ?? "扫描素材", Icon: SearchIcon, done: scanned, active: !scanned },
     ...(hasCovers || coversActive ? [{ key: "covers", label: "整理封面", Icon: FileTextIcon, done: !coversActive && (observedEpisodes > 0 || confirmed > 1 || stage.includes("转存视频")), active: coversActive }] : []),
-    { key: "videos", label: "转存视频", Icon: PlayIcon, done: videoDone, active: scanned && !coversActive && !videoDone },
+    { key: "videos", label: material?.action ?? "转存视频", Icon: PlayIcon, done: videoDone, active: scanned && !coversActive && !videoDone },
   ];
   const failureSummary = detail?.split(/\r?\n/)[0]?.replace(/^Error:\s*/, "")
     .split(/[；;]\s*(?:errno|request_id|requestId)\s*=/)[0]?.trim();
@@ -150,16 +171,15 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
 
   return (
     <div ref={container} className="relative space-y-4 [--transfer-progress:#218358] dark:[--transfer-progress:#3dd68c]" data-transfer-progress>
-      <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-4">
+      <div className={cn("flex items-start justify-between gap-4", !plain && "border-b border-border/60 pb-4")}>
         <div className="min-w-0 space-y-1.5 pt-0.5">
-          <h2 className="break-words text-sm font-medium leading-5">{task.originalTitle}</h2>
+          <h2 className="break-words text-sm font-medium leading-5">{title}</h2>
           <p className="text-xs leading-5 text-muted-foreground">
-            {Number.isFinite(task.episodeCount) ? `共 ${task.episodeCount} 集，计划转存 ${task.downloadCount} 集` : "集数待修正"}
-            {task.results.length > 1 && `，已生成 ${task.results.filter(result => result.shareUrl).length}/${task.results.length} 个版本链接`}
+            {subtitle}
           </p>
         </div>
         <motion.span ref={destination} role="progressbar" aria-label="任务总进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={actualPercent}
-          aria-valuetext={`${phase}，已完成 ${confirmed} / ${steps.length} 步，视频 ${observedEpisodes}/${total} 集`} title={`${phase}，${actualPercent}%，视频 ${observedEpisodes}/${total} 集`}
+          aria-valuetext={`${phase}，已完成 ${confirmed} / ${steps.length} 步，视频 ${observedEpisodes}/${total} ${unit}`} title={`${phase}，${actualPercent}%，视频 ${observedEpisodes}/${total} ${unit}`}
           initial={false} animate={{ scale: failed && !reducedMotion ? [1, 0.94, 1] : 1 }}
           transition={{ duration: reducedMotion ? 0 : 0.4, ease: "easeOut" }}
           className="relative flex size-12 shrink-0 items-center justify-center text-[var(--transfer-progress)]">
@@ -192,7 +212,7 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
       <ol aria-label="任务步骤" className="space-y-2.5">
         {steps.map((label, index) => {
           const done = index < confirmed;
-          const active = index === confirmed;
+          const active = !idle && index === confirmed;
           const error = active && failed;
           const Icon = done ? CheckCircleIcon : error ? CircleAlertIcon : active && processing ? CircleDashedIcon : active ? StopCircleIcon : CircleIcon;
           return (
@@ -209,7 +229,7 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
                 </span>
               </MarkerIcon>
               <MarkerContent className="flex-1">
-                {label}
+                <span className={active ? shimmer : undefined}>{label}</span>
                 {index === 1 && (active || done) && (
                   <span role="list" aria-label="素材处理子步骤" className="mt-2 block space-y-2 font-normal">
                     {subsections.map(item => {
@@ -226,14 +246,14 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
                           </span>
                         </MarkerIcon>
                         <MarkerContent className="flex-1">{item.label}</MarkerContent>
-                        {item.key === "videos" && total > 0 && <span className="tabular-nums">{episodes} / {total} 集</span>}
+                        {item.key === "videos" && total > 0 && <span className="tabular-nums">{episodes} / {total} {unit}</span>}
                       </Marker>;
                     })}
                   </span>
                 )}
-                {active && !failed && detail && detail !== label && detail !== `正在${label}` && (index !== 1 || !/扫描|转存视频|封面/.test(detail)) && <span role="status" className="mt-0.5 block break-words font-normal text-muted-foreground">{detail}</span>}
+                {active && !failed && detail && detail !== label && detail !== `正在${label}` && (material || index !== 1 || !/扫描|转存视频|封面/.test(detail)) && <span role="status" className="mt-0.5 block break-words font-normal text-muted-foreground"><span className={shimmer}>{detail}</span></span>}
               </MarkerContent>
-              <span className={cn("shrink-0 font-normal", error && "text-destructive")}>
+              <span className={cn("shrink-0 font-normal", error && "text-destructive", active && shimmer)}>
                 {done ? "已完成" : error ? "失败" : active ? processing ? "进行中" : "已暂停" : failed ? "未执行" : "待处理"}
               </span>
             </Marker>
@@ -244,7 +264,7 @@ export function TransferTaskProgress({ task, detail, completedSteps, phase, proc
         {failed && <motion.div key="failure-detail" role="alert" data-transfer-failure
           initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}
           transition={{ duration: reducedMotion ? 0 : 0.25, ease: [0.16, 1, 0.3, 1] }} className="overflow-hidden text-xs">
-          <div className="space-y-2 border-t border-border/60 pt-3">
+          <div className={cn("space-y-2", !plain && "border-t border-border/60 pt-3")}>
             <p className="leading-5 text-muted-foreground">停在{steps[confirmed] ? `“${steps[confirmed]}”` : "当前步骤"}，进度 {percent}%</p>
             <p className="break-words leading-5 text-destructive">{failureSummary || "处理未完成，请稍后重试"}</p>
             {hasFailureDetails && <details className="text-muted-foreground">

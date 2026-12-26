@@ -26,7 +26,8 @@ function normalizeName(value: string) {
 }
 
 function buildSubtitle(protagonist: string) {
-  return `${Array.from(protagonist).slice(0, 9).join("")}逆袭人生`;
+  const name = Array.from(protagonist).slice(0, 9).join("");
+  return name.length === 1 ? `${name}的逆袭人生` : `${name}逆袭人生`;
 }
 
 export function repairTencentHuolongSubtitle(value: string, options: TencentHuolongRuntimeOptions, reason: string) {
@@ -37,7 +38,7 @@ export function repairTencentHuolongSubtitle(value: string, options: TencentHuol
     value, reason, preferModel: true,
     ...huolongSubtitleInstructions,
     clean: text => text.normalize("NFKC").replace(/[^\u4e00-\u9fffA-Za-z0-9]/gu, ""),
-    isValid: text => /^[\u4e00-\u9fffA-Za-z0-9]{1,9}逆袭人生$/u.test(text),
+    isValid: text => /^[\u4e00-\u9fffA-Za-z0-9]{2,9}逆袭人生$/u.test(text),
     models,
   });
 }
@@ -160,31 +161,35 @@ export async function resolveTencentHuolongCreativeMetadata(
   let isCostume = payload.isCostume;
   if (!protagonist || (requiresKeywords && (keywords.length < 2 || !era || !isCostume))) {
     if (!options.aiClient) throw new Error("TENCENT_HUOLONG_DRAMA_AI_CLIENT_REQUIRED_FOR_METADATA");
-    const request = {
-      ...buildHuolongMetadataPrompts(payload, {
-        era, isCostume, protagonist, requiresKeywords, keywords, keywordValues: tencentHuolongKeywordValues,
-      }),
-      maxTokens: 1024,
-      temperature: 0,
-    };
-    let result = await options.aiClient.generateText(request);
-    let analyzed = parseAiMetadata(result.text);
     const evidence = `${payload.title}\n${payload.summary}`;
-    analyzed.protagonistName = groundedName(analyzed.protagonistName, evidence);
-    if (result.finishReason === "length" || (!protagonist && !analyzed.protagonistName)) {
-      log(options, `[tencent-huolong-drama] 元数据回复${result.finishReason === "length" ? "被截断" : "缺少主人公姓名"}，补充分析一次`);
-      const context = !protagonist && !analyzed.protagonistName ? await loadAdditionalContext?.() : undefined;
-      result = await options.aiClient.generateText({
-        ...request, maxTokens: 2048,
-        prompt: buildHuolongMetadataRetryPrompt(request.prompt, context),
+    let context: string | undefined;
+    for (const attempt of [1, 2]) {
+      const prompts = buildHuolongMetadataPrompts(payload, {
+        era, isCostume, protagonist, requiresKeywords, keywords, keywordValues: tencentHuolongKeywordValues,
       });
-      analyzed = parseAiMetadata(result.text);
-      analyzed.protagonistName = groundedName(analyzed.protagonistName, evidence + (context ?? ""));
+      const result = await options.aiClient.generateText({
+        ...prompts,
+        prompt: attempt === 1 ? prompts.prompt : buildHuolongMetadataRetryPrompt(prompts.prompt, context),
+        maxTokens: attempt === 1 ? 1024 : 2048,
+        temperature: 0,
+      });
+      const truncated = result.finishReason === "length";
+      if (!truncated) {
+        const analyzed = parseAiMetadata(result.text);
+        protagonist ||= groundedName(analyzed.protagonistName, `${evidence}\n${context ?? ""}`);
+        if (requiresKeywords) keywords = uniqueKeywords([...keywords, ...analyzed.keywords]);
+        era ??= analyzed.era;
+        isCostume ??= analyzed.isCostume;
+      }
+      const missing = [
+        !protagonist && "主人公姓名",
+        requiresKeywords && !era && "年代",
+        requiresKeywords && !isCostume && "是否古装",
+      ].filter(Boolean);
+      if (attempt === 2 || (!truncated && !missing.length)) break;
+      log(options, `[tencent-huolong-drama] ${truncated ? "元数据回复被截断" : `缺少${missing.join("、")}`}，补充分析一次`);
+      context = await loadAdditionalContext?.();
     }
-    protagonist ||= analyzed.protagonistName;
-    if (requiresKeywords) keywords = uniqueKeywords([...keywords, ...analyzed.keywords]);
-    era ??= analyzed.era;
-    isCostume ??= analyzed.isCostume;
     log(options, `[tencent-huolong-drama] AI 元数据分析完成：关键词=${keywords.join("、") || "未识别"}`);
   }
 

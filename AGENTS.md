@@ -46,6 +46,12 @@ When adding a new platform:
 6. Add platform-specific package scripts in `package.json`.
 7. Share Playwright browser binaries through `.cache/playwright-browsers` unless a platform explicitly requires a different browser engine or version.
 
+## Collection Status Fields
+
+- Whenever adding or changing a platform collector, verify each status against the platform's raw response, enum endpoint or filter options. Check the exported labels against the same records by stable ID. Use REA on redacted captures or the relevant UI code when the mapping is unclear.
+- Send the original code in its native type and keep display text separate. Prefer per-record codes, then a current platform dictionary for label-only exports. Never infer codes from label order or silently default unknown values.
+- Document the mapping, its source and unverified values in the platform collection contract. Test renamed labels, unknown values and separate status dimensions.
+
 ## Verification
 
 Before handing off changes, run the relevant checks:

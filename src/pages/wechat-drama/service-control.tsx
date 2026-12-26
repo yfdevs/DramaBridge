@@ -16,7 +16,7 @@ const initialStatus: WechatVideoServiceStatus = {
 };
 
 function successMessage(status: WechatVideoServiceStatus) {
-  return status.running ? "微信视频号服务已启动" : "微信视频号服务已停止";
+  return status.running ? "视频号材料准备已启动，当前不上传" : "微信视频号服务已停止";
 }
 
 export function WechatServiceControlPage() {
@@ -74,7 +74,12 @@ export function WechatServiceControlPage() {
       running={status.running}
       startDisabled={accountsLoading || accountsError !== null || selectedIds.length === 0}
       onToggle={() => void toggleService()}
-      toolbarAction={<ManualTaskCleanupButton disabled={loading} onCleanup={wechatVideoService.cleanupTasks} onComplete={() => refreshStatus(true)} />}
+      toolbarAction={
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">仅准备材料 · 不上传 · 进度见实时日志</span>
+          <ManualTaskCleanupButton disabled={loading} onCleanup={wechatVideoService.cleanupTasks} onComplete={() => refreshStatus(true)} />
+        </div>
+      }
       beforeBrowserInstances={
         <AccountSelection controls={wechatVideoService.accountControl} runtimes={status.videoAccounts.map(a => ({ ...a, accountId: a.videoAccountId }))}
           locked={loading || status.running}

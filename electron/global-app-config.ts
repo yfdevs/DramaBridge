@@ -36,6 +36,9 @@ export type GlobalAppConfig = {
   backendBaseUrl: string;
   backendUsername: string;
   backendPassword: string;
+  collectionBaseUrl: string;
+  collectionUsername: string;
+  collectionPassword: string;
   theme: "system" | "light" | "dark";
   aiApiKey: string;
   aiBaseURL: string;
@@ -47,12 +50,16 @@ export type GlobalAppConfig = {
   baiduNetdiskAutoConnectOnStartup: boolean;
   runDataRoot: string;
   localMaterialRoot: string;
+  dagouxiongInstallDir: string;
 };
 
 type StoredGlobalAppConfig = {
   backendBaseUrl?: string;
   backendUsername?: string;
   backendPasswordCiphertext?: string;
+  collectionBaseUrl?: string;
+  collectionUsername?: string;
+  collectionPasswordCiphertext?: string;
   theme?: GlobalAppConfig["theme"];
   aiApiKeyCiphertext: string;
   aiBaseURL: string;
@@ -64,6 +71,7 @@ type StoredGlobalAppConfig = {
   baiduNetdiskAutoConnectOnStartup?: boolean;
   runDataRoot?: string;
   localMaterialRoot?: string;
+  dagouxiongInstallDir?: string;
 };
 
 type GlobalAppConfigStore = {
@@ -92,6 +100,7 @@ const defaultStoredConfig: StoredGlobalAppConfig = {
   baiduNetdiskAutoConnectOnStartup: true,
   runDataRoot: "",
   localMaterialRoot: "",
+  dagouxiongInstallDir: "",
 };
 
 let registered = false;
@@ -183,6 +192,9 @@ function normalizeGlobalAppConfig(config: Partial<GlobalAppConfig>): GlobalAppCo
     backendBaseUrl: config.backendBaseUrl?.trim() || "http://180.184.76.232:19090",
     backendUsername: config.backendUsername?.trim() || "",
     backendPassword: config.backendPassword || "",
+    collectionPassword: config.collectionPassword || "",
+    collectionBaseUrl: config.collectionBaseUrl?.trim() || "http://180.184.103.133:9091",
+    collectionUsername: config.collectionUsername?.trim() || "",
     theme: normalizeTheme(config.theme),
     aiApiKey: config.aiApiKey?.trim() ?? "",
     aiBaseURL: normalizeBaseURL(config.aiBaseURL),
@@ -199,6 +211,7 @@ function normalizeGlobalAppConfig(config: Partial<GlobalAppConfig>): GlobalAppCo
     runDataRoot: config.runDataRoot?.trim() ?? "",
     baiduNetdiskAutoConnectOnStartup: normalizeBoolean(config.baiduNetdiskAutoConnectOnStartup, true),
     localMaterialRoot: config.localMaterialRoot?.trim() ?? "",
+    dagouxiongInstallDir: config.dagouxiongInstallDir?.trim() ?? "",
   };
 }
 
@@ -224,6 +237,9 @@ export function readGlobalAppConfig(): GlobalAppConfig {
     backendBaseUrl: config.backendBaseUrl?.trim() || "http://180.184.76.232:19090",
     backendUsername: config.backendUsername || "",
     backendPassword: decryptApiKey(config.backendPasswordCiphertext || ""),
+    collectionPassword: decryptApiKey(config.collectionPasswordCiphertext || ""),
+    collectionBaseUrl: config.collectionBaseUrl?.trim() || "http://180.184.103.133:9091",
+    collectionUsername: config.collectionUsername?.trim() || "",
     theme: normalizeTheme(config.theme),
     aiApiKey: decryptApiKey(config.aiApiKeyCiphertext),
     aiBaseURL: normalizeBaseURL(config.aiBaseURL),
@@ -240,6 +256,7 @@ export function readGlobalAppConfig(): GlobalAppConfig {
     runDataRoot: config.runDataRoot?.trim() ?? "",
     baiduNetdiskAutoConnectOnStartup: normalizeBoolean(config.baiduNetdiskAutoConnectOnStartup, true),
     localMaterialRoot: config.localMaterialRoot?.trim() ?? "",
+    dagouxiongInstallDir: config.dagouxiongInstallDir?.trim() ?? "",
   };
 }
 
@@ -266,6 +283,9 @@ function saveGlobalAppConfig(config: Partial<GlobalAppConfig>) {
     backendBaseUrl: normalized.backendBaseUrl,
     backendUsername: normalized.backendUsername,
     backendPasswordCiphertext: encryptApiKey(normalized.backendPassword),
+    collectionBaseUrl: normalized.collectionBaseUrl,
+    collectionUsername: normalized.collectionUsername,
+    collectionPasswordCiphertext: encryptApiKey(normalized.collectionPassword),
     theme: normalized.theme,
     aiApiKeyCiphertext: encryptApiKey(normalized.aiApiKey),
     aiBaseURL: normalized.aiBaseURL,
@@ -277,6 +297,7 @@ function saveGlobalAppConfig(config: Partial<GlobalAppConfig>) {
     runDataRoot: normalized.runDataRoot,
     baiduNetdiskAutoConnectOnStartup: normalized.baiduNetdiskAutoConnectOnStartup,
     localMaterialRoot: normalized.localMaterialRoot,
+    dagouxiongInstallDir: normalized.dagouxiongInstallDir,
   });
 
   return normalized;
@@ -352,15 +373,36 @@ export function getGlobalMaterialDirectory() {
   return getStore().get("config").localMaterialRoot?.trim() || path.join(app.getPath("downloads"), "DramaBridge");
 }
 
+export function getDagouxiongInstallDir() {
+  return getStore().get("config").dagouxiongInstallDir?.trim() ?? "";
+}
+
+export function getStudioArkKey() {
+  const config = getStore().get("config");
+  if (normalizeBaseURL(config.aiBaseURL) !== RECOMMENDED_AI_BASE_URL)
+    throw new Error("全局 AI 服务使用了其他接口，无法复用密钥。请在大狗熊的头像 → API 设置中单独配置。");
+  try {
+    return decryptApiKey(config.aiApiKeyCiphertext).trim();
+  } catch {
+    throw new Error("无法读取火山方舟密钥，请在全局配置 → AI 服务中重新填写并保存。");
+  }
+}
+
+type DirectoryKey = "runDataRoot" | "localMaterialRoot" | "dagouxiongInstallDir";
+
 async function selectGlobalDirectory(
   event: IpcMainInvokeEvent,
-  key: "runDataRoot" | "localMaterialRoot",
+  key: DirectoryKey,
   currentPath?: string,
 ) {
   return selectDirectory(event, {
-    title: key === "runDataRoot" ? "选择运行数据目录" : "选择素材目录",
+    title: {
+      runDataRoot: "选择运行数据目录",
+      localMaterialRoot: "选择素材目录",
+      dagouxiongInstallDir: "选择大狗熊安装目录（包含 app 文件夹）",
+    }[key],
     defaultPath: directoryDefaultPath(currentPath, app.getPath("documents")),
-    properties: ["openDirectory", "createDirectory"],
+    properties: key === "dagouxiongInstallDir" ? ["openDirectory"] : ["openDirectory", "createDirectory"],
   });
 }
 
@@ -487,8 +529,8 @@ export function registerGlobalAppConfigHandlers(
   ipcMain.handle("app:config:open-ark-api-key-page", () => shell.openExternal(ARK_API_KEY_URL));
   ipcMain.handle(
     "app:config:select-directory",
-    (event, key: "runDataRoot" | "localMaterialRoot", currentPath?: string) => {
-      if (key !== "runDataRoot" && key !== "localMaterialRoot") {
+    (event, key: DirectoryKey, currentPath?: string) => {
+      if (key !== "runDataRoot" && key !== "localMaterialRoot" && key !== "dagouxiongInstallDir") {
         throw new Error("APP_CONFIG_DIRECTORY_KEY_INVALID");
       }
       return selectGlobalDirectory(event, key, currentPath);

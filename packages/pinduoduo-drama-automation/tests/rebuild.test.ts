@@ -13,6 +13,7 @@ import { readRebuild, saveRebuild } from "../src/repair/rebuild-log.js";
 import { fullDramaFiles, restoreStagedDrama } from "../src/repair/rebuild-media.js";
 import { prepareOriginalCover } from "../src/repair/rebuild-cover.js";
 import { uploadForm } from "./app/repair-upload-form.js";
+import { queueApprovedRebuild } from "../src/repair/rebuild.js";
 
 const title = "海边测试剧",
   uid = "123",
@@ -22,6 +23,48 @@ const title = "海边测试剧",
 const order = ["21", "22", "23"];
 const newIds = ["501", "502", "503"];
 const named = (n: number) => episodeFileName(title, n);
+
+test("rebuild queues approved receipts and fresh edits together only after full validation", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pdd-mixed-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const journal = join(dir, "history.jsonl");
+  const sources = order.map((feedId, index) => ({ feedId, position: index + 1, unbound: false }));
+  const drama = {
+    topic_id: topic, topic_title: title, short_play_audit_status: 2,
+    catalog: { topic, title, status: 2, count: 3, canDelete: true },
+    count: 3, feeds_count: 3, order, sources, unresolved: [], duplicates: [],
+  } as Parameters<typeof queueApprovedRebuild>[2];
+  const batch = [];
+  for (const source of sources) {
+    const { position, feedId } = source;
+    const file = join(dir, named(position));
+    await writeFile(file, feedId);
+    const sha = await digest(file);
+    const folder = join(dir, feedId, "已验收", sha);
+    await mkdir(folder, { recursive: true });
+    await copyFile(file, join(folder, named(position)));
+    batch.push({ feedId, position, sha, declaration: position === 3 ? 1 : 2 });
+    await appendEntry(journal, {
+      ...source, sha, title, order, time: Date.now(), allowRebuild: false,
+      recoveryState: position === 1 ? "editing" : undefined,
+      stage: position === 1 ? "approved" : position === 2 ? "pending_upload" : "ready",
+      newId: position === 1 ? "777" : undefined, declaration: position === 3 ? undefined : 2,
+      editPlan: "删除片尾", editPlanSha: sha,
+    });
+  }
+  const last = (await episodeRecords(journal)).get("23")!;
+  await appendEntry(journal, { ...last, stage: "review", newId: "888" });
+  await assert.rejects(queueApprovedRebuild(dir, topic, drama, batch), /第 3 集/);
+  await appendEntry(journal, { ...last, editPlanSha: batch[0]!.sha });
+  await assert.rejects(queueApprovedRebuild(dir, topic, drama, batch), /第 3 集/);
+  await appendEntry(journal, last);
+  assert.equal((await episodeRecords(journal)).get("21")?.stage, "approved");
+  await queueApprovedRebuild(dir, topic, drama, batch);
+  const queued = [...(await episodeRecords(journal)).values()];
+  assert.ok(queued.every(ep => ep.stage === "pending_upload" && ep.allowRebuild && !ep.recoveryState));
+  assert.deepEqual(queued.map(ep => ep.declaration), [2, 2, 1]);
+  await assert.rejects(queueApprovedRebuild(dir, topic, drama, batch), /已交接/);
+});
 const publishForm =
   uploadForm(false, "request.feeds.forEach(f=>f.topicId=Number(window.selectedDrama))").replace(
     "cards.appendChild(card);",

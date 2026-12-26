@@ -1,5 +1,7 @@
 # 淘宝短剧批量上传自动化
 
+合集上架条件、平台状态枚举及单日与近 7 日播放量上报示例见[淘宝合集采集接口](../../docs/platform-data/taobao-collection.md)。
+
 淘宝平台与 QQ 平台采用相同的后台任务模式：读取后台启用账号，为每个账号启动独立浏览器，从接口领取 READY 任务，自动创建并填写短剧合集，再进入批量发布页上传视频并回写结果。
 
 ## 执行流程
@@ -39,10 +41,10 @@
 
 ## 后台接口
 
-- `POST /dramaAiRpa/taobao/accountConfig/page`：读取启用账号。
-- `POST /dramaAiRpa/taobao/accountTask/page`：按账号查询 `READY` 任务。
-- `POST /dramaAiRpa/taobao/rpa/claim`：携带 `accountTaskId`、`workerId` 原子领取任务，只有成功方执行上传。
-- `POST /dramaAiRpa/taobao/rpa/report`：携带本轮领取返回的 `workerId`、`attemptCount` 回写结果。
+- `POST /taobao/accountConfig/page`：读取启用账号。
+- `POST /taobao/accountTask/page`：按账号查询 `READY` 任务。
+- `POST /taobao/rpa/claim`：携带 `accountTaskId`、`workerId` 原子领取任务，只有成功方执行上传。
+- `POST /taobao/rpa/report`：携带本轮领取返回的 `workerId`、`attemptCount` 回写结果。
 
 领取及回写使用新版淘宝身份校验协议，其他平台不受影响。桌面端通过已有 `systeminformation` 库读取系统 UUID，哈希后加上每次进程启动的随机 UUID 生成不超过 128 字符的执行器身份；系统标识不可用时将安装 UUID 保存到 electron-store。每个进程的身份固定，同机不同进程身份不同。账号配置中的
 `rpaProfileKey` 优先作为浏览器登录态目录标识；未配置时使用 `accountId`。

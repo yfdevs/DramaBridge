@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom";
 import { StateView } from "@/components/ui/state-view";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FilterSearchField, FilterToolbar } from "@/components/filter-controls";
@@ -5,20 +6,20 @@ import { managementTableClass } from "@/pages/shared/management-layout";
 import {
   ActivityIcon,
   ArrowDownToLineIcon,
-  BugBoldIcon,
-  ChartDuotoneIcon,
+  BugIcon,
+  ChartBarIcon,
+  CircleAlertIcon,
   CloseIcon,
-  DangerTriangleBoldIcon,
-  DangerCircleBoldIcon,
+  DangerTriangleIcon,
   FileTerminalIcon,
-  FolderOpenDuotoneIcon,
-  InfoCircleBoldIcon,
+  FolderOpenIcon,
+  InfoIcon,
   ListArrowDownIcon,
   PanelRightOpenIcon,
-  PauseCircleDuotoneIcon,
-  PlayCircleDuotoneIcon,
+  PauseCircleLinearIcon,
+  PlayCircleLinearIcon,
   RefreshIcon,
-  TrashDuotoneIcon,
+  TrashIcon,
   UndoIcon,
   type SolarIcon,
 } from "@/components/ui/solar-icons";
@@ -78,10 +79,10 @@ function appendEntries(current: ViewerEntry[], next: ViewerEntry[]) {
 }
 
 const levelIcons = {
-  info: InfoCircleBoldIcon,
-  warn: DangerTriangleBoldIcon,
-  error: DangerCircleBoldIcon,
-  debug: BugBoldIcon,
+  info: InfoIcon,
+  warn: DangerTriangleIcon,
+  error: CircleAlertIcon,
+  debug: BugIcon,
 };
 
 function LogAction({
@@ -119,7 +120,7 @@ function LogAction({
           />
         }
       >
-        <Icon className="size-[18px]" />
+        <Icon />
       </TooltipTrigger>
       <TooltipContent side="bottom" align="end" sideOffset={8}>
         {hint}
@@ -389,7 +390,8 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
   const [pendingCount, setPendingCount] = useState(0);
   const [follow, setFollow] = useState(true);
   const [selected, setSelected] = useState<ViewerEntry | null>(null);
-  const [source, setSource] = useState("");
+  const initialSource = useLocation().state?.logSource;
+  const [source, setSource] = useState<string>(typeof initialSource === "string" ? initialSource : "");
   const [showChart, setShowChart] = useState(true);
   const [jumpId, setJumpId] = useState<number | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -607,7 +609,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
       <WorkspaceActions label="日志操作">
         <div className="flex items-center gap-0.5">
           <LogAction
-            icon={paused ? PlayCircleDuotoneIcon : PauseCircleDuotoneIcon}
+            icon={paused ? PlayCircleLinearIcon : PauseCircleLinearIcon}
             label={paused ? "继续刷新日志" : "暂停刷新日志"}
             hint={paused && pendingCount ? `继续刷新，${pendingCount} 条待更新` : undefined}
             pressed={paused}
@@ -621,7 +623,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
             onClick={() => (follow && !paused ? setFollow(false) : followLatest())}
           />
           <LogAction
-            icon={ChartDuotoneIcon}
+            icon={ChartBarIcon}
             label="显示时间分布"
             pressed={showChart}
             hint={showChart ? "收起时间分布" : "显示时间分布"}
@@ -631,12 +633,12 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
         <span className="h-3.5 w-px bg-border" aria-hidden="true" />
         <div className="flex items-center gap-0.5">
           <LogAction
-            icon={FolderOpenDuotoneIcon}
+            icon={FolderOpenIcon}
             label="打开日志目录"
             onClick={() => void openFolder()}
           />
           <LogAction
-            icon={TrashDuotoneIcon}
+            icon={TrashIcon}
             label="清理当前日志"
             disabled={clearing || !filePath}
             destructive
@@ -651,7 +653,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
           value={query}
           onChange={setQuery}
         />
-        {sources.length > 1 && (
+        {(sources.length > 1 || source) && (
           <ListFilterSelect
             group={{
               key: "source",
@@ -660,6 +662,7 @@ function PlatformLogViewer({ platform }: { platform: PlatformId }) {
               defaultValue: "",
               options: [
                 { value: "", label: "全部" },
+                ...(source && !sources.includes(source) ? [{ value: source, label: sourceLabel(source, platform) }] : []),
                 ...sources.map((value) => ({ value, label: sourceLabel(value, platform) })),
               ],
               onChange: setSource,

@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FeishuClient, FeishuTables, columnName, cellText, type TableSnapshot } from "../src/index.js";
 
+test("credential check never reads tables or returns tokens", async () => {
+  const client = new FeishuClient({ appId: "test", appSecret: "secret" }, async url => {
+    assert.equal(String(url), "https://accounts.feishu.cn/oauth/v3/token");
+    return Response.json({ access_token: "private", expires_in: 7200 });
+  });
+  assert.equal(await client.verifyCredentials(), undefined);
+  const invalid = new FeishuClient({ appId: "test", appSecret: "bad" }, async () => Response.json({}));
+  await assert.rejects(invalid.verifyCredentials(), /有效访问凭证/);
+});
+
 test("transient token DNS failure recovers with one shared bounded retry", async () => {
   let auth = 0;
   const client = new FeishuClient({ appId: "test", appSecret: "secret" }, (async (url) => {
@@ -145,6 +155,20 @@ test("full table chunk reads overlap at most three requests and preserve row ord
   assert.equal(peak, 3);
   assert.equal(table.rows.find(row => row.number === 1001)?.values[0], "1001");
   assert.equal(table.rows.find(row => row.number === 3001)?.values[0], "3001");
+});
+
+test("optional source columns read every available synopsis without requiring absent columns", async () => {
+  const tables = new FeishuTables({ request: async (url: string) => {
+    if (url.includes("sheets/query")) return { sheets: [{ sheet_id: "s", title: "表", grid_properties: { row_count: 2, column_count: 3 } }] };
+    if (url.includes("/values/")) return { valueRange: { values: [["剧名", "备注", "简介"]] } };
+    const ranges = new URL(`https://example.com${url}`).searchParams.get("ranges")!.split(",");
+    assert.deepEqual(ranges, ["s!A2:A2", "s!C2:C2"]);
+    return { valueRanges: ranges.map(range => ({ range, values: [[range.includes("!A") ? "目标剧" : "真实简介"]] })) };
+  } } as unknown as FeishuClient);
+  const result = await tables.read("https://example.feishu.cn/sheets/s", "表", { columns: ["剧名"], optionalColumns: ["简介", "拼多多简介"] });
+  assert.equal(result.rows[0].values[0], "目标剧");
+  assert.equal(result.rows[0].values[2], "真实简介");
+  assert.equal(result.rows[0].values[1], undefined);
 });
 
 test("selects supplemental sheet by ID even when its title changes", async () => {

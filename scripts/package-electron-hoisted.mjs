@@ -410,6 +410,8 @@ async function writeBuilderConfig(target, electronDist) {
     : "";
   const revision = await chromiumRevision(path.join(rootDir, "node_modules", "playwright-core"));
   const config = source
+    .replace('from: "packages/subtitle-removal"',
+      `from: ${toJsonString(path.join(rootDir, "packages/subtitle-removal"))}`)
     .replace("chromium-*/**/*", `chromium-${revision}/**/*`)
     .replace('from: "packages/media-assets/models/clip-q8"',
       `from: ${toJsonString(path.join(rootDir, "packages/media-assets/models/clip-q8"))}`)

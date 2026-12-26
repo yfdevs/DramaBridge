@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 
-export type RegisterTools = (server: McpServer, context: { local: boolean }) => void;
+export type RegisterTools = (server: McpServer, remoteAddress?: string) => void;
 
 type PlatformState = { id: string; label: string; running: boolean | null };
 
@@ -66,8 +66,7 @@ export async function startMcpServer(modules: RegisterTools[], port = 18440) {
     // Stateless transports are single-use. Never share a protocol session between clients.
     const server = new McpServer({ name: "dramabridge", version: "0.1.0" });
     res.once("close", () => void server.close().catch(() => undefined));
-    const local = remoteAddress === localAddress || remoteAddress?.startsWith("127.") === true;
-    for (const register of modules) register(server, { local });
+    for (const register of modules) register(server, remoteAddress);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

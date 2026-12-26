@@ -58,16 +58,17 @@ async function waitForAuthCookies(
   return qqDramaAuthCookieState(context);
 }
 
-function qqDramaBrowserLaunchOptions(options: QqDramaRuntimeOptions) {
+// 上传和采集共用浏览器配置，各自决定窗口是否可见。
+export function qqDramaBrowserLaunchOptions(slowMo = 0) {
   return {
+    channel: "chromium",
     args: ["--disable-blink-features=AutomationControlled"],
     extraHTTPHeaders: {
       "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
     },
-    headless: options.config?.browser?.headless ?? false,
     ignoreDefaultArgs: ["--enable-automation"],
     locale: "zh-CN",
-    slowMo: options.config?.browser?.slowMo ?? 0,
+    slowMo,
     timezoneId: "Asia/Shanghai",
     viewport: null,
   } satisfies Parameters<typeof launchPlatformBrowserContext>[1];
@@ -77,9 +78,10 @@ export async function launchQqDramaBrowserContext(
   userDataDir: string,
   options: QqDramaRuntimeOptions,
 ) {
-  const launchOptions = qqDramaBrowserLaunchOptions(options);
   const context = await launchPlatformBrowserContext(userDataDir, {
-    ...launchOptions, credentialStatePath: options.credentialStatePath,
+    ...qqDramaBrowserLaunchOptions(options.config?.browser?.slowMo),
+    headless: options.config?.browser?.headless ?? false,
+    credentialStatePath: options.credentialStatePath,
   });
   log(options, "[qq-drama] started browser with Playwright Chromium");
   return context;

@@ -6,6 +6,7 @@ export * from "./app/shortplay-apply.js";
 export * from "./shared/constants.js";
 export * from "./shared/logger.js";
 export * from "./shared/types.js";
+export * from "./shared/login-required.js";
 export type { PinduoduoUploadStore } from "./storage/upload-store.js";
 export * from "./storage/upload-checkpoint.js";
 export type {

@@ -17,7 +17,34 @@ AMD_MODELS = {'rx 9070', 'rx 9070 xt', 'rx 9060 xt', 'rx 7900 xtx',
               'rx 7700', 'ai pro r9700', 'pro w7900', 'pro w7900 dual slot'}
 
 
-def detect_hardware():
+def cuda_version(status):
+    match = re.search(r'\bCUDA\s+(?:UMD\s+)?Version\s*:\s*(\d+)\.(\d+)', status, re.I)
+    return list(map(int, match.groups())) if match else None
+
+
+def windows_cuda_driver():
+    """Query the installed NVIDIA driver when nvidia-smi is missing or incomplete."""
+    import ctypes
+    try:
+        driver = ctypes.WinDLL('nvcuda.dll', winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+        version = ctypes.c_int()
+        count = ctypes.c_int()
+        if (driver.cuInit(0) or driver.cuDriverGetVersion(ctypes.byref(version))
+                or driver.cuDeviceGetCount(ctypes.byref(count)) or count.value < 1):
+            return None
+        capabilities = []
+        for index in range(count.value):
+            device, major, minor = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+            if not driver.cuDeviceGet(ctypes.byref(device), index) and not driver.cuDeviceComputeCapability(
+                    ctypes.byref(major), ctypes.byref(minor), device):
+                capabilities.append(major.value + minor.value / 10)
+        return {'cuda': [version.value // 1000, version.value % 1000 // 10],
+                'compute_capability': max(capabilities, default=None)}
+    except (OSError, AttributeError):
+        return None
+
+
+def detect_hardware(*, quick=False):
     hardware = {'gpus': [], 'nvidia': None, 'windows_build': sys.getwindowsversion().build if os.name == 'nt' else 0}
     if os.name != 'nt':
         return hardware
@@ -25,7 +52,7 @@ def detect_hardware():
         result = subprocess.run(['powershell.exe', '-NoProfile', '-Command',
             '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); '
             '@(Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion) | ConvertTo-Json -Compress'],
-            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=20, **hidden_process_options())
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5 if quick else 20, **hidden_process_options())
         if result.returncode == 0 and result.stdout.strip():
             values = json.loads(result.stdout)
             hardware['gpus'] = values if isinstance(values, list) else [values]
@@ -37,16 +64,21 @@ def detect_hardware():
         smi = str(candidate) if candidate.is_file() else None
     if smi:
         try:
-            result = subprocess.run([smi], capture_output=True, text=True, errors='replace', timeout=10, **hidden_process_options())
-            match = re.search(r'CUDA Version:\s*(\d+)\.(\d+)', result.stdout)
+            result = subprocess.run([smi], capture_output=True, text=True, errors='replace', timeout=4 if quick else 10, **hidden_process_options())
+            if result.returncode == 0:
+                hardware['nvidia'] = {'cuda': cuda_version(result.stdout), 'compute_capability': None}
+            if quick:
+                return hardware
             caps = subprocess.run([smi, '--query-gpu=compute_cap', '--format=csv,noheader'],
                 capture_output=True, text=True, errors='replace', timeout=10, **hidden_process_options())
             capabilities = [float(value) for value in caps.stdout.splitlines() if re.fullmatch(r'\d+\.\d+', value.strip())]
-            if result.returncode == 0:
-                hardware['nvidia'] = {'cuda': [int(n) for n in match.groups()] if match else None,
-                                      'compute_capability': max(capabilities) if capabilities else None}
+            if hardware['nvidia'] and caps.returncode == 0 and capabilities:
+                hardware['nvidia']['compute_capability'] = max(capabilities)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
+    if not quick and (not hardware['nvidia'] or not hardware['nvidia']['cuda']
+                      or hardware['nvidia']['compute_capability'] is None):
+        hardware['nvidia'] = windows_cuda_driver() or hardware['nvidia']
     return hardware
 
 
@@ -75,7 +107,7 @@ def installation_plan(hardware, mode='auto'):
         else:
             return {'backend': 'cpu', 'reason': 'NVIDIA 驱动或计算架构不满足已配置的稳定版运行时，请更新官方驱动'}
         return {'backend': 'cuda', 'index': PYTORCH_INDEX + index,
-                'packages': [f'torch=={version}']}
+                'packages': [f'torch=={version}+{index}']}
     if mode in ('auto', 'rocm') and hardware.get('windows_build', 0) >= 22000:
         if any(name.replace('amd ', '').replace('radeon ', '').strip() in AMD_MODELS for name in names):
             return {'backend': 'rocm', 'sdk': [AMD_ROOT + name for name in (
@@ -135,21 +167,37 @@ def verified_device(torch, preference='auto'):
     return 'cpu', errors
 
 
+def separation_device(torch, preference='auto'):
+    device, errors = verified_device(torch, preference)
+    if device != 'cpu' or preference != 'auto':
+        return device, errors
+    hardware = detect_hardware(quick=True)
+    names = [gpu['Name'] for gpu in hardware['gpus'] if 'nvidia' in str(gpu.get('Name')).lower()]
+    if hardware.get('nvidia') is None and not names:
+        return device, errors
+    cuda = getattr(torch.version, 'cuda', None)
+    reason = f'PyTorch 编译版本 CUDA {cuda}，GPU 实测未通过' if cuda else '当前 PyTorch 不含 CUDA 支持'
+    gpu = '、'.join(names) or 'NVIDIA 显卡'
+    return device, [f'检测到 {gpu}，{reason}。已自动改用 CPU 分离人声。', *errors]
+
+
 def runtime_probe(preference='auto', model=False):
     result = {'torch_available': False, 'device': 'cpu', 'errors': []}
     try:
         import torch
         result.update(torch_available=True, torch_version=torch.__version__)
-        device, errors = verified_device(torch, preference)
+        device, errors = separation_device(torch, preference)
         result.update(device=device, errors=errors, backend='rocm' if device.startswith('cuda') and torch.version.hip else device.split(':')[0])
         if device == 'mps':
             result['name'] = 'Apple Silicon (Metal / MPS)'
         elif device != 'cpu':
             result['name'] = getattr(torch, device.split(':')[0]).get_device_name()
+        if model and device == 'cpu':
+            kernel_check(torch, device)
         if model and device != 'cpu':
+            from demucs.api import Separator
             from separation_worker import prefer_cached_model, _vocal_only_model
             if prefer_cached_model():
-                from demucs.api import Separator
                 separator = Separator(model='htdemucs', device=device, shifts=1, overlap=.25, jobs=0, progress=False)
                 separator._model = _vocal_only_model(separator.model)
                 _, sources = separator.separate_tensor(torch.zeros(2, separator.samplerate), sr=separator.samplerate)
@@ -167,11 +215,10 @@ def runtime_probe(preference='auto', model=False):
 
 
 def worker_device(torch):
-    preference = 'auto'
-    device, errors = verified_device(torch, preference)
+    device, errors = separation_device(torch)
     print(f'AI 运行时：PyTorch {torch.__version__} / 实际设备 {device}', flush=True)
     for error in errors:
-        print(f'GPU 检测未通过，继续使用 CPU：{error}', flush=True)
+        print(f'加速设备检测详情：{error}', flush=True)
     if device == 'cpu' and not errors:
         print('未检测到可用的 CUDA/XPU AI 加速；人声分离使用 CPU。'
               '视频硬件编码独立检测，提高并发不会把 CPU 版 PyTorch 变成 GPU 版。', flush=True)

@@ -64,6 +64,20 @@ test("long source is accepted, an overlong or cut-off reply is rewritten rather 
   assert.ok(summaryIssue("暂无简介。"));
 });
 
+test("uses both vocabulary lists and asks AI to rewrite a summary that still contains listed terms", async () => {
+  const task = createTencentHuolongTaskFixture();
+  const calls: TextGenerationOptions[] = [];
+  const result = await prepareTencentHuolongPublicationMetadata(task, {
+    aiClient: textClient(["沈悦查清真千金的身份后，终于有了翻身的机会。", polished], calls),
+  });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0]!.prompt, /A 类绝对禁用词.*真千金/u);
+  assert.match(calls[0]!.prompt, /B 类高风险词.*翻身/u);
+  assert.match(calls[1]!.prompt, /简介含禁用或高风险词：千金、真千金、翻身/u);
+  assert.ok(summaryIssue("沈悦听说自己是千 金，便去找家人。"));
+  assert.equal(result.summary, polished);
+});
+
 test("a model reporting missing plot evidence receives extra script material before retrying", async t => {
   const root = await mkdtemp(path.join(tmpdir(), "huolong-supplement-"));
   t.after(() => rm(root, { recursive: true, force: true }));

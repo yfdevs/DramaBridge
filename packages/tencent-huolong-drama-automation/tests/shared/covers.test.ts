@@ -56,7 +56,7 @@ async function fixture(t: TestContext, rankingReplies: Array<string | Error>, re
   return { run, rankingPrompts, landscapePrompts, portraitPrompts, cardPrompts, reviewed };
 }
 
-test("landscape artwork leaves the center for local typesetting on every attempt", async t => {
+test("landscape artwork reserves the lower third for local typesetting on every attempt", async t => {
   const title = createTencentHuolongTaskFixture().playlet.title;
   const f = await fixture(t, ["PASS"], 1, [
     JSON.stringify({ verdict: "fail", visibleText: "", reason: "缺少目标剧名" }),
@@ -65,7 +65,7 @@ test("landscape artwork leaves the center for local typesetting on every attempt
   await f.run();
   assert.equal(f.landscapePrompts.length, 2);
   for (const prompt of f.landscapePrompts) {
-    assert.match(prompt, /正中央叠加大号剧名/);
+    assert.match(prompt, /底部排印剧名.*上方三分之二/);
     assert.match(prompt, /无字画面/);
     assert.match(prompt, /沈悦用规则化解车位争执/);
     assert.ok(!prompt.includes(title));
@@ -132,7 +132,7 @@ test("portrait requires a visible title and redraws a titleless result", async t
   assert.equal(f.portraitPrompts.length, 2);
   for (const prompt of f.portraitPrompts) {
     assert.match(prompt, /竖版封面的无字画面/);
-    assert.match(prompt, /正中央叠加大号剧名/);
+    assert.match(prompt, /底部排印剧名.*上方三分之二/);
   }
   assert.match(f.portraitPrompts[1]!, /缺少目标剧名/);
 });

@@ -1,4 +1,5 @@
 import { McpIcon } from "@/components/mcp-icon";
+import studioIcon from "@/assets/dagouxiong.svg";
 import videoIcon from "@/assets/video-processing.svg";
 import jianyingIcon from "@/assets/platform-icons/jianying.png";
 import { OverflowText } from "@/components/ui/overflow-text";
@@ -134,7 +135,7 @@ export function AppSidebar(props: ComponentProps<typeof Sidebar>) {
                     className="platform-menu-row h-8 gap-2 rounded-md px-3"
                   >
                     <img
-                      src={item.route === "tools/jianying" ? jianyingIcon : videoIcon}
+                      src={item.route === "tools/jianying" ? jianyingIcon : item.route === "tools/dagouxiong" ? studioIcon : videoIcon}
                       className="platform-menu-icon"
                       alt=""
                       aria-hidden="true"

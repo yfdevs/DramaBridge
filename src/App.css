@@ -222,7 +222,7 @@ body:has(.cet-titlebar) [data-slot="drawer-popup"][data-swipe-axis="y"][data-sna
 .app-workspace {
   position: relative;
   --header-padding: 4px 6px;
-  border-radius: var(--radius-xl) 0 0 var(--radius-xl);
+  border-radius: calc(var(--radius-xl) * var(--app-corner-scale)) 0 0 calc(var(--radius-xl) * var(--app-corner-scale));
   margin-top: 4px;
   padding-top: 1px;
   padding-left: 1px;
@@ -232,6 +232,7 @@ body:has(.cet-titlebar) [data-slot="drawer-popup"][data-swipe-axis="y"][data-sna
   position: absolute;
   inset: 0;
   border-radius: inherit;
+  corner-shape: inherit;
   pointer-events: none;
   z-index: 3;
   box-shadow: inset var(--divider-width) var(--divider-width) var(--divider-color);

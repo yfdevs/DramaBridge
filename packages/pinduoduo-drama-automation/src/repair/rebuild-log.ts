@@ -31,9 +31,12 @@ const checkpoint = z
       "done",
     ]),
     newTopic: id.optional(),
+    creationCheck: z.object({ startedAt: z.number(), emptyAt: z.number() }).optional(),
+    creationRetried: z.boolean().optional(),
     publishedIds: z.array(id),
     pendingCount: z.number().int().min(1).max(50).optional(),
     pendingIds: z.array(id).min(1).max(50).optional(),
+    bindingIntent: z.object({ order: z.array(id).min(1), cover: z.string().min(1), at: z.number() }).optional(),
     updatedAt: z.number(),
   })
   .refine((row) => {
@@ -47,6 +50,7 @@ const checkpoint = z
     if (!["downloading", "checking"].includes(row.phase) && (!row.folder || !row.manifest))
       return false;
     if ((row.phase === "publishing") !== !!row.pendingCount) return false;
+    if (row.bindingIntent && (row.phase !== "publishing" || !row.pendingIds?.length)) return false;
     if (
       row.pendingIds &&
       (row.pendingIds.length !== row.pendingCount ||
@@ -76,6 +80,7 @@ export function rebuildProgress(row: RebuildState) {
     count,
     updatedAt,
     published: publishedIds.length,
+    ...(row.creationCheck ? { checkingCreation: true } : {}),
     pendingCount,
     ...(row.pendingIds?.length ? { awaitingBinding: row.pendingIds.length } : {}),
   };

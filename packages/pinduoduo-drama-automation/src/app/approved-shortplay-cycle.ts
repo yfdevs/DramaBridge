@@ -175,19 +175,35 @@ export async function ensureVideoDescriptions(page: Page, files: readonly string
     }
     if (state.matches) continue;
     for (let attempt = 1; attempt <= 3; attempt++) {
+      // A long batch can re-render offscreen cards while earlier files upload.
+      // Bring this specific editor back into view and let its counter settle.
+      if (attempt > 1 && state.count !== null) {
+        await editor.evaluate(node => node.scrollIntoView({ block: "center" }));
+        await page.waitForTimeout(350);
+      }
       await editor.click({ timeout: 10_000 });
       await editor.press("ControlOrMeta+a");
       await editor.press("Backspace");
+      if (attempt > 1 && state.count !== null) await page.waitForTimeout(250);
       if (attempt === 1) await page.keyboard.insertText(expected);
-      else await editor.pressSequentially(expected, { delay: 35 });
+      else if (attempt === 2) await editor.pressSequentially(expected, { delay: 35 });
+      else {
+        await editor.focus();
+        await page.keyboard.insertText(expected);
+        // Commit an actual keystroke in editors that ignore composition events.
+        await editor.press("End");
+        await editor.press("Space");
+        await editor.press("Backspace");
+      }
       if (state.count !== null) {
         // Give the asynchronous change handler time to receive the last edit.
-        for (let n = 0; n < 12; n++) {
+        for (let n = 0; n < (attempt === 3 ? 40 : 12); n++) {
           if ((await readVideoDescription(editor, expected)).matches) break;
           await page.waitForTimeout(80);
         }
       }
       await editor.blur();
+      if (attempt > 1 && state.count !== null) await page.waitForTimeout(250);
       state = await readVideoDescription(editor, expected);
       if (state.matches) break;
       if (attempt === 3) {

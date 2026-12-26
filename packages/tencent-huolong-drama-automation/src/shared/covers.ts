@@ -107,7 +107,7 @@ async function generateCover(
   // not discard a verified cover or an image waiting for another review.
   const cacheKey = createHash("sha256")
     .update(JSON.stringify([reference.digest, options.aiImageModel, kind, huolongCoverPromptVersion,
-      generationSize, task.playlet.title, task.playlet.summary]))
+      generationSize, task.playlet.title, task.playlet.summary, target.title ? task.playlet.themeType : null]))
     .digest("hex").slice(0, 24);
   const outputDir = path.join(assetPaths(options.assetDownloadDir).generatedCovers, cacheKey);
   const output = coverPath(outputDir, target, `${kind}-${target.width}x${target.height}.jpg`);
@@ -156,7 +156,7 @@ async function generateCover(
             width: target.width, height: target.height, maxFileBytes: 9_500_000, jpegQuality: 92,
             onLog: message => log(options, message),
           });
-          if (target.title) await typesetHuolongTitle(temporary + ".jpg", task.playlet.title, options.loadCoverFont);
+          if (target.title) await typesetHuolongTitle(temporary + ".jpg", task.playlet.title, options.loadCoverFont, task.playlet.themeType);
           await rename(temporary + ".jpg", pending);
         } finally {
           await rm(temporary, { force: true });

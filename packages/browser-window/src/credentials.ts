@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { BrowserContext } from "playwright";
+import type { BrowserContext, Cookie } from "playwright";
 import { z } from "zod";
 
 const writes = new Map<string, Promise<void>>();
@@ -19,7 +19,7 @@ const credentialSnapshot = z.object({
   })),
 });
 
-async function readCredentialSnapshot(file: string, onWarning?: (message: string) => void, label = "账号") {
+async function readCredentialSnapshot(file: string, onWarning?: (message: string) => void, label = "账号", recover = true) {
   let stored: string;
   try {
     stored = await readFile(file, "utf8");
@@ -39,6 +39,7 @@ async function readCredentialSnapshot(file: string, onWarning?: (message: string
   const snapshot = credentialSnapshot.safeParse(parsed);
   if (snapshot.success) return { data: snapshot.data, stored };
 
+  if (!recover) return undefined;
   const backup = `${file}.corrupt-${randomUUID()}.bak`;
   try {
     await rename(file, backup);
@@ -64,6 +65,27 @@ async function writeSnapshot(file: string, collect: () => Promise<string | undef
   });
   writes.set(file, next);
   try { await next; } finally { if (writes.get(file) === next) writes.delete(file); }
+}
+
+/** A background read must never overwrite a newer login or a sign-out. */
+export async function refreshSavedCookies(
+  file: string,
+  probe: (state: Awaited<ReturnType<BrowserContext["storageState"]>>) => Promise<Cookie[]>,
+  current: () => boolean,
+) {
+  await writes.get(file)?.catch(() => undefined);
+  const snapshot = await readCredentialSnapshot(file, undefined, "采集账号", false);
+  if (!snapshot?.data.cookies.length || !current()) return false;
+  const cookies = await probe(snapshot.data);
+  if (!cookies.length || !current()) return false;
+  let accepted = false;
+  await writeSnapshot(file, async () => {
+    if (await readFile(file, "utf8") !== snapshot.stored || !current()) return undefined;
+    accepted = true;
+    if (JSON.stringify(cookies) === JSON.stringify(snapshot.data.cookies)) return undefined;
+    return JSON.stringify({ ...snapshot.data, cookies });
+  });
+  return accepted;
 }
 
 /** Existing instance checkpoints can capture all Playwright origins. */

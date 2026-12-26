@@ -22,6 +22,7 @@ import {
 } from "@/config/navigation";
 import { GlobalConfigurationPage } from "@/pages/app-config/configuration";
 import { VideoSeparationPage } from "@/pages/tools/video-separation";
+import { DagouxiongPage } from "@/pages/tools/dagouxiong";
 import { JianyingPage } from "@/pages/tools/jianying";
 import { KuaishouAnalyticsPage } from "@/pages/kuaishou-drama/analytics";
 import { KuaishouRecreationPage } from "@/pages/kuaishou-drama/recreation";
@@ -38,6 +39,7 @@ import { QqDramaServiceControlPage } from "@/pages/qq-drama/service-control";
 import { WeiboDramaServiceControlPage } from "@/pages/weibo-drama/service-control";
 import { TencentHuolongDramaConfigurationPage } from "@/pages/tencent-huolong-drama/configuration";
 import { TencentHuolongDramaServiceControlPage } from "@/pages/tencent-huolong-drama/service-control";
+import { HuolongRepairPage } from "@/pages/tencent-huolong-drama/repair";
 import { IqiyiDramaConfigurationPage } from "@/pages/iqiyi-drama/configuration";
 import { IqiyiDramaServiceControlPage } from "@/pages/iqiyi-drama/service-control";
 import { BaiduDramaConfigurationPage } from "@/pages/baidu-drama/configuration";
@@ -72,6 +74,7 @@ for (const platform of platformNavigation) {
 
 const appRouteComponents: Record<AppRoute, ComponentType> = {
   "tools/jianying": JianyingPage,
+  "tools/dagouxiong": DagouxiongPage,
   "tools/video-separation": VideoSeparationPage,
   "app/mcp": McpPage,
   "app/config": GlobalConfigurationPage,
@@ -103,6 +106,7 @@ const appRouteComponents: Record<AppRoute, ComponentType> = {
   "qq-drama/config": QqDramaConfigurationPage,
   "weibo-drama/config": WeiboDramaConfigurationPage,
   "tencent-huolong-drama/service": TencentHuolongDramaServiceControlPage,
+  "tencent-huolong-drama/repair": HuolongRepairPage,
   "tencent-huolong-drama/config": TencentHuolongDramaConfigurationPage,
   "iqiyi-drama/service": IqiyiDramaServiceControlPage,
   "iqiyi-drama/config": IqiyiDramaConfigurationPage,

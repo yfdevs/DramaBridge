@@ -1,3 +1,4 @@
+import { scheduleReportCleanup } from "./shared/collection-files";
 import { configureMaterialVisionShadow } from "@dramabridge/media-assets";
 import {
   registerYoutubeHandlers,
@@ -322,6 +323,7 @@ function sumPlatformMetric(readMetric: (definition: PlatformDefinition) => numbe
 }
 
 export function registerAllPlatformHandlers() {
+  scheduleReportCleanup();
   configureMaterialVisionShadow(event => logMain("info", "素材识别并行比对", event, "material-vision"));
   for (const definition of platformDefinitions) {
     definition.registerHandlers();

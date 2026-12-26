@@ -13,8 +13,10 @@ export type AccountLogin = {
   credentialStatePath?: string;
   browser?: Pick<NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>,
     "executablePath" | "channel" | "proxy" | "args" | "ignoreDefaultArgs" | "extraHTTPHeaders" |
-    "locale" | "slowMo" | "timezoneId" | "viewport">;
+    "locale" | "slowMo" | "timezoneId" | "viewport"> & { fallbackChannel?: string };
   onWarning?: (message: string) => void;
+  onCheckpoint?: () => void;
+  observeLogin?: (page: Page) => () => void;
 };
 
 type Profile = {
@@ -34,7 +36,7 @@ type Launch = () => Promise<BrowserContext>;
 const profiles = new Map<string, Profile>();
 export function profileBrowser(directory: string) {
   const profile = profiles.get(profileKey(directory));
-  return profile && { context: profile.context, headless: profile.headless };
+  return profile && { context: profile.context, headless: profile.headless, loginAccountKey: profile.login?.accountKey };
 }
 const pending = new Map<string, Promise<unknown>>();
 const openingLogins = new Set<string>();
@@ -120,6 +122,40 @@ async function releaseLogin(profile: Profile) {
   }
 }
 
+// Read only an existing profile, under the same lock as login and task launches.
+export function recoverProfileLogin(directory: string, file: string, launch: Launch) {
+  const key = profileKey(directory);
+  return withProfile(key, async () => {
+    if (profiles.has(key) || !existsSync(path.join(key, "Default"))) return false;
+    const context = await launch();
+    try {
+      if (!(await context.cookies()).length) return false;
+      await saveAccountCredentials(context, file);
+      return true;
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// Hold the profile lock through the entire background check. Never transfer
+// or navigate a window that belongs to another task.
+export function inspectProfile<T>(directory: string, file: string, launch: Launch,
+  inspect: (context: BrowserContext) => Promise<T>) {
+  const key = profileKey(directory);
+  return withProfile(key, async () => {
+    if (profiles.has(key)) throw new Error("账号浏览器状态已变化，请重试");
+    const fresh = !existsSync(path.join(key, "Default"));
+    const context = await launch();
+    try {
+      await restoreAccountCredentials(context, file, undefined, fresh);
+      return await inspect(context);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 export function openInstanceProfile(
   directory: string, headless: boolean, stateFile: string | undefined, launch: Launch,
   onWarning?: (message: string) => void,
@@ -168,7 +204,9 @@ function watchLogin(profile: Profile, page: Page, login: AccountLogin) {
   const checkpoint = () => {
     if (disposed || saving || page.isClosed()) return;
     saving = true;
-    void save().catch(() => {
+    void save().then(() => {
+      if (!disposed) login.onCheckpoint?.();
+    }).catch(() => {
       if (!page.isClosed()) login.onWarning?.("无法保存登录信息，请检查运行数据目录权限");
     }).finally(() => { saving = false; });
   };
@@ -200,14 +238,24 @@ function watchLogin(profile: Profile, page: Page, login: AccountLogin) {
   };
   const popup = (child: Page) => {
     popups.add(child);
+    child.on("domcontentloaded", schedule);
+    child.on("requestfinished", afterRequest);
     child.once("close", () => { popups.delete(child); schedule(); });
     label(child);
   };
+  const stopObserving = login.observeLogin?.(page);
   const dispose = () => {
+    if (disposed) return;
     disposed = true;
+    stopObserving?.();
     clearInterval(timer);
     clearTimeout(delayed);
+    login.onCheckpoint?.();
     page.off("close", dispose);
+    for (const child of popups) {
+      child.off("domcontentloaded", schedule);
+      child.off("requestfinished", afterRequest);
+    }
     page.off("popup", popup);
     page.off("domcontentloaded", checkpoint);
     page.off("requestfinished", afterRequest);
@@ -249,6 +297,10 @@ export function openLoginProfile(login: AccountLogin, launch: Launch) {
       watchLogin(profile, page, login);
       await page.bringToFront();
       await page.goto(login.url, { waitUntil: "commit", timeout: 30_000 });
+      const owned = profile;
+      return () => withProfile(key, async () => {
+        if (profiles.get(key) === owned && owned.login?.page === page) await releaseLogin(owned);
+      });
     } catch (error) {
       profile.login?.dispose();
       await page?.close().catch(() => undefined);

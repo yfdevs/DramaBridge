@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { BrowserContext } from "playwright";
+import type { APIRequestContext, BrowserContext } from "playwright";
 import { TAOBAO_DRAMA_HOME_URL } from "../shared/constants.js";
 
 const mtopOrigin = "https://h5api.m.taobao.com";
@@ -103,8 +103,14 @@ function wait(milliseconds: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function readMtopToken(context: BrowserContext) {
-  const cookies = await context.cookies(mtopOrigin);
+type CollectionContext = BrowserContext | APIRequestContext;
+
+async function readMtopToken(context: CollectionContext) {
+  const cookies = "cookies" in context ? await context.cookies(mtopOrigin)
+    : (await context.storageState()).cookies.filter(cookie => {
+      const domain = cookie.domain.replace(/^\./, "");
+      return domain === "m.taobao.com" || domain === "taobao.com" || domain === "h5api.m.taobao.com";
+    });
   const token = tokenFromCookieValue(
     cookies.find((cookie) => cookie.name === tokenCookieName)?.value ?? "",
   );
@@ -152,7 +158,7 @@ async function queryWithCreatorSdk(context: BrowserContext, api: string, version
 }
 
 export async function requestTaobaoMtop(
-  context: BrowserContext,
+  context: CollectionContext,
   api: string,
   version: string,
   data: Record<string, unknown>,
@@ -174,26 +180,34 @@ export async function requestTaobaoMtop(
       timestamp: Date.now(),
       callback: `mtopjsonp${attempt}`,
     });
-    const response = await context.request.get(request.url, {
+    const client = "cookies" in context ? context.request : context;
+    const response = await client.get(request.url, {
       headers: {
         accept: "*/*",
         referer: "https://creator.guanghe.taobao.com/",
       },
-      timeout: 30_000,
-    });
-    if (!response.ok()) {
-      throw new Error(`TAOBAO_MTOP_REQUEST_FAILED: status=${response.status()}`);
+      timeout: 30_000, maxRedirects: 0,
+    }).catch(() => { throw new Error("淘宝接口请求失败，请检查网络"); });
+    let payload;
+    try {
+      if (!response.ok()) throw new Error(`TAOBAO_MTOP_REQUEST_FAILED: status=${response.status()}`);
+      payload = parseJsonp(await response.text());
+    } finally {
+      await response.dispose?.();
     }
-    const payload = parseJsonp(await response.text());
     if (isSuccessfulMtopResponse(payload)) return payload.data;
+    if (!("cookies" in context) && isTokenFailure(payload) && attempt === 1
+      && payload.ret?.some(item => /FAIL_SYS_TOKEN_(EXOIRED|EXPIRED|EMPTY)/.test(item))) continue;
     if (isTokenFailure(payload)) return recoverCollectionQuery((payload.ret ?? []).join("；"));
     lastPayload = payload;
+    if (api.endsWith(".download.task.create")) break;
     if (!isRetryableMtopFailure(payload) || attempt === 5) break;
     await wait(attempt * 1_000);
   }
   throw new Error(`TAOBAO_MTOP_REQUEST_REJECTED: ${JSON.stringify(lastPayload?.ret ?? [])}`);
 
   async function recoverCollectionQuery(original: string) {
+    if (!("cookies" in context)) throw new Error("淘宝登录状态失效，请重新登录采集账号");
     // No automatic replay of writes through this exported request helper.
     if (![collectionListApi, "mtop.taobao.gcm.collection.detail"].includes(api))
       throw new Error(`TAOBAO_MTOP_REQUEST_REJECTED: ${original}`);
@@ -210,7 +224,7 @@ export async function requestTaobaoMtop(
 }
 
 export async function queryTaobaoCollectionList(
-  context: BrowserContext,
+  context: CollectionContext,
   query: TaobaoCollectionListQuery = {},
 ): Promise<TaobaoCollectionListPage> {
   const pageNo = query.pageNo ?? 1;
@@ -240,14 +254,18 @@ export async function queryTaobaoCollectionList(
 }
 
 export async function queryAllTaobaoCollections(
-  context: BrowserContext,
+  context: CollectionContext,
   query: Omit<TaobaoCollectionListQuery, "pageNo"> = {},
 ) {
   const firstPage = await queryTaobaoCollectionList(context, { ...query, pageNo: 1 });
   const pages = [firstPage];
   for (let pageNo = 2; pageNo <= firstPage.pageCount; pageNo += 1) {
     await wait(500);
-    pages.push(await queryTaobaoCollectionList(context, { ...query, pageNo }));
+    const page = await queryTaobaoCollectionList(context, { ...query, pageNo });
+    if (page.pageCount !== firstPage.pageCount || page.totalCount !== firstPage.totalCount) {
+      throw new Error("淘宝合集总数发生变化，请重新采集");
+    }
+    pages.push(page);
   }
   const data = pages.flatMap((page) => page.data);
   const uniqueIds = new Set(data.map((item) => String(item.collectionInfo.collectionId)));

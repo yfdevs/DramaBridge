@@ -23,6 +23,7 @@ export class TransferRunner {
   private state: FeishuRunnerState = { running: false, stopping: false, phase: "idle", message: "点击开始，自动检查待处理任务", completed: 0, failed: 0 };
   private cycle?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
+  private transferRetryAt = 0;
   constructor(private options: { backend: RpaBackend; platform: string; pollSeconds: number; transfer: FeishuTaskTransfer; recoverVersionCovers?: RecoverVersionCovers; journal: TransferJournal; changed(): void }) {}
   status() { return structuredClone(this.state); }
   private update(fields: Partial<FeishuRunnerState>) { Object.assign(this.state, fields); this.options.changed(); }
@@ -35,8 +36,9 @@ export class TransferRunner {
     this.cycle = this.scan().catch(error => this.update({ phase: "error", error: error instanceof Error ? error.message : String(error), message: "任务加载或结果保存失败，稍后自动重试" })).finally(() => {
       this.cycle = undefined;
       if (this.state.running) {
-        this.update({ nextReadAt: new Date(Date.now() + this.options.pollSeconds * 1000).toISOString() });
-        this.timer = setTimeout(() => this.tick(), this.options.pollSeconds * 1000);
+        const next = Math.max(Date.now() + this.options.pollSeconds * 1000, this.transferRetryAt);
+        this.update({ nextReadAt: new Date(next).toISOString() });
+        this.timer = setTimeout(() => this.tick(), Math.max(0, next - Date.now()));
       }
     });
   }
@@ -131,7 +133,15 @@ export class TransferRunner {
           ...(this.options.platform === "kuaishou-drama" ? { versionResults: bundleVersionResults(versionNames, bundleResult, result.versionCovers) } : {}),
         } };
       } catch (error) {
-        const message = formatAutomationErrorReport(error, { maxLength: 10_000 });
+        const detail = error instanceof Error ? error.message : String(error);
+        const unavailable = this.options.platform === "wechat-drama" &&
+          (detail.includes("[BAIDU_TRANSFER_UNAVAILABLE]") || /HTTP 404[：:]\s*\/share\/transfer\b/.test(detail));
+        if (unavailable) this.transferRetryAt = Date.now() + 15 * 60_000;
+        const target = detail.match(/(?:目标=|回查仍缺少：)([^\r\n]+)/)?.[1];
+        const message = unavailable
+          ? "百度网盘转存接口 /share/transfer 返回 HTTP 404，回查未确认文件已保存。请稍后检查百度网盘客户端的转存功能并重试。"
+            + (target ? "目标文件：" + target.split("/").pop() : "")
+          : formatAutomationErrorReport(error, { maxLength: 10_000 });
         if (task) { task.state = "failed"; task.message = message; }
         const failStage = task?.progress?.stage || "TRANSFER";
         report = { rpaStatus: "FAILED", failStage, errorMessage: withTaskFailureDiagnostics(message, error, failStage), resultJson: {} };
@@ -143,6 +153,10 @@ export class TransferRunner {
       });
       this.update({ phase: "writing", current: task, message: "正在保存结果" });
       await this.flush(); // Outside execution catch: a failed callback must never rerun the transfer.
+      if (Date.now() < this.transferRetryAt) {
+        this.update({ phase: "waiting", message: "百度网盘转存异常，已暂停领取新任务，15 分钟后自动检查", error: task?.message });
+        return;
+      }
     }
     this.update({ phase: "waiting", message: "本轮处理完成，等待新任务" });
   }

@@ -76,6 +76,8 @@ export async function listClassifiedEngineeringImages(options: {
   includePortraitImages?: boolean; aiClient?: DramaAiClient; signal?: AbortSignal;
   /** Stop only after this many distinct, content-confirmed engineering screenshots. */
   maxConfirmedFiles?: number;
+  /** Only count confirmations of this editor towards the early stop. */
+  onlyKind?: "jianying" | "juchuang";
   /** Keep a balanced proof set when the consumer requires both editor kinds. */
   maxConfirmedFilesPerKind?: number;
   /** Stop when both kinds are complete, retaining extras if only one kind is available. */
@@ -125,6 +127,7 @@ export async function listClassifiedEngineeringImages(options: {
     );
     options.signal?.throwIfAborted();
     options.onClassificationProgress?.({ file: original, kind, completed, total: candidates.size, source });
+    if (options.onlyKind && kind !== options.onlyKind) continue;
     if ((kind === "jianying" || kind === "juchuang") && options.maxConfirmedFilesPerKind != null
       && confirmedByKind[kind] >= options.maxConfirmedFilesPerKind) continue;
     if (!options.includePortraitImages) {

@@ -8,6 +8,19 @@ export function youtubeTaskFailure(task: YoutubeTask): YoutubeTaskFailure | null
   const stage = saved?.stage ?? task.progress?.stage;
   const corrected = (code: string, title: string, reason: string, action: string): YoutubeTaskFailure =>
     ({...saved, code, title, reason, action, stage, detail: youtubeSafeDiagnostic(evidence)});
+  if (saved?.code === "NVIDIA_ACCELERATION_UNAVAILABLE") return saved;
+  if (evidence.includes("网盘解压失败：") && (!saved || saved.code === "PROCESS_FAILED")) {
+    return corrected("NETDISK_ARCHIVE_FAILED", "百度网盘云解压失败",
+      "百度网盘未完成压缩包解压，尚未进入本地视频处理。",
+      "用同一网盘账号手动解压该文件，查看网盘提示。若仍失败，请改用已解压的素材目录。");
+  }
+  if (saved?.code === "NETDISK_ARCHIVE_FAILED" || saved?.code === "NETDISK_ARCHIVE_PASSWORD") return saved;
+  if (saved?.code === "DEMUCS_FAST_FAIL") return saved;
+  if (/demucs 分离失败.*returned non-zero exit status 3221226505\b/i.test(evidence)) {
+    return {...corrected("DEMUCS_FAST_FAIL", "人声分离进程异常退出",
+      "Windows 快速失败（0xC0000409），旧记录无法判断具体故障模块。",
+      "按失败时间查看 Windows 应用程序错误。更新后重试原任务，可记录分离进程诊断信息。"), exitCode: 3221226505};
+  }
   if (/FileNotFoundError|no such file or directory|系统找不到指定的文件/i.test(evidence)) {
     return corrected("FILE_NOT_FOUND", "所需文件或程序未找到", "当前步骤引用的文件或程序不存在，具体路径见原始错误。", "核对素材路径和运行环境，恢复缺失文件或程序后重试。");
   }
@@ -144,7 +157,7 @@ export function youtubeFailureEvidence(logs?: string | null): string {
     if (index >= 0) return lines.slice(index).join("\n").trim();
   }
   return attempt.split("\n").filter(line => line.trim() &&
-    !/^(?:DRAMAVOX_EVENT |\[(?:开始|完成|失败|进度|媒体工具)\])/.test(line)).pop()?.trim() ?? "";
+    !/^(?:\s*at\s+.*:\d+:\d+\)?\s*$|DRAMAVOX_EVENT |\[(?:开始|完成|失败|进度|媒体工具)\])/.test(line)).pop()?.trim() ?? "";
 }
 
 export function youtubeSafeDiagnostic(value: string): string {
@@ -156,6 +169,13 @@ export function youtubeSafeDiagnostic(value: string): string {
 
 export function youtubeFailureObservation(failure: YoutubeTaskFailure): string {
   const detail = failure.detail ?? "";
+  if (failure.code === "NETDISK_ARCHIVE_FAILED" || failure.code === "NETDISK_ARCHIVE_PASSWORD") {
+    return detail.match(/(?:网盘解压失败：|压缩包需要独立的解压密码：)[^\r\n]+/)?.[0].trim() || failure.title;
+  }
+  if (failure.code === "NVIDIA_ACCELERATION_UNAVAILABLE") {
+    return detail.match(/\[NVIDIA_ACCELERATION_UNAVAILABLE\]\s*([^\r\n]+)/)?.[1] || failure.title;
+  }
+  if (failure.code === "DEMUCS_FAST_FAIL") return "本机 Demucs 进程在处理音频时被 Windows 终止。";
   if (failure.code === "NETDISK_STATUS_UNAVAILABLE") {
     if (detail.includes("Runtime.enable")) return "连接网盘窗口时，客户端未及时响应，应用没能读取下载列表。";
     return "应用多次尝试读取网盘下载列表，仍无法确认这次下载的进度。";

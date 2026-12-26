@@ -131,6 +131,43 @@ test("subtitle validation repairs just the rejected field and retries the wizard
   } finally { await page.close(); }
 });
 
+test("repairs a summary rejected for sensitive terms and retries the same step once", async () => {
+  const page = await browser.newPage();
+  const original = "林晚从族谱中查清了真千金的身世，终于和家人团聚。";
+  const revised = "林晚查清了家人的身世，终于和他们团聚。";
+  try {
+    await page.setContent(`<div data-field-name="user_description"><textarea>${original}</textarea></div>
+      <div data-field-name="second_title"><input value="林晚逆袭人生"></div>
+      <div role="alert" hidden>内容简介包含敏感词：千金、真千金、族谱，请修改</div><button>下一步</button>
+      <script>window.clicks=0;document.querySelector('button').onclick=()=> {
+        window.clicks++;
+        if (document.querySelector('textarea').value==='${revised}') {
+          document.querySelector('button').outerHTML='<div data-field-name="micro_series_mode">合作模式</div>';
+        } else document.querySelector('[role=alert]').hidden=false;
+      };</script>`);
+    let calls = 0;
+    const options = {
+      aiClient: {
+        async generateText({ prompt }: { prompt: string }) {
+          assert.match(prompt, /内容简介包含敏感词：千金、真千金、族谱/u);
+          assert.match(prompt, /B 类高风险词.*翻身/u);
+          calls++;
+          return { text: calls === 1 ? "林晚通过族谱查清了家人的身世，终于和他们团聚。" : revised, finishReason: "stop", model: "test" };
+        },
+        async generateImage() { throw new Error("unexpected image generation"); },
+        async analyzeImages() { throw new Error("unexpected image analysis"); },
+      },
+    };
+    await assert.rejects(advanceTencentHuolongWizard(page, "micro_series_mode", options, 1_000), /TEXT_REPAIR_FAILED/);
+    assert.equal(await page.locator("textarea").inputValue(), original);
+    assert.equal(await page.evaluate(() => (window as any).clicks), 1);
+    await advanceTencentHuolongWizard(page, "micro_series_mode", options, 1_000);
+    assert.equal(await page.locator("textarea").inputValue(), revised);
+    assert.equal(await page.locator("input").inputValue(), "林晚逆袭人生");
+    assert.equal(await page.evaluate(() => (window as any).clicks), 3);
+  } finally { await page.close(); }
+});
+
 test("a success toast on the album creation page cannot confirm video submission", async () => {
   const page = await browser.newPage();
   try {
@@ -677,5 +714,62 @@ test("refreshes once when the post-contract video step stays blank", async () =>
     assert.equal(await page.locator("#VideoUploader-UploadButton").count(), 1);
   } finally {
     await page.close();
+  }
+});
+
+test("50009 rebuilds just the named episode and reselects only the unsaved batch once", async () => {
+  const { uploadTencentHuolongEpisodePages } = await import("../../src/automation/publish-runner.js");
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const directory = await mkdtemp(path.join(tmpdir(), "huolong-retry-"));
+  const files = [1, 2].map(i => path.join(directory, `测试-第${i}集.mp4`));
+  const replacement = path.join(directory, "修复-第2集.mp4");
+  const selections: string[][] = [];
+  let submits = 0;
+  try {
+    await Promise.all([...files, replacement].map(file => writeFile(file, "test")));
+    await page.exposeFunction("recordFiles", (names: string[]) => selections.push(names));
+    await context.route("https://mp.v.qq.com/**", route => {
+      const request = route.request();
+      if (request.method() === "POST") {
+        submits++;
+        return route.fulfill({ json: submits === 1 ? { code: 50009, msg: "《测试-第2集》转码失败，请检查视频源是否异常" } : { code: 0 } });
+      }
+      if (new URL(request.url()).pathname === "/kairos/list/retry") {
+        return route.fulfill({ contentType: "text/html; charset=utf-8", body: `专辑正片数：${submits === 1 ? 0 : 2}/2` });
+      }
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
+        <input id="VideoUploader-UploadButton" type="file" multiple><div id="rows"></div>
+        <button dt-mpid="video_submit_click" onclick="submitBatch()">提交</button>
+        <script>
+          const input = document.querySelector("input");
+          input.__reactFiber$test = {memoizedProps:{options:{maxUploadNumber:2},value:{video_num:0,video_remain_num:2}}};
+          input.onchange = async () => {
+            await window.recordFiles(Array.from(input.files, file => file.name));
+            for (const [i,file] of Array.from(input.files).entries()) {
+              rows.insertAdjacentHTML('beforeend','<section data-g-index="'+(i+1)+'"><header>上传成功</header>'
+                +'<label data-field-name="video.video_title"><input value="'+file.name.slice(0,-4)+'"></label></section>');
+            }
+          };
+          async function submitBatch() {
+            const r = await fetch('/trpc.creator_center.backend.VideoFusion/BatchSubmitVideo',{method:'POST'});
+            if (!(await r.json()).code) location.href='/kairos/list/retry';
+          }
+        </script>` });
+    });
+    await page.goto("https://mp.v.qq.com/kairos/publish/cid/vid?batch=1&cid=retry");
+    await uploadTencentHuolongEpisodePages(page, {
+      count: 2, prepare: async () => files,
+      async rebuild(episode, file) {
+        assert.equal(episode, 2);
+        assert.equal(file, files[1]);
+        return replacement;
+      },
+    }, {});
+    assert.deepEqual(selections, [["测试-第1集.mp4", "测试-第2集.mp4"], ["测试-第1集.mp4", "修复-第2集.mp4"]]);
+    assert.equal(submits, 2);
+  } finally {
+    await context.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

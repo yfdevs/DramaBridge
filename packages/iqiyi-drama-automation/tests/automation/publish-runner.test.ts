@@ -75,6 +75,41 @@ test("both creation forms declare ordinary IPs and preserve any explicit selecti
   }
 });
 
+test("waits for stale release date validation without ignoring persistent or replacement errors", async () => {
+  const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
+  try {
+    const page = await browser.newPage();
+    const now = new Date(2026, 11, 25, 13, 22, 9);
+    const fill = () => fillIqiyiBasicFields(page, {}, createIqiyiDramaTaskFixture().playlet, now);
+    for (const mode of ["clear", "replace", "persist"]) {
+      await page.setContent(basicFormHtml + `
+        <script>
+          document.querySelector("#onlineTime").onchange = () => {
+            const input = document.querySelector("#publishDate");
+            const warning = document.createElement("div");
+            warning.className = "mp-form-item__error";
+            warning.textContent = "不可为空";
+            input.after(warning);
+            input.onblur = () => setTimeout(() => {
+              if ("${mode}" === "clear") warning.remove();
+              if ("${mode}" === "replace") warning.textContent = "请检查发行日期";
+            }, 400);
+          };
+        </script>
+      `);
+      if (mode === "clear") {
+        await fill();
+        assert.equal(await page.locator("#publishDate").inputValue(), "20261225");
+        assert.equal(await page.locator(".mp-form-item__error").count(), 0);
+      } else {
+        await assert.rejects(fill(), mode === "replace" ? /发行日期：请检查发行日期/u : /发行日期：不可为空/u);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("normalizes U+3007 only in the synopsis and stops for a duplicate title", async () => {
   const browser = await chromium.launch({ headless: true, executablePath: cachedChromiumExecutable });
   try {

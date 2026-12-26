@@ -1,4 +1,5 @@
 import path from "node:path";
+import { closeCompletedPage } from "./browser-page.js";
 import { mkdir, lstat, realpath, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import type { BrowserContext, Page } from "playwright";
@@ -43,6 +44,7 @@ export type YoutubeBrowserOptions = {
   write: (accountId: string, value: YoutubeBrowserCredential | undefined) => void;
   all: () => Record<string, YoutubeBrowserCredential>;
   beforeLaunch?: () => void;
+  onCleanupWarning?: (message: string) => void;
   launch?: typeof launchPlatformBrowserContext;
   manualLogin?: typeof openManualChromeLogin;
   savedLogins?: () => Record<string,YoutubeBrowserCredential>;
@@ -407,7 +409,7 @@ export class YoutubeBrowserSessions {
       },{kind:"youtube-account-switcher"});
       body=typeof result==="string"?JSON.parse(result.replace(/^\)\]\}'\s*/,"")):result;
     }catch{throw new Error("频道列表读取失败，请在浏览器中完成 Google 登录后重试");}
-    finally{await probe.close().catch(()=>{});}
+    finally { await closeCompletedPage(probe, this.options().onCleanupWarning); }
     if((body as {code?:string})?.code!=="SUCCESS")throw new Error("尚未完成 Google 登录，请在浏览器中完成验证后再确认");
     const choices=parseYoutubeAccountSwitcher(body);
     const profileId=[...this.entries].find(([,value])=>value.context===entry.context)?.[0];
@@ -548,9 +550,13 @@ export class YoutubeBrowserSessions {
       // Another task can prepare media while this login is in use. withUpload
       // always verifies the live channel again before it accepts a file.
       if (status.busy && !credential.needsLogin && ![...this.pending.values()].includes(this.profile(accountId))) return status;
-      return this.exclusive(accountId, () => this.checkSession(accountId, assertActive,true));
     }
-    return this.exclusive(accountId, () => this.checkSession(accountId, async () => {}));
+    return this.exclusive(accountId, async () => {
+      const status = await this.checkSession(accountId, assertActive ?? (async () => {}), !!assertActive);
+      // A standalone check has no upload to hand the verified tab to.
+      await closeCompletedPage(this.takeChannelPage(accountId), this.options().onCleanupWarning);
+      return status;
+    });
   }
 
   private async checkSession(accountId: string, assertActive: () => Promise<void>,background=false, reuseIdentity=false) {
@@ -637,7 +643,7 @@ export class YoutubeBrowserSessions {
           this.credential(accountId);
         });
         await assertActive();
-        await page.close();
+        await closeCompletedPage(page, this.options().onCleanupWarning);
       } finally {
         // A failed task page stays open so the user can inspect or repair it.
         entry.busy = false;
@@ -666,7 +672,7 @@ export class YoutubeBrowserSessions {
     try {
       await assertActive();
       const result = await upload(page, channelId);
-      await page.close();
+      await closeCompletedPage(page, this.options().onCleanupWarning);
       return result;
     } finally {
       const active = this.uploads.get(profileId)!;

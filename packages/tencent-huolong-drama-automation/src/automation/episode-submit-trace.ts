@@ -22,11 +22,29 @@ export type EpisodeSubmitTrace = {
   confirmationClickedAt?: string;
   pageError?: string;
   detailCounts?: string;
+  detailCountsChanged?: boolean;
   detailCheckError?: string;
   attempts: ApiAttempt[];
 };
 
 const traces = new WeakMap<Page, EpisodeSubmitTrace>();
+
+export function rejectedTranscodeEpisode(trace: EpisodeSubmitTrace, savedBefore: number) {
+  const [attempt] = trace.attempts;
+  if (trace.attempts.length !== 1 || attempt?.httpStatus !== 200 || Number(attempt.code) !== 50009
+    || attempt.networkError || trace.detailCheckError || trace.detailCountsChanged
+    || trace.detailCounts !== `${savedBefore}/${trace.total}`) return;
+  const message = attempt.message ?? "";
+  const matches = [...message.matchAll(/第\s*(\d+)\s*集/gu)];
+  if (matches.length !== 1 || !/第\s*\d+\s*集》?\s*转码失败/u.test(message)) return;
+  const episode = Number(matches[0]![1]);
+  if (episode > savedBefore && episode <= trace.saved) return episode;
+}
+
+export function retryableTranscodeEpisode(page: Page, savedBefore: number) {
+  const trace = traces.get(page);
+  return trace && rejectedTranscodeEpisode(trace, savedBefore);
+}
 
 export function episodeSubmitDetails(page: Page) {
   const trace = traces.get(page);

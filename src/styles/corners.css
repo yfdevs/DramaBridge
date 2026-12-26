@@ -1,0 +1,92 @@
+/* Continuous surfaces, following the geometry in CSS Continuous Corners:
+ * https://github.com/SeraphicQAQ/css-continuous-corners
+ * Keep the existing radius scale as the visual radius. Change shape and
+ * compensation together; unsupported engines retain the original design.
+ */
+@layer base {
+  :root {
+    --app-corner-shape: round;
+    --app-corner-scale: 1;
+    --app-corner-inset-factor: 1;
+  }
+
+  @supports (corner-shape: superellipse(2)) {
+    :root {
+      --app-corner-shape: superellipse(2);
+      --app-corner-scale: 1.84;
+      --app-corner-inset-factor: 1.75;
+    }
+  }
+
+  * {
+    corner-shape: var(--app-corner-shape);
+  }
+
+  /* Inherited outlines/highlights must follow their surface, including portals. */
+  *::before,
+  *::after {
+    corner-shape: inherit;
+  }
+
+  /* Small controls must not be clamped into tiny squircles or square pills. */
+  :where(
+    button, input, textarea, select,
+    [role="button"], [role="checkbox"], [role="radio"], [role="switch"],
+    [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"],
+    [data-slot="button"], [data-slot="badge"], [data-slot="avatar"],
+    [data-slot="input-group"], [data-slot="tabs-list"], [data-slot="tabs-active-indicator"],
+    [data-slot="calendar"], [data-slot="progress"], [data-slot="slider"],
+    .instance-status, .platform-menu-icon, .cet-icon
+  ) {
+    --app-corner-shape: round;
+    --app-corner-scale: 1;
+    --app-corner-inset-factor: 1;
+  }
+}
+
+/* Extend Tailwind's radius utilities so variants, @apply, partial corners and
+ * custom lengths all use the same compensation, without rewriting each page.
+ */
+@utility rounded-* {
+  border-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+}
+
+@utility rounded-t-* {
+  border-top-left-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+  border-top-right-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+}
+
+@utility rounded-b-* {
+  border-bottom-left-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+  border-bottom-right-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+}
+
+@utility rounded-l-* {
+  border-top-left-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+  border-bottom-left-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+}
+
+@utility rounded-r-* {
+  border-top-right-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+  border-bottom-right-radius: calc(--value(--radius-*, [length], [percentage]) * var(--app-corner-scale));
+}
+
+@utility rounded-full {
+  --app-corner-shape: round;
+  --app-corner-scale: 1;
+  --app-corner-inset-factor: 1;
+  corner-shape: round;
+}
+
+@utility rounded-inherit {
+  border-radius: inherit;
+  corner-shape: inherit;
+}
+
+/* Optional inset surfaces: the parent supplies its rendered outer radius and
+ * the child supplies the actual padding, rather than subtracting unscaled gaps.
+ */
+@utility rounded-concentric {
+  border-radius: max(0px, calc(var(--app-outer-radius) - var(--app-corner-inset, 0px) * var(--app-corner-inset-factor)));
+  corner-shape: var(--app-corner-shape);
+}

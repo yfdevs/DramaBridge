@@ -42,6 +42,9 @@ importers:
       '@dramabridge/baidu-netdisk-automation':
         specifier: workspace:*
         version: link:packages/baidu-netdisk-automation
+      '@dramabridge/dagouxiong-automation':
+        specifier: workspace:*
+        version: link:packages/dagouxiong-automation
       '@dramabridge/douyin-drama-automation':
         specifier: workspace:*
         version: link:packages/douyin-drama-automation
@@ -435,6 +438,9 @@ importers:
       '@dramabridge/platform-prompts':
         specifier: workspace:*
         version: link:../platform-prompts
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -513,6 +519,15 @@ importers:
       vite:
         specifier: npm:@voidzero-dev/vite-plus-core@0.2.6
         version: '@voidzero-dev/vite-plus-core@0.2.6(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(typescript@7.0.2)'
+
+  packages/dagouxiong-automation:
+    dependencies:
+      '@dramabridge/subtitle-removal':
+        specifier: workspace:*
+        version: link:../subtitle-removal
+      playwright:
+        specifier: 1.61.1
+        version: 1.61.1
 
   packages/douyin-drama-automation:
     dependencies:
@@ -688,6 +703,9 @@ importers:
       '@dramabridge/platform-prompts':
         specifier: workspace:*
         version: link:../platform-prompts
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -946,6 +964,9 @@ importers:
       '@dramabridge/platform-prompts':
         specifier: workspace:*
         version: link:../platform-prompts
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -965,6 +986,18 @@ importers:
       vite:
         specifier: npm:@voidzero-dev/vite-plus-core@0.2.6
         version: '@voidzero-dev/vite-plus-core@0.2.6(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(typescript@7.0.2)'
+
+  packages/subtitle-removal:
+    devDependencies:
+      '@types/node':
+        specifier: latest
+        version: 26.6.11
+      tsx:
+        specifier: ^4.23.12
+        version: 4.23.13
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
 
   packages/taobao-drama-automation:
     dependencies:
@@ -989,6 +1022,9 @@ importers:
       '@napi-rs/canvas':
         specifier: 0.1.100
         version: 0.1.100
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       mammoth:
         specifier: 1.11.0
         version: 1.11.0
@@ -1044,6 +1080,9 @@ importers:
       '@napi-rs/canvas':
         specifier: 0.1.100
         version: 0.1.100
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       playwright:
         specifier: 1.61.1
         version: 1.61.1
@@ -1202,6 +1241,9 @@ importers:
       '@dramabridge/media-assets':
         specifier: workspace:*
         version: link:../media-assets
+      exceljs:
+        specifier: ^4.4.0
+        version: 4.4.0
       playwright:
         specifier: 1.61.1
         version: 1.61.1

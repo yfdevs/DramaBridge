@@ -207,14 +207,6 @@ function baiduNetdiskSummary(status: BaiduNetdiskCdpStatus | null, error: string
     return "已连接";
   }
 
-  if (!status.appRunning) {
-    return "百度网盘未启动";
-  }
-
-  if (!status.cdpRunning) {
-    return "未以 CDP 模式启动";
-  }
-
   return status.message;
 }
 
@@ -642,7 +634,11 @@ export function AppTitlebarMemory() {
                           : baiduSummary}
                     </DriveStep>
                   )}
-                  <BaiduNetdiskPanel />
+                  <BaiduNetdiskPanel status={baiduStatus} onStatus={(next) => {
+                    setBaiduStatus(next);
+                    setBaiduRechecking(Boolean(next.rechecking));
+                    setBaiduError(null);
+                  }} />
                 </>
               )}
             </DriveFocus>

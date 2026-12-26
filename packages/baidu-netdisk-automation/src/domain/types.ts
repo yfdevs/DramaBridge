@@ -42,6 +42,8 @@ export type BaiduNetdiskTemporaryTransfer = {
 };
 
 export type BaiduNetdiskShareDownloadOptions = {
+  localArchiveTimeoutMs?: number;
+  onArchiveProgress?: (nativeStatus: string, transferredBytes: number, totalBytes: number) => void;
   shareText?: string;
   shareFile?: string;
   resourceName?: string;
@@ -176,6 +178,7 @@ export type BaiduNetdiskRemoteMetadataListing = {
 };
 
 export type BaiduNetdiskShareDownloadResult = {
+  finishLocalArchive?: () => Promise<BaiduNetdiskShareDownloadResult>;
   productionImageDownloads?: Array<{ file: string; relative: string; size: number }>;
   posterDownload?: { root: string; files: Array<{ name: string; size?: number; path?: string; localSubdir?: string }>; selection?: "unique-root-portrait" | "image-content"; resourceNames?: string[] };
   share: BaiduNetdiskShareInfo;

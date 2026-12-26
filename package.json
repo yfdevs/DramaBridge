@@ -1,10 +1,11 @@
 {
   "name": "dramabridge",
-  "version": "0.2.212",
+  "version": "0.2.246",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
+    "dagouxiong:test": "pnpm --filter @dramabridge/dagouxiong-automation test",
     "folio:check": "pnpm --filter @dramabridge/folio check",
     "folio:build": "pnpm --filter @dramabridge/folio build",
     "folio:test": "pnpm --filter @dramabridge/folio test",
@@ -36,6 +37,7 @@
     "@dramabridge/automation-logging": "workspace:*",
     "@dramabridge/baidu-drama-automation": "workspace:*",
     "@dramabridge/baidu-netdisk-automation": "workspace:*",
+    "@dramabridge/dagouxiong-automation": "workspace:*",
     "@dramabridge/douyin-drama-automation": "workspace:*",
     "@dramabridge/drama-script-ai": "workspace:*",
     "@dramabridge/feishu": "workspace:*",

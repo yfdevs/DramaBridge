@@ -27,7 +27,7 @@ from task_workspaces import TaskWorkspaces
 from merge_plan import MERGE_PIPELINE_VERSION
 from project_paths import ROOT, credential_path, prepare_layout
 from pipeline_failure import (AUTO_RETRY_DELAYS, PipelineFailure, can_retry_task,
-                              describe_failure, parse_failure, failure_evidence)
+                              describe_failure, parse_failure, failure_evidence, redact_log)
 
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -49,6 +49,15 @@ def save_authorization(kind, content, target=None):
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def task_event(task_id, message, level="INFO"):
+    # The desktop bridge forwards stderr to the platform logger. Keep raw
+    # subprocess output and user data out of the shared log.
+    try:
+        print(f"[YouTube:{level}] 任务={task_id} {message}", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def validate_url(value, local=False):
@@ -282,7 +291,7 @@ class Store:
             classified = describe_failure(evidence,
                                           previous_failure.get('stage') or progress.get('stage'),
                                           previous_failure.get('exitCode'))
-            if missing_network_evidence or classified['code'] in ('NETDISK_BRIDGE_TIMEOUT', 'UPLOAD_DAILY_QUOTA_EXCEEDED', 'MEDIA_PROBE_TIMEOUT', 'MEDIA_PROCESS_TIMEOUT', 'MEDIA_INPUT_CHANGED',
+            if missing_network_evidence or classified['code'] in ('NETDISK_ARCHIVE_FAILED', 'NETDISK_ARCHIVE_PASSWORD', 'NETDISK_BRIDGE_TIMEOUT', 'UPLOAD_DAILY_QUOTA_EXCEEDED', 'MEDIA_PROBE_TIMEOUT', 'MEDIA_PROCESS_TIMEOUT', 'MEDIA_INPUT_CHANGED',
                                       'BROWSER_FORM_ERROR', 'OPERATION_TIMEOUT', 'FILE_NOT_FOUND', 'FILE_ACCESS_DENIED') or (
                     previous_failure.get('code') == 'NETWORK_ERROR' and evidence and classified['code'] in (
                         'PROCESS_FAILED', 'NETWORK_ERROR', 'MEDIA_INVALID', 'DISK_FULL', 'DEPENDENCY_MISSING')):
@@ -328,6 +337,10 @@ class Store:
                        (*values.values(), task_id))
 
     def log(self, task_id, text):
+        text = redact_log(text)
+        if text.startswith(("[Demucs]", "AI 运行时：", "分离配置：")):
+            task_event(task_id, text.splitlines()[0][:1000])
+            text = f"[{now()}] {text}"
         # Bounded per-task log prevents progress output from growing the DB forever.
         with self.write() as db:
             db.execute("UPDATE tasks SET logs=substr(logs || ?, -32000), updated=? WHERE id=?",
@@ -905,6 +918,7 @@ class Worker:
                 self.store.update(task["id"], status="queued")
                 return
             heartbeat_thread.start()
+            task_event(task["id"], f"开始 / 恢复任务，模式={task['payload'].get('mode', 'merge')}，自动重试次数={task.get('auto_retry_count', 0)}")
             self.store.log(task["id"], f"\n[{now()}] 开始 / 恢复任务\n")
             if not task['payload'].get('noUpload') and task['payload'].get('uploadMethod', 'api') == 'browser':
                 self.store.update(task['id'], status='processing', progress={'stage': 'authorizing', 'message': '检查 Google 登录及上传频道'})
@@ -966,6 +980,7 @@ class Worker:
             # reopen every saved video for a second rights-management pass.
             if not self.halted(task):
                 self.store.update(task["id"], status="completed", error=None, progress={"stage": "completed", "percent": 100})
+                task_event(task["id"], "任务完成")
         except Exception as exc:
             with self.process_lock:
                 if not self.halted(task):
@@ -997,7 +1012,10 @@ class Worker:
         failure.setdefault('stage', progress.get('stage'))
         count = current['auto_retry_count']
         retryable = not task.get('_episode_problem') and can_retry_task(failure, task['payload'].get('uploadMethod'))
+        summary = (f"阶段={failure['stage']}，错误={failure['code']}，"
+                   f"退出码={failure.get('exitCode', '无')}，自动重试次数={count}")
         if retryable and count < len(AUTO_RETRY_DELAYS):
+            task_event(task['id'], f"等待自动重试，{summary}", "WARN")
             delay = AUTO_RETRY_DELAYS[count]
             retry_at = (datetime.fromisoformat(now()) + timedelta(seconds=delay)).isoformat()
             # Persist the deadline with the queue transition. No sleeping thread or stage permit.
@@ -1012,7 +1030,13 @@ class Worker:
                            f"{delay} 秒后自动重试（{count + 1}/{len(AUTO_RETRY_DELAYS)}）\n")
             return
         suffix = f'，已自动重试 {count} 次' if count else ''
-        self.store.log(task['id'], f"任务失败：{failure['title']}{suffix}\n")
+        if failure['code'] in {'NETDISK_ARCHIVE_FAILED', 'NETDISK_ARCHIVE_PASSWORD', 'NVIDIA_ACCELERATION_UNAVAILABLE'}:
+            detail = next((line.strip() for line in failure.get('detail', '').splitlines()
+                           if any(key in line for key in ('网盘解压失败：', '压缩包需要独立的解压密码', '[NVIDIA_ACCELERATION_UNAVAILABLE]'))), '')
+            if detail:
+                summary += '，' + redact_log(detail)[:1000]
+        task_event(task['id'], f"任务失败，{summary}", "ERROR")
+        self.store.log(task['id'], f"[{now()}] 任务失败：{failure['title']}{suffix}，{summary}\n")
         result = update_episode_result(current.get('result'), {**progress, 'episodeStatus': 'failed'})
         self.store.update(task['id'], status='failed', error=failure['title'],
                           progress={**progress, 'failure': failure}, result=result)
@@ -1202,9 +1226,15 @@ class Worker:
                     next_progress_log = time.monotonic() + 15
                 if event:
                     if event.get('timing') == 'start':
+                        task_event(task["id"], f"开始{PHASE_NAMES.get(event['stage'], event['stage'])}")
                         failure_stage = None
-                    elif event.get('timing') == 'finish' and event.get('outcome') == 'failed' and not failure_stage:
-                        failure_stage = event['stage']
+                    elif event.get('timing') == 'finish':
+                        outcome = event.get('outcome')
+                        label = {'completed': '完成', 'interrupted': '中断', 'failed': '失败'}.get(outcome, '结束')
+                        task_event(task["id"], f"{PHASE_NAMES.get(event['stage'], event['stage'])}{label}，"
+                                   f"耗时={event.get('elapsedSeconds', '未知')} 秒", "WARN" if outcome == 'failed' else "INFO")
+                        if outcome == 'failed' and not failure_stage:
+                            failure_stage = event['stage']
                     with self.process_lock:
                         if self.halted(task):
                             break
@@ -1242,10 +1272,12 @@ class Worker:
                         self.job.close()
                         self.job = None
         if code and not self.halted(task):
+            stage = failure_stage or (progress or {}).get('stage', 'preparing')
+            exit_code = (failure or {}).get('exitCode', code)
             if not failure or failure['code'] == 'PROCESS_FAILED':
-                failure = describe_failure(failure_evidence('\n'.join(output_tail)),
-                                           failure_stage or (progress or {}).get('stage'), code)
-            failure = {**failure, 'stage': failure.get('stage') or failure_stage or (progress or {}).get('stage', 'preparing'), 'exitCode': code}
+                evidence = failure.get('detail') if failure and 'exitCode' in failure else None
+                failure = describe_failure(evidence or failure_evidence('\n'.join(output_tail)), stage, exit_code)
+            failure = {**failure, 'stage': failure.get('stage') or stage, 'exitCode': exit_code}
             raise PipelineFailure(failure)
 
     def shutdown(self):

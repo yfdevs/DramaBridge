@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { BrowserContext, Page } from "playwright";
 import { launchPlatformBrowserContext, saveAccountCredentials, saveInstanceCredentials } from "../src/index.js";
-import { closeAccountLogins, openInstanceProfile, openLoginProfile, renameAccountLogin } from "../src/profiles.js";
+import { recoverProfileLogin, closeAccountLogins, openInstanceProfile, openLoginProfile, renameAccountLogin } from "../src/profiles.js";
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= fileURLToPath(new URL("../../../.cache/playwright-browsers", import.meta.url));
 const origin = "https://accounts.example.test";
@@ -248,4 +248,20 @@ test("a snapshot-only profile is migrated once and a later native login wins", a
   await expectTitle(newer.pages()[0]!);
   assert.equal((await newer.cookies(url))[0]?.value, "new");
   assert.equal(await newer.pages()[0]!.evaluate(() => localStorage.getItem("marker")), "new");
+});
+
+test("restart recovers a missing collection snapshot only from the same idle persistent profile", async t => {
+  const { target, launch } = await setup(t);
+  const { userDataDir, credentialStatePath } = target("restore");
+  const recover = () => recoverProfileLogin(userDataDir, credentialStatePath, () => launch(userDataDir));
+  assert.equal(await recover(), false);
+  const context = await openInstanceProfile(userDataDir, true, undefined, () => launch(userDataDir));
+  await context.addCookies([{ name: "session", value: "example", domain: "accounts.example.test", path: "/pcui/",
+    expires: Math.floor(Date.now() / 1000) + 3600 }]);
+  assert.equal(await recover(), false);
+  await context.close();
+  assert.equal(await recover(), true);
+  const state = JSON.parse(await readFile(credentialStatePath, "utf8"));
+  assert.equal(state.cookies[0].path, "/pcui/");
+  assert.equal(state.cookies[0].value, "example");
 });

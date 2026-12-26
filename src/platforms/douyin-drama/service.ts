@@ -1,4 +1,13 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function collectDouyinAccount(accountId: string): Promise<{
+  platform: "douyin-drama"; dramaCount: number; douyinCount: number; hongguoCount: number;
+  startDate: string; endDate: string;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("douyin-drama:collection:run", accountId);
+}
+
 export type DouyinDramaLoginState = "login-required" | "logged-in" | "unknown"
 
 export type DouyinDramaConfig = {

@@ -26,7 +26,7 @@ test("a title with no matches can omit total_count, incomplete topic pages canno
       uid,
       title,
     );
-  assert.deepEqual(await read([], false), { uid, results: [], next: null });
+  assert.deepEqual(await read([], false), { uid, total: 0, results: [], next: null });
   await assert.rejects(read([], true), /total_count/);
   await assert.rejects(
     read([{ topic_id: "1", title, plan_count: 12, status: 1 }], false),

@@ -76,5 +76,25 @@ class FailureEvidenceTests(unittest.TestCase):
             self.assertEqual(failure['detail'], 'RuntimeError: actual failure')
 
 
+class DeviceAndArchiveFailureTests(unittest.TestCase):
+    def test_archive_error_is_not_a_transient_network_failure(self):
+        from pipeline_failure import can_retry_task
+        detail = '网盘解压失败：剧.zip；errno=31189\n    at async <anonymous>:823:25'
+        failure = describe_failure(detail, 'downloading')
+        self.assertEqual(failure['code'], 'NETDISK_ARCHIVE_FAILED')
+        self.assertFalse(can_retry_task(failure, 'browser'))
+        self.assertIn('31189', failure_evidence(detail))
+        self.assertEqual(describe_failure('压缩包需要独立的解压密码：剧.zip')['code'], 'NETDISK_ARCHIVE_PASSWORD')
+        local = describe_failure('本地解压失败：剧.rar；视频集号重复', 'downloading')
+        self.assertEqual(local['code'], 'LOCAL_ARCHIVE_FAILED')
+        self.assertFalse(can_retry_task(local, 'browser'))
+
+    def test_gpu_error_takes_precedence_over_secondary_messages(self):
+        from pipeline_failure import can_retry_task
+        failure = describe_failure('[NVIDIA_ACCELERATION_UNAVAILABLE] cuda: out of memory', 'loading_model')
+        self.assertEqual(failure['code'], 'NVIDIA_ACCELERATION_UNAVAILABLE')
+        self.assertFalse(can_retry_task(failure, 'api'))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,10 +1,13 @@
-import { readdir, mkdir, stat, rename, writeFile, rm, copyFile } from "node:fs/promises";
+import { parallelMap } from "./parallel.js";
+import { readdir, mkdir, stat, rename, writeFile, rm, rmdir, copyFile, lstat } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { matchBaiduEpisodeIndex } from "../../baidu-netdisk-automation/src/workflows/episode-index.js";
 import { concatList, copySegment, planDirectSplit, referenceVideo } from "./direct-split.js";
 import { createEncoderSelector, encoderNames, type Encoder } from "./encoder.js";
+import { renderPrefix } from "./editing-prefix.js";
 import {
   DirectRenderError, encodeMinimumBitrate, ffmpeg, fileHash, frameTolerance, loadManifest, minimumBitrate,
   pipelineRevision, probeVideo, reuseVideo, saveManifest, verifyVideo,
@@ -40,18 +43,18 @@ export function segmentPlan(duration: number, seconds: number, _frameRate?: numb
 type Progress = (message: string) => void | Promise<void>;
 type Episode = Awaited<ReturnType<typeof scanEpisodes>>[number];
 const hashValues = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-async function sourceIdentity(files: Episode[], progress?: Progress) {
-  const metadata = [], hashes = [];
-  for (const [index, file] of files.entries()) {
-    await progress?.(`正在核对源视频 ${index + 1}/${files.length}`);
+async function sourceIdentity(files: Episode[], progress?: Progress, workers = 1) {
+  let completed = 0;
+  const values = await parallelMap(files, workers, async file => {
     const before = await stat(file.path);
-    hashes.push(await fileHash(file.path));
+    const hash = await fileHash(file.path);
     const after = await stat(file.path);
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
       throw new Error(`读取期间源视频已变化：${file.name}`);
-    metadata.push([file.path, before.size, before.mtimeMs]);
-  }
-  return { fingerprint: hashValues(metadata), sourceHash: hashValues(hashes) };
+    await progress?.(`正在核对源视频 ${++completed}/${files.length}`);
+    return { metadata: [file.path, before.size, before.mtimeMs], hash };
+  });
+  return { fingerprint: hashValues(values.map(v => v.metadata)), sourceHash: hashValues(values.map(v => v.hash)) };
 }
 
 type ProcessingOptions = {
@@ -61,21 +64,26 @@ type ProcessingOptions = {
   upload?: { episodes: { index: number; file: string }[]; cacheRoot: string };
 };
 
-async function prepare(directory: string, seconds: number, mode: "split" | "bitrate", progress: Progress, options: ProcessingOptions) {
+async function prepare(directory: string, seconds: number, mode: "split" | "bitrate", progress: Progress, options: ProcessingOptions, editingWorkers = 0) {
+  const editing = editingWorkers > 0;
+  const ioWorkers = Math.min(2, editingWorkers || 1);
   const selected = options.upload?.episodes.map(({ index, file }) => ({ index, name: path.basename(file), path: file }));
   const files = selected ?? await scanEpisodes(directory);
   if (!files.length) throw new Error("没有可处理的剧集");
   await progress("正在核对源视频");
-  const identity = await sourceIdentity(files, progress);
+  const identity = await sourceIdentity(files, progress, ioWorkers);
   const source = path.resolve(directory);
   const preserve = mode === "split" && options.preserveEpisodes !== false;
   const output = options.upload
-    ? path.join(options.upload.cacheRoot, hashValues([identity, mode, seconds, preserve, files.map(file => file.index)]))
+    ? editing
+      ? options.upload.cacheRoot
+      : path.join(options.upload.cacheRoot, hashValues([identity, mode, seconds, preserve, files.map(file => file.index)]))
     : path.join(path.dirname(source), path.basename(source) + (mode === "split" ? `-视频分离${seconds}s` : "-码率优化"));
   const work = path.join(output, ".video-separation-cache");
-  await mkdir(work, { recursive: true });
-  const manifestPath = path.join(work, "manifest.json");
-  const previous = await loadManifest(manifestPath);
+  await mkdir(editing ? output : work, { recursive: true });
+  const legacy = path.join(work, "manifest.json");
+  const manifestPath = editing ? path.join(output, ".video-separation-manifest.json") : legacy;
+  const previous = await loadManifest(manifestPath) ?? (editing ? await loadManifest(legacy) : undefined);
   if (previous && (previous.fingerprint !== identity.fingerprint
     || (previous.sourceHash && previous.sourceHash !== identity.sourceHash)
     || (mode === "split" && previous.seconds !== seconds)))
@@ -84,13 +92,18 @@ async function prepare(directory: string, seconds: number, mode: "split" | "bitr
   const manifest: Manifest = previous?.revision === pipelineRevision && previous.mode === mode && Boolean(previous.preserve) === preserve
     ? previous : { ...identity, preserve, revision: pipelineRevision, mode, ...(mode === "split" ? { seconds } : {}), outputs: {} };
   manifest.outputs ??= {};
-  await saveManifest(manifestPath, manifest);
-  const infos: VideoInfo[] = [];
-  for (const file of files) infos.push(await probeVideo(file.path));
+  if (editing) {
+    for (const name of await readdir(output)) {
+      if (/^第\d+集\.mp4$/i.test(name) && !manifest.outputs[name])
+        throw new Error(`切片目录存在同名文件，请先移走以免覆盖：${path.join(output, name)}`);
+    }
+  }
+  if (!editing) await saveManifest(manifestPath, manifest);
+  const infos = await parallelMap(files, editingWorkers || 1, file => probeVideo(file.path));
   return { files, infos, output, work, manifest, upload: Boolean(options.upload), save: () => saveManifest(manifestPath, manifest),
     checkSources: async () => {
       await progress("正在确认源视频未变化");
-      const current = await sourceIdentity(selected ?? await scanEpisodes(directory));
+      const current = await sourceIdentity(selected ?? await scanEpisodes(directory), editing ? progress : undefined, ioWorkers);
       if (current.fingerprint !== identity.fingerprint || current.sourceHash !== identity.sourceHash)
         throw new Error("处理期间源视频已变化，本次结果未确认完成，请检查源目录");
     } };
@@ -163,7 +176,7 @@ function alignedTracks(infos: VideoInfo[]) {
       && Math.abs(info.audioStart) <= frameTolerance(info.rate))));
 }
 
-async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: Progress, log: Log) {
+async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: Progress, log: Log, workers = 1) {
   const { files, infos, work, manifest } = task;
   const merged = path.join(work, "merged.mp4");
   const duration = infos.reduce((total, info) => total + info.duration, 0);
@@ -190,26 +203,31 @@ async function mergeVideos(task: Awaited<ReturnType<typeof prepare>>, progress: 
       await rm(temporary, { force: true });
     }
   }
-  const normalized: string[] = [];
+  let normalized: string[] = [];
   if (!mergedInfo) {
     // One encoder and parameter set avoids incompatible H.264 headers.
     const reference = referenceVideo(infos);
     const width = Math.ceil(reference.width / 2) * 2, height = Math.ceil(reference.height / 2) * 2;
-    for (const [index, file] of files.entries()) {
+    const parallel = Math.min(workers, files.length);
+    const threads = String(Math.max(1, Math.floor(availableParallelism() / parallel)));
+    let completed = 0;
+    normalized = await parallelMap(files, parallel, async (file, index) => {
       const info = infos[index];
-      await progress(`正在准备合并 ${index + 1}/${files.length}`);
+      if (parallel === 1) await progress(`正在准备合并 ${index + 1}/${files.length}`);
       const destination = path.join(work, `normalized-${index + 1}.mp4`);
       await rm(destination, { force: true });
-      await ffmpeg(["-copyts", "-i", file.path,
+      await ffmpeg(["-copyts", ...(parallel > 1 ? ["-threads:v", "2", "-filter_threads", "2"] : []), "-i", file.path,
         ...(!info.hasAudio ? ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"] : []),
         "-map", "0:v:0", "-map", info.hasAudio ? "0:a:0" : "1:a:0",
         "-vf", `setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${reference.rate},format=yuv420p`,
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-video_track_timescale", "90000",
+        ...(parallel > 1 ? ["-threads:v", threads] : []),
         "-af", `asetpts=PTS-(${info.hasAudio ? info.start : 0})/TB,aresample=48000:async=1:first_pts=0,apad,atrim=duration=${info.duration}`,
         "-c:a", "aac", "-ar", "48000", "-ac", "2", "-t", String(info.duration), destination], log);
       await verifyVideo(destination, info.duration, log, { requireAudio: true, tolerance: Math.max(tolerance, frameTolerance(reference.rate)) });
-      normalized.push(destination);
-    }
+      if (parallel > 1) await progress(`合并前转码 ${++completed}/${files.length}（${parallel} 路）`);
+      return destination;
+    });
     await writeFile(list, concatList(normalized.map((file, index) => ({ path: file, duration: infos[index].duration }))));
     await concat();
     mergedInfo = await verifyVideo(temporary, duration, log, { requireAudio: true, tolerance });
@@ -299,6 +317,151 @@ function episodeGroups(durations: number[], seconds: number, preserve = true) {
 }
 
 const running = new Set<string>();
+
+export async function splitEditingPrefix(
+  directory: string, episodes: { index: number; file: string }[], seconds: number, count: number,
+  progress: Progress, concurrency = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))),
+  log: Log = () => {}, backgroundProgress?: Progress,
+) {
+  segmentPlan(1, seconds);
+  if (!Number.isInteger(count) || count < 1 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4)
+    throw new Error("切片数量或并发数无效");
+  const key = path.resolve(directory);
+  if (running.has(key)) throw new Error("该目录已有视频任务正在处理");
+  running.add(key);
+  let background: Promise<{ outputs: string[]; reused: number }> | undefined;
+  try {
+    const { remaining, ...prefix } = await renderPrefix(key, episodes, seconds, count, progress, concurrency, log);
+    if (backgroundProgress) {
+      background = remaining(backgroundProgress);
+      const release = () => running.delete(key);
+      void background.then(release, release);
+    }
+    return { ...prefix, background };
+  } finally {
+    if (!background) running.delete(key);
+  }
+}
+
+export function splitEditingSeries(
+  directory: string, episodes: { index: number; file: string }[], seconds: number, count: number,
+  progress: Progress, backgroundProgress: Progress,
+) {
+  return splitEditingPrefix(directory, episodes, seconds, count, progress, undefined, undefined, backgroundProgress);
+}
+
+async function cleanEditingWork(work: string) {
+  const entry = await lstat(work).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!entry?.isDirectory() || entry.isSymbolicLink()) return;
+  // Never recursively remove unexpected files that may have been placed here.
+  const generated = /^(?:inputs\.txt|manifest\.json|merged(?:\.partial)?\.mp4|normalized-\d+\.mp4|第\d+集\.mp4\.partial\.mp4)$/;
+  for (const item of await readdir(work, { withFileTypes: true })) {
+    if (item.isFile() && generated.test(item.name))
+      await rm(path.join(work, item.name), { force: true });
+  }
+  if (!(await readdir(work)).length) await rmdir(work);
+}
+
+// Editing always uses one continuous timeline. Keep the final short part separate.
+export async function splitForEditing(
+  directory: string,
+  episodes: { index: number; file: string }[],
+  seconds: number,
+  progress: Progress,
+  concurrency = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))),
+  log: Log = () => {},
+) {
+  segmentPlan(1, seconds);
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4)
+    throw new Error("切片并发数须为 1–4");
+  const key = path.resolve(directory);
+  if (running.has(key)) throw new Error("该目录已有视频任务正在处理");
+  running.add(key);
+  let cleanup: (() => Promise<void>) | undefined;
+  try {
+    const task = await prepare(key, seconds, "split", progress, {
+      preserveEpisodes: false,
+      upload: { episodes, cacheRoot: path.join(key, "split-" + seconds + "s") },
+    }, concurrency);
+    cleanup = async () => {
+      if (!existsSync(task.work)) return;
+      delete task.manifest.merges;
+      try {
+        await task.save();
+      } finally {
+        await cleanEditingWork(task.work);
+      }
+    };
+    const single = task.files.length === 1 && alignedTracks(task.infos) && !task.infos[0].rotated;
+    let merging: ReturnType<typeof mergeVideos> | undefined;
+    async function input() {
+      if (merging) return merging;
+      await mkdir(task.work, { recursive: true });
+      if (single) return { file: task.files[0].path, info: task.infos[0] };
+      return merging ??= mergeVideos(task, progress, log, concurrency);
+    }
+    // A verified receipt lets repeat runs check the cuts before materializing
+    // another full-length video. Only a missing/damaged cut needs the input.
+    const merged = task.manifest.editingTimeline ?? (await input()).info;
+    task.manifest.editingTimeline = merged;
+    // MP4 concat rounds join timestamps to the container clock. A tiny change
+    // in average fps must not turn a known fixed-rate timeline into VFR.
+    const rate = task.infos[0].rate;
+    const fixed = task.infos.every(source => source.rate === rate && source.frames > 0
+      && Math.abs(source.duration - source.frames / rate) <= 0.0011)
+      && task.infos.reduce((sum, source) => sum + source.frames, 0) === merged.frames
+      && Math.abs(merged.duration * rate - merged.frames) < 0.1;
+    const info = fixed ? { ...merged, rate, constantRate: true, duration: merged.frames / rate } : merged;
+    const plan = segmentPlan(info.duration, seconds);
+    const last = plan[plan.length - 1];
+    if (last.duration > seconds + 0.5 / info.rate) {
+      plan.push({ start: last.start + seconds, duration: last.duration - seconds });
+      last.duration = seconds;
+    }
+    const outputs = plan.map((_, i) => path.join(task.output, "第" + (i + 1) + "集.mp4"));
+    const encoders = createEncoderSelector(log);
+    const workers = Math.min(concurrency, plan.length);
+    const threads = Math.max(1, Math.floor(availableParallelism() / workers));
+    let completed = 0, reused = 0;
+    let selection: Promise<Encoder> | undefined;
+    async function cut(index: number) {
+      const { start, duration } = plan[index];
+      const target = outputs[index], name = path.basename(target);
+      const frames = info.constantRate
+        ? Math.round((start + duration) * info.rate) - Math.round(start * info.rate) : undefined;
+      const checks = { requireAudio: info.hasAudio, expectedFrames: frames };
+      if (await reuseVideo(target, task.manifest.outputs![name], start, duration, log, checks)) {
+        reused++;
+        return;
+      }
+      // Share the initial device probe across workers, including a CPU fallback.
+      selection ??= encoders.choose(info, plan[0].duration);
+      await selection;
+      const { file } = await input();
+      const temp = path.join(task.work, name + ".partial.mp4");
+      const seek = frames === undefined ? start : Math.round(start * info.rate) / info.rate;
+      await encodeMinimumBitrate(file, temp, seek, duration, log, () => {}, {
+        source: info, encoders, expectedFrames: frames, intermediateThreads: threads,
+      });
+      const hash = await fileHash(temp);
+      await rename(temp, target);
+      task.manifest.outputs![name] = { hash, start, duration };
+    }
+    await progress(`正在切片 0/${plan.length}（${workers} 路并发）`);
+    await parallelMap(plan, workers, async (_, index) => {
+      await cut(index);
+      await progress(`正在切片 ${++completed}/${plan.length}（复用 ${reused} 段）`);
+    });
+    await task.checkSources();
+    return { outputs, reused };
+  } finally {
+    // All active cuts have settled. Save their receipts once, even on failure.
+    try { await cleanup?.(); } finally { running.delete(key); }
+  }
+}
+
 export async function separateVideos(directory: string, seconds: number, progress: Progress = () => {}, log: Log = (message, detail) => console.log("[video-separation]", message, detail ?? ""), options: ProcessingOptions = {}) {
   const key = path.resolve(directory);
   if (running.has(key)) throw new Error("该目录已有视频任务正在处理");

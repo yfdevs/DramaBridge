@@ -68,6 +68,7 @@ function browserCredentialsStore(): Store<YoutubeBrowserStorage> {
 }
 const browserSessions = new YoutubeBrowserSessions(() => {
   return {
+    onCleanupWarning: (message) => logger().warn(message),
     beforeLaunch: () => {
       process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
     },
@@ -269,6 +270,7 @@ function options() {
           return await browserSessions.withUpload(request.accountId, assertActive, (page, channelId) => uploadYoutubeInBrowser(page, {...upload,file}, {
             channelId,
             assertActive,
+            onCleanupWarning: message => logger().warn(message),
             beforeFileTransfer: () => { transferStarted = true; },
             revalidateChannel: async () => {
               await assertActive();
@@ -297,8 +299,10 @@ function options() {
     },
     saveSettings: (settings: Partial<YoutubeSettings>) =>
       settingsStore().set("config", validateConfig({ ...config(), ...settings })),
-    log: (line: string) =>
-      logger().info(line.replace(/(https?:\/\/\S*oauth\S*)\?\S+/gi, "$1?[redacted]")),
+    log: (line: string) => {
+      const level = line.startsWith("[YouTube:ERROR]") ? "error" : line.startsWith("[YouTube:WARN]") ? "warn" : "info";
+      logger()[level](line.replace(/(https?:\/\/\S*oauth\S*)\?\S+/gi, "$1?[redacted]"));
+    },
   };
 }
 
@@ -322,7 +326,7 @@ export const youtubeRuntimeSummary = () => ({
 });
 export const openYoutubeLogs = () => shell.openPath(logDir());
 
-async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
+export async function requestYoutubeData(route: string, body?: Json): Promise<Json> {
   const googleRoute = /^\/api\/browser-logins\/(start|status|confirm|channels|import|cancel)$/.exec(route);
   if (googleRoute) {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("无效的 Google 登录请求");

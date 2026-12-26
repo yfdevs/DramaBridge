@@ -78,6 +78,16 @@ responses (`-9`), expired login, and verification errors stop before transfer
 instead of falling back to cached HTML. Directory failures include request IDs;
 partial or malformed lists are not cached as empty directories.
 
+WeChat recreation uses the share client's multi-file save for ordinary shared
+videos and covers. Each request carries up to ten file IDs for one destination.
+The client verifies each file in a fresh directory listing before renaming or
+sharing. After an uncertain response it checks again and retries only missing
+files up to ten times after the initial request. An accepted asynchronous save is never replayed. Extracted archive
+files continue through the existing cloud copy flow. If transfer returns HTTP
+404 and verification still fails, the WeChat runner reports the current failure
+and waits at least 15 minutes before automatically claiming another task.
+This delay is a local recovery policy. It does not reset failed tasks.
+
 Share-page and upload metadata requests reserve starts at least 400 ms apart.
 Upload data transfers have a separate 20 ms start interval and share the same
 risk circuit. These are conservative application defaults, not a published Baidu
@@ -206,3 +216,9 @@ pnpm --filter @dramabridge/baidu-netdisk-automation test
 pnpm --filter @dramabridge/baidu-netdisk-automation build
 pnpm --filter @dramabridge/baidu-netdisk-automation download:share -- --share-file=D:\path\share.txt
 ```
+
+## YouTube 传剧的本地解压
+
+YouTube 仅下载视频时，分享根目录的单个 RAR、ZIP 或 7z 原包转存成功后，若百度云解压失败（例如 errno=131），改由百度客户端把原包下载到本次任务目录。可以同时有 TXT、PDF、JPG、JPEG 或 PNG 附件。其他平台、混合目录、多包分享和百度明确提示需要独立密码的压缩包保留原流程。
+
+本机通过系统 bsdtar（libarchive）读取目录和视频数据，不执行包内文件。按集号生成视频文件，校验连续性、重号和指定总集数，再交给原有素材整理流程。需要原包和解压视频两份空间。系统解压库不支持的格式、缺分卷或加密包需更换素材。旧任务可重试原任务。

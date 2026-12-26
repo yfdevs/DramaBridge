@@ -1,32 +1,10 @@
 """Isolated Demucs worker: local model cache first, measured startup, vocals only."""
 import argparse
 import os
-import random
-import gc
 from pathlib import Path
 
-from pipeline_events import emit, timed_stage
+from pipeline_events import timed_stage
 from acceleration import worker_device
-
-
-def _separate_with_fallback(separator, wav, device, torch):
-    state = random.getstate()
-    try:
-        return separator.separate_audio_file(wav)
-    except RuntimeError as exc:
-        if device == 'cpu':
-            raise
-        print(f'GPU 推理未完成，使用相同模型和参数改用 CPU 重试：{str(exc)[:1000]}', flush=True)
-    # Release the traceback before freeing the failed attempt's device buffers.
-    separator.model.to('cpu')
-    separator.update_parameter(device='cpu')
-    gc.collect()
-    backend = getattr(torch, device.split(':')[0], None)
-    if backend and hasattr(backend, 'empty_cache'):
-        backend.empty_cache()
-    random.setstate(state)
-    emit('separating', device='cpu', message='GPU 推理未完成，已改用 CPU 重新分离人声')
-    return separator.separate_audio_file(wav)
 
 
 def _vocal_only_model(model):
@@ -95,9 +73,8 @@ def run(wav, out_dir, fast=False):
 
         cached = prefer_cached_model()
         device = worker_device(torch)
-        threads = str(min(os.cpu_count() or 4, 8))
-        if threads:
-            torch.set_num_threads(max(1, min(64, int(threads))))
+        threads = min(os.cpu_count() or 4, 8)
+        torch.set_num_threads(threads)
         overlap = 0.1 if fast else 0.25
         print(f"分离配置：htdemucs / {device} / shifts=1 / overlap={overlap} / "
               f"CPU 线程={torch.get_num_threads()} / {'本地模型缓存' if cached else '检查模型下载'}", flush=True)
@@ -106,7 +83,7 @@ def run(wav, out_dir, fast=False):
         print("结果累积：仅人声；每个窗口仍执行完整模型推理", flush=True)
 
     with timed_stage("separating", device=device, message=f"人声分离（{device}）"):
-        _, sources = _separate_with_fallback(separator, wav, device, torch)
+        _, sources = separator.separate_audio_file(wav)
     with timed_stage("saving_audio", message="只保存人声轨"):
         target = out_dir / "htdemucs" / wav.stem / "vocals.wav"
         target.parent.mkdir(parents=True, exist_ok=True)

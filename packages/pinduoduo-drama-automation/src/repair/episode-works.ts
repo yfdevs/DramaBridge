@@ -79,7 +79,7 @@ export async function findWork(
 
 type BoundFeed = Topic["feed_list"][number];
 
-export async function searchWorks(page: Page, uid: string, title: string, status: 0 | 3) {
+export async function searchWorks(page: Page, uid: string, title: string, status: 0 | 1 | 2 | 3) {
   const url = PINDUODUO_MCN_ORIGIN + "/home/creator/manage?uid=" + uid;
   const current = new URL(page.url());
   if (current.origin !== PINDUODUO_MCN_ORIGIN || !current.pathname.startsWith("/home/creator/") ||
@@ -141,10 +141,12 @@ export type EpisodeSource = {
   publishTime: number;
   mediaUrl?: string | null;
   unbound: boolean;
+  recut?: boolean;
 };
 type Problem = { feedId: string; desc: string; reason: string };
 
-export function resolveEpisodes(detail: Topic, rejected: Work[], all: Work[], planned = 0) {
+export function resolveEpisodes(detail: Topic, rejected: Work[], all: Work[], planned = 0,
+  recuts: ReadonlyMap<string, number> = new Map()) {
   const title = detail.topic_title.trim();
   const bound = new Map(detail.feed_list.map((f) => [f.feed_id, f]));
   const failed = new Map(rejected.map((f) => [f.feedId, f]));
@@ -226,7 +228,14 @@ export function resolveEpisodes(detail: Topic, rejected: Work[], all: Work[], pl
       }
       continue;
     }
-    if (first.unbound && !first.reason) continue;
+    if (first.unbound && !first.reason) {
+      // An approved standalone upload hides the older rejection in the list.
+      // A reviewed recut may still target that exact rejection in a verified gap.
+      const requested = pool.filter(c => c.reason && failed.has(c.feedId) &&
+        recuts.get(c.feedId) === position);
+      if (requested.length === 1) sources.push({ ...requested[0]!, recut: true });
+      continue;
+    }
     sources.push(first);
   }
   sources.sort((a, b) => a.position - b.position);
@@ -241,7 +250,8 @@ export function resolveEpisodes(detail: Topic, rejected: Work[], all: Work[], pl
 
 export type RepairDrama = ReturnType<typeof resolveEpisodes>;
 
-export async function readEpisodeWorks(page: Page, uid: string, detail: Topic, planned = 0) {
+export async function readEpisodeWorks(page: Page, uid: string, detail: Topic, planned = 0,
+  recuts?: ReadonlyMap<string, number>) {
   const title = detail.topic_title.trim();
   if (!title) throw Error("剧名为空，无法核对作品");
   const rejected = await searchWorks(page, uid, title, 3);
@@ -293,7 +303,7 @@ export async function readEpisodeWorks(page: Page, uid: string, detail: Topic, p
       break;
     }
   }
-  return resolveEpisodes(detail, rejected, all, planned);
+  return resolveEpisodes(detail, rejected, all, planned, recuts);
 }
 
 // A work can have its description hidden in a collection while the creator

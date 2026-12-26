@@ -1,4 +1,5 @@
 export * from "./app/runtime.js";
+export type { MaterialCheckpoint, MaterialHost, StudioMaterials } from "./app/material-preparation.js";
 
 export type { WechatPendingReport } from "./api/task-reports.js";
 

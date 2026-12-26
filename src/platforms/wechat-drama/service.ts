@@ -149,9 +149,15 @@ function formatContractSubjectList(value: string) {
   return subjects.length ? subjects.join("、") : "无"
 }
 
+export type StudioProgress = { title: string; stage: number; message: string };
+
 export const wechatVideoService = {
   accountControl: createAccountControl("wechat-drama"),
   cleanupTasks: () => invokeWechatVideo<TaskSweepResult>("wechat-drama:tasks:cleanup"),
+  testStudioVideo: () => invokeWechatVideo<string | null>("wechat-drama:studio:record"),
+  revealStudioVideo: () => invokeWechatVideo<void>("wechat-drama:studio:reveal"),
+  onStudioProgress: (listener: (progress: StudioProgress) => void) =>
+    onWechatVideo<StudioProgress>("wechat-drama:studio:progress", listener),
   listAccounts() {
     return invokeWechatVideo<{ accounts: Array<{ id: string; name: string; status: string }>; selectedAccountIds: string[] }>("wechat-drama:accounts:list")
   },

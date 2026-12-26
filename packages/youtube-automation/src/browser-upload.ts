@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { closeCompletedPage } from "./browser-page.js";
 import { setUploadAsset } from "./browser-rights.js";
 import { verifyYoutubeStudioChannel } from "./studio-verification.js";
 import { verifyYoutubeStudioUpload } from "./studio-upload-verification.js";
@@ -8,6 +9,7 @@ export type YoutubeUploadCheckpoint = { videoId: string; confirmed: boolean };
 type YoutubeUploadHost = {
   assertActive(): Promise<void>;
   beforeFileTransfer?(): void;
+  onCleanupWarning?(message: string): void;
   revalidateChannel?(): Promise<void>;
   progress(percent: number | undefined, message: string): Promise<void>;
   channelId?: string;
@@ -460,7 +462,7 @@ async function finishYoutubeUpload(page:Page,request:YoutubeBrowserUpload,host:Y
       await reconcileYoutubeUpload(content, host.channelId, videoId, request, host.assertActive,
         message => host.progress(100, message));
       // Keep unsuccessful verification pages available alongside the task page.
-      await content.close();
+      await closeCompletedPage(content, host.onCleanupWarning);
     }
   }
   await host.assertActive();

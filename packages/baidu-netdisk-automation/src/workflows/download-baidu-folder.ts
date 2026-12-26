@@ -1,4 +1,5 @@
 import { extractBaiduShareArchive } from "./extract-share-archive.js";
+import { LocalArchiveRequired, submitArchive, type ArchiveSource } from "./local-archive.js";
 import { isMaterialImageName } from "@dramabridge/file-utils";
 import { createHash } from "node:crypto";
 import { normalizeBaiduMd5 } from "../domain/file-checksum.js";
@@ -1170,12 +1171,14 @@ type SavedShareResult = {
 };
 
 type SaveShareOptions = {
+  localArchiveFallback?: boolean;
   discoverProductionProofs?: boolean;
   posterFilesOnly?: boolean;
   videoBundleMode?: boolean;
   videoBundleCovers?: { directory: string; files: { server_filename: string; path: string; size: number; md5?: string; fs_id?: string | number }[] };
   videoVersionTitle?: string;
   videoRecreation?: boolean;
+  batchVideoTransfers?: boolean;
   normalizedVideoEpisodeCount?: number;
   expectedEpisodeCount?: number;
   videoParentDirectoryName?: string;
@@ -1210,6 +1213,7 @@ export async function saveShareToOwnNetdisk(
   options: SaveShareOptions = {},
   onTemporaryTransferCreated?: BaiduNetdiskShareDownloadOptions["onTemporaryTransferCreated"],
 ) {
+  const batchTransfers = Boolean(options.batchVideoTransfers && options.videoRecreation);
   return withPage(target, async (page) => {
     const temporaryTransferNotifications: Promise<void>[] = [];
     // Subscribe only for the transfer script, before attaching the listener so
@@ -1247,7 +1251,7 @@ export async function saveShareToOwnNetdisk(
     });
     try {
       // The console calls inside this injected script are its message bridge back to the logger above.
-      const result = await page.evaluate<SavedShareResult>(
+      const result = await page.evaluate<SavedShareResult | { localArchive: ArchiveSource }>(
       `
 (async () => {
   const SHARE_LIST_MAX_PAGES = ${SHARE_LIST_MAX_PAGES};
@@ -1744,7 +1748,7 @@ export async function saveShareToOwnNetdisk(
       path: normalizeDir(destinationDir),
     });
     const timeoutRequestIds = [];
-    const maxTransferAttempts = 6; // Initial request plus five automatic retries.
+    const maxTransferAttempts = 1 + ${batchTransfers ? 10 : 5};
     for (let transferAttempt = 1; transferAttempt <= maxTransferAttempts; transferAttempt += 1) {
       console.log(
         "[baidu-transfer] 提交网盘转存：" +
@@ -1799,7 +1803,7 @@ export async function saveShareToOwnNetdisk(
           continue;
         }
         throw new Error(
-          "保存分享到网盘失败：已自动重试5次，回查目标目录仍未发现素材" +
+          "保存分享到网盘失败：已自动重试" + (maxTransferAttempts - 1) + "次，回查目标目录仍未发现素材" +
             (transferred.requestFailure ? "；最后请求错误=" + transferred.requestFailure : "；errno=" + String(transferred.errno)) +
             (timeoutRequestIds.length > 0 ? "；request_id=" + timeoutRequestIds.join(",") : "") +
             "；目标=" +
@@ -1866,7 +1870,14 @@ export async function saveShareToOwnNetdisk(
       const extracted = await (${extractBaiduShareArchive.toString()})(entry, {
         name: fileNameOf(entry), shareId, token, list: listOwnDir, create: createOwnDirectory,
         transfer: (archive, dir) => transferOne(archive, dir, "archive"), request: jsonFetch, wait: sleep,
+        allowLocal: ${JSON.stringify(options.localArchiveFallback === true)} && transferableFiles.every(other =>
+          other === entry || (!itemIsDir(other) && /[.](txt|pdf|jpg|jpeg|png)$/i.test(fileNameOf(other)))),
       });
+      if (extracted.localArchive) {
+        const original = extracted.localArchive;
+        return { localArchive: { targetName:fileNameOf(original), savedPath:itemPath(original),
+          fsId:fileFsIdOf(original), size:Number(original.size || entry.size) } };
+      }
       extractedPaths.push(itemPath(extracted));
       expandedRoots.push(extracted);
     } else expandedRoots.push(entry);
@@ -2074,6 +2085,8 @@ export async function saveShareToOwnNetdisk(
       title: safeExpectedName, episodeCount: ${JSON.stringify(options.normalizedVideoEpisodeCount ?? 0)},
       roots: transferableFiles, listShare: fetchShareFileList, listOwn: listOwnDir,
       createDirectory: createOwnDirectory, transferOne, request: jsonFetch, token,
+      batchTransferUrl: ${JSON.stringify(batchTransfers)}
+        && !extractedPaths.length ? "https://pan.baidu.com/share/transfer?" + transferParams.toString() : undefined,
       identical: strictlyIdenticalFile,
       normalizeChecksum: ${normalizeBaiduMd5.toString()},
       compare: ${compareRemoteVideoDirectoryCandidates.toString()},
@@ -2717,11 +2730,13 @@ export async function saveShareToOwnNetdisk(
   };
 })()
 `,
-      10 * 60_000,
+      // Eleven 30s requests plus directory checks and backoff can exceed ten minutes.
+      (batchTransfers ? 20 : 10) * 60_000,
       "转存分享目录与扫描素材",
     );
 
       await Promise.all(temporaryTransferNotifications);
+      if ("localArchive" in result) throw new LocalArchiveRequired(result.localArchive, share);
       if (!result.savedPath) throw new Error("没有拿到保存后的网盘路径");
       return result;
     } finally {
@@ -4328,7 +4343,8 @@ async function downloadBaiduNetdiskSharePromise(
     options.inferEpisodeCount === true,
     options.downloadAssetMaterials !== false,
     options.requireAllDiscoveredAssets === true,
-    { posterFilesOnly: options.downloadEpisodeVideos === false && options.downloadAssetMaterials !== false
+    { localArchiveFallback: Boolean(options.localArchiveTimeoutMs) && options.downloadEpisodeVideos !== false && options.downloadAssetMaterials === false,
+      posterFilesOnly: options.downloadEpisodeVideos === false && options.downloadAssetMaterials !== false
       && !options.discoverProofs && options.requireAllDiscoveredAssets !== true && (options.expectedPosterImages ?? 0) > 0
       && (options.expectedOwnershipFiles ?? 0) === 0 && (options.expectedOwnershipCounts?.minimumImages ?? 0) === 0
       && (options.expectedOwnershipCounts?.minimumJianyingImages ?? 0) === 0
@@ -4378,7 +4394,10 @@ export function downloadBaiduNetdiskShareEffect(
   options: BaiduNetdiskShareDownloadOptions,
 ): Effect.Effect<BaiduNetdiskShareDownloadResult, BaiduNetdiskAutomationError> {
   return Effect.tryPromise({
-    try: () => downloadBaiduNetdiskSharePromise(options),
+    try: () => downloadBaiduNetdiskSharePromise(options).catch(error => {
+      if (!(error instanceof LocalArchiveRequired)) throw error;
+      return submitArchive(error, options, submitNativeDownloadTask, controlBaiduNetdiskDownloadTask, getBaiduNetdiskDownloadTaskStatus);
+    }),
     catch: (error) => classifyBaiduNetdiskAutomationError(error),
   });
 }

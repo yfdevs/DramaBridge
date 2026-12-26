@@ -197,11 +197,11 @@ export async function testTaobaoBrowserExecutable(
   const trimmedPath = executablePath.trim();
   let browser;
   try {
-    browser = await chromium.launch(
-      trimmedPath
-        ? { executablePath: trimmedPath, headless: true }
-        : { channel: "chrome", headless: true },
-    );
+    browser = await chromium.launch({
+      chromiumSandbox: true,
+      headless: true,
+      ...(trimmedPath ? { executablePath: trimmedPath } : { channel: "chrome" }),
+    });
     return {
       ok: true,
       message: trimmedPath

@@ -2,6 +2,14 @@
 
 微信视频号剧集上架流程自动化服务。
 
+## 桌面端材料准备
+
+在全局配置保存素材目录、百度网盘和大狗熊工作台安装目录。勾选视频号账号后启动服务，按账号分页读取 `READY` 任务。当前桌面入口仅准备材料，未领取、上传或回传结果。多账号共用一个工作台队列。手动测试按钮仍可单独选目录。
+
+每部剧存放在 `素材目录/wechat-video/剧名/`。本地识图无法确认时调用已配置的识图模型，剪映截图存入 `jianying/`，默认需要四张。原集按顺序连续切成 61 秒片段，末段保留。整剧切片通过校验并移入 `episodes/` 后，仅移除本次下载清单内未变化的原集。前四段必须达到 244 秒，擦除结果存入 `erased/`。工作台录屏和五张剧创截图位于同一个带时间的录屏目录。
+
+在实时日志按剧名或任务编号查看进度。失败后排除原因并重启服务，程序核对本机记录后复用完整切片和已擦除视频。同名剧目资源冲突时先移走旧目录。整个平台目录受自动磁盘清理保护，上传前请保留这些材料。
+
 ## 经营数据同步
 
 `src/data-sync/` 独立实现从 `drama-sync-center` 迁入的数据同步，与发布 worker 分离。桌面端入口为微信视频号的“数据同步”Tab。
@@ -68,7 +76,7 @@
 
 ## 多视频号配置
 
-服务启动时会调用 `POST /dramaAiRpa/videoAccountConfig/page` 获取状态为 `ON` 的视频号列表，并为列表里的每个视频号启动一个独立 worker。服务运行中会按 `videoAccountSyncIntervalSeconds` 定时重新拉取视频号列表：新增视频号会自动启动 worker，已下线的视频号会停止继续领取新任务，名称变化会同步到内存状态。请求分页参数为 `page=1`、`pageSize=100`。
+服务启动时会调用 `POST /videoAccountConfig/page` 获取状态为 `ON` 的视频号列表，并为列表里的每个视频号启动一个独立 worker。服务运行中会按 `videoAccountSyncIntervalSeconds` 定时重新拉取视频号列表：新增视频号会自动启动 worker，已下线的视频号会停止继续领取新任务，名称变化会同步到内存状态。请求分页参数为 `page=1`、`pageSize=100`。
 
 运行时配置由 Electron 主进程从 `electron-store` 读取后注入，用户通过配置页面修改；自动化包不读取环境文件或业务 `process.env`。
 
@@ -80,9 +88,9 @@
 
 运行时由桌面端服务控制页面启动。启动后会为视频号列表中的每个账号打开一个独立的浏览器窗口，自动进入视频号剧集后台。
 
-服务会为每个视频号启动一个独立 worker。worker 会按视频号 ID 领取任务，领到后立即执行，执行完成后再领取下一单；任务失败时会调用 `/dramaAiRpa/rpa/failCallback` 上报失败，再继续领取下一单；没有领到任务时会短暂等待。领取任务前会先调用 `/dramaAiRpa/accountTask/page` 查询 `rpaStatus=READY` 的任务，再用任务 ID 调用 `/dramaAiRpa/rpa/claim`。
+服务会为每个视频号启动一个独立 worker。worker 会按视频号 ID 领取任务，领到后立即执行，执行完成后再领取下一单；任务失败时会调用 `/rpa/failCallback` 上报失败，再继续领取下一单；没有领到任务时会短暂等待。领取任务前会先调用 `/accountTask/page` 查询 `rpaStatus=READY` 的任务，再用任务 ID 调用 `/rpa/claim`。
 
-`/dramaAiRpa/accountTask/page` 请求体：
+`/accountTask/page` 请求体：
 
 ```json
 {
@@ -93,7 +101,7 @@
 }
 ```
 
-`/dramaAiRpa/rpa/claim` 请求体：
+`/rpa/claim` 请求体：
 
 ```json
 {
@@ -101,7 +109,7 @@
 }
 ```
 
-`/dramaAiRpa/rpa/failCallback` 请求体：
+`/rpa/failCallback` 请求体：
 
 ```json
 {

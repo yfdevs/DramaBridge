@@ -16,7 +16,7 @@ import type {
 } from "../shared/types.js";
 import type { TencentHuolongCoverFiles } from "../shared/covers.js";
 import { repairTencentHuolongSubtitle, type TencentHuolongCreativeMetadata } from "../shared/subtitle.js";
-import { summaryIssue } from "../shared/publication-metadata.js";
+import { repairTencentHuolongSummary, summaryIssue } from "../shared/publication-metadata.js";
 
 export async function fillTencentHuolongPeriod(page: Page, metadata: Pick<TencentHuolongCreativeMetadata, "era" | "isCostume">) {
   const field = page.locator('[data-field-name="plot_year_drama"]');
@@ -761,21 +761,26 @@ export async function advanceTencentHuolongWizard(
 ) {
   const next = page.getByRole("button", { name: "下一步", exact: true }).filter({ visible: true });
   const target = page.locator(`[data-field-name="${expectedField}"]`).filter({ visible: true }).first();
-  const subtitleError = page.locator('[class*="error"],[role="alert"]').filter({
-    visible: true, hasText: /副标题.{0,12}特殊字符/u,
+  const repairableError = page.locator('[class*="error"],[role="alert"]').filter({
+    visible: true, hasText: /副标题.{0,12}特殊字符|内容简介包含敏感词/u,
   }).first();
   await next.click({ timeout });
   try {
     if (expectedField === "micro_series_mode") {
-      await target.or(subtitleError).first().waitFor({ state: "visible", timeout });
-      if (!await target.isVisible() && await subtitleError.isVisible()) {
-        const input = page.locator('[data-field-name="second_title"] :is(input,textarea)').filter({ visible: true }).first();
+      await target.or(repairableError).first().waitFor({ state: "visible", timeout });
+      if (!await target.isVisible() && await repairableError.isVisible()) {
+        const reason = await repairableError.innerText({ timeout });
+        const isSummary = /内容简介包含敏感词/u.test(reason);
+        const field = isSummary ? "user_description" : "second_title";
+        const label = isSummary ? "内容简介" : "副标题";
+        const input = page.locator(`[data-field-name="${field}"] :is(input,textarea)`).filter({ visible: true }).first();
         const value = await input.inputValue({ timeout });
-        const repaired = await repairTencentHuolongSubtitle(value, options, await subtitleError.innerText({ timeout }));
+        const repaired = isSummary ? await repairTencentHuolongSummary(value, options, reason)
+          : await repairTencentHuolongSubtitle(value, options, reason);
         if (!await target.isVisible()) {
           await input.fill(repaired, { timeout });
-          if (await input.inputValue() !== repaired) throw new Error("副标题修复值未写入");
-          log(options, "[tencent-huolong-drama] 已修复副标题，重新校验专辑资料");
+          if (await input.inputValue() !== repaired) throw new Error(`${label}修复值未写入`);
+          log(options, `[tencent-huolong-drama] 已修复${label}，重新校验专辑资料`);
           await next.click({ timeout });
         }
       }
@@ -1005,8 +1010,15 @@ async function reconcileEpisodeSubmit(page: Page, uploadUrl: URL, expected: Epis
         return { url: location.href, saved: Number(match?.[1]), total: Number(match?.[2]), inReview: text.includes("专辑内容审核中") };
       });
       const url = new URL(state.url);
-      if (url.origin !== detail.origin || url.pathname.replace(/\/$/, "") !== detail.pathname) return;
-      if (Number.isFinite(state.saved)) expected.detailCounts = `${state.saved}/${state.total}`;
+      if (url.origin !== detail.origin || url.pathname.replace(/\/$/, "") !== detail.pathname) {
+        expected.detailCheckError = "专辑详情页地址变化";
+        return;
+      }
+      if (Number.isFinite(state.saved)) {
+        const counts = `${state.saved}/${state.total}`;
+        if (expected.detailCounts && counts !== expected.detailCounts) expected.detailCountsChanged = true;
+        expected.detailCounts = counts;
+      }
       const complete = state.saved === expected.total && state.inReview;
       const batchSaved = expected.saved < expected.total && state.saved === expected.saved;
       if (state.total === expected.total && (batchSaved || complete)) {

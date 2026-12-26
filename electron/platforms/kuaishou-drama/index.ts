@@ -603,7 +603,7 @@ export function registerKuaishouDramaPlatformHandlers() {
   stopCollection = registerKuaishouCollection(list, id => {
     const config = readConfig();
     process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
-    return { ...storagePaths(config, id), apiBaseUrl: config.apiBaseUrl };
+    return storagePaths(config, id);
   });
   registerAccountControl({ platform: "kuaishou-drama", controller: runtimeController, start: startRuntime, status, onStarted: () => getStore().set("selectedAccountIds", runtimeController.current?.getStatus().accounts.filter(account => account.launched).map(account => account.accountId) ?? []) });
   taskMonitor();

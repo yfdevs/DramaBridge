@@ -67,8 +67,7 @@ test("LAN MCP discovers, deduplicates, controls and tracks Baidu downloads witho
       nativeStatus: "下载中", localActivityAt: undefined, message: undefined }),
     control: async (_, action, check) => { check(); actions.push(action); },
   });
-  // Same-machine requests to a LAN address would otherwise still be marked local.
-  const server = await startMcpServer([s => register(s, { local: false })], 0);
+  const server = await startMcpServer([register], 0);
   const endpoint = server.urls()[1] ?? server.urls()[0];
   t.after(async () => { finish.resolve(); queue.close(); await server.close(); });
   const call = async (name: string, args = {}) => {

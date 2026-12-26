@@ -1,5 +1,6 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { registerTaobaoCollection } from "./collection";
 import { accountProfileAliases } from "../shared/account-profiles";
 import { configuredChrome } from "../shared/collection-login";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
@@ -284,11 +285,18 @@ export function getTaobaoDramaPlatformRuntimeSummary() {
 }
 export function openTaobaoDramaLogDir() { const { logDir } = storagePaths(); ensureDirectoryPaths([logDir]); return openExistingPath(logDir); }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerTaobaoDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("taobao-drama", id => {
+  const target = (id: string) => {
     const config = readConfig();
     const profile = accountProfiles.resolve(id, key => storagePaths(config, key).userDataDir);
     return { ...storagePaths(config, profile), browser: configuredChrome(config.browserExecutablePath) };
+  };
+  const list = registerCollectionAccountHandlers("taobao-drama", target);
+  stopCollection = registerTaobaoCollection(list, id => {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    return target(id);
   });
   registerAccountControl({ platform: "taobao-drama", controller: controller, start: startRuntime, status, onStarted: () => configStore().set("selectedAccountIds", controller.current?.getStatus().accounts.filter(account => account.launched).map(account => account.accountId) ?? []) });
   taskMonitor();
@@ -337,4 +345,7 @@ export function registerTaobaoDramaPlatformHandlers() {
   ipcMain.handle("taobao-drama:service:stop", async () => { await controller.stop(); return status(); });
 }
 export function stopTaobaoDramaPlatformRuntime() { controller.stopInBackground(); }
-export function stopTaobaoDramaPlatformService() { return controller.stop(); }
+export function stopTaobaoDramaPlatformService() {
+  stopCollection?.();
+  return controller.stop();
+}

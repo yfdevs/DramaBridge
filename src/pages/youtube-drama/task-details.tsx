@@ -1,4 +1,4 @@
-import {youtubeAccountName} from "@/platforms/youtube-drama/names";
+import { uploadPlan, YoutubeTaskOptions } from "./task-options";
 import { useEffect, useState } from "react";
 import {
   Sheet,
@@ -12,10 +12,10 @@ import { ChevronDownIcon } from "@/components/ui/solar-icons";
 import { Link } from "react-router-dom";
 import { useWorkspacePageActive } from "@/components/workspace-toolbar";
 import { youtubeService, type YoutubeTask } from "@/platforms/youtube-drama/service";
-import { youtubeModeLabels } from "./task-status";
 import { YoutubeTaskProgress, youtubeDuration, youtubeStageLabels } from "./task-progress";
 import { youtubeTaskFailure } from "./task-failure";
 import { YoutubeEpisodeProgress } from "./episode-progress";
+import { YoutubeVideoLinks } from "./video-links";
 import { YoutubeTaskFailurePanel } from "./task-failure-panel";
 
 export function YoutubeTaskDetails({
@@ -80,7 +80,7 @@ export function YoutubeTaskDetails({
       >
         <SheetHeader className="shrink-0 border-b p-5">
           <SheetTitle className="break-words text-base">{task?.payload.resourceName}</SheetTitle>
-          <SheetDescription>任务详情 · 进度、失败原因与执行记录</SheetDescription>
+          <SheetDescription className="font-medium text-foreground">{current && uploadPlan(current.payload)}</SheetDescription>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-5 [overflow-wrap:anywhere]">
           {loading && <p role="status" className="text-xs text-muted-foreground">正在读取最新详情…</p>}
@@ -99,27 +99,9 @@ export function YoutubeTaskDetails({
               <section aria-label="任务进度" className="shrink-0">
                 <YoutubeTaskProgress task={current} showError={false} running={running} />
               </section>
+              <YoutubeVideoLinks result={current.result} warnMissing={!loading && current.status === "completed" && current.payload.noUpload === false} />
+              <YoutubeTaskOptions task={current} />
               <YoutubeEpisodeProgress task={current} loading={loading} />
-              <dl className="grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-5 gap-y-3 text-sm">
-                {!current.payload.noUpload && <><dt className="text-muted-foreground">上传方式</dt><dd>{current.payload.uploadMethod === "browser" ? (current.payload.rightsManagement ? "浏览器自动化（版权维护）" : "浏览器自动化（仅上传，不提交发布）") : "YouTube API"}</dd></>}
-                <dt className="text-muted-foreground">处理方式</dt>
-                <dd>
-                  {youtubeModeLabels[current.payload.mode ?? "merge"] ?? current.payload.mode}
-                </dd>
-                {current.payload.accountName && !current.payload.noUpload && (
-                  <>
-                    <dt className="text-muted-foreground">上传账号</dt>
-                    <dd>{youtubeAccountName(current.payload.accountName)}</dd>
-                  </>
-                )}
-                {current.payload.title &&
-                  current.payload.title !== current.payload.resourceName && (
-                    <>
-                      <dt className="text-muted-foreground">上传标题</dt>
-                      <dd className="break-words">{current.payload.title}</dd>
-                    </>
-                  )}
-              </dl>
             </>
           )}
           {current && (
@@ -131,6 +113,8 @@ export function YoutubeTaskDetails({
               <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-3 text-xs">
                 <dt className="text-muted-foreground">任务编号</dt>
                 <dd className="break-all">{current.id}</dd>
+                <dt className="text-muted-foreground">自动重试</dt>
+                <dd>{current.auto_retry_count == null ? "未记录" : `${current.auto_retry_count} 次`}</dd>
                 <dt className="text-muted-foreground">更新时间</dt>
                 <dd>{new Date(current.updated).toLocaleString("zh-CN", { hour12: false })}</dd>
                 <dt className="text-muted-foreground">创建时间</dt>
@@ -142,7 +126,7 @@ export function YoutubeTaskDetails({
                       <dt className="text-muted-foreground">
                         {youtubeStageLabels[stage] ?? stage}
                       </dt>
-                      <dd className="tabular-nums">{youtubeDuration(timing.elapsedSeconds)}{timing.lastOutcome === "failed" ? " · 未完成" : timing.lastOutcome === "completed" ? " · 已完成" : ""}</dd>
+                      <dd className="tabular-nums">{youtubeDuration(timing.elapsedSeconds)}{timing.lastOutcome === "failed" ? "（未完成）" : timing.lastOutcome === "completed" ? "（已完成）" : ""}</dd>
                     </div>
                   ))}
               </dl>

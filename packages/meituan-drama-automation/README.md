@@ -86,10 +86,10 @@ https://czz.meituan.com/new/publishVideo
 每个启用账号使用自己的 `accountId` 独立执行：
 
 ```text
-POST /dramaAiRpa/meituan/accountTask/page（status=READY）
-  → POST /dramaAiRpa/meituan/rpa/claim
+POST /meituan/accountTask/page（status=READY）
+  → POST /meituan/rpa/claim
   → 发布任务
-  → POST /dramaAiRpa/meituan/rpa/report
+  → POST /meituan/rpa/report
 ```
 
 单次 READY 查询数量固定为 100。

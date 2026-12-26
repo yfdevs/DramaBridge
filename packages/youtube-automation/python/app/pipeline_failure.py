@@ -53,18 +53,23 @@ def failure_evidence(message):
             if line and not line[0].isspace():
                 return '\n'.join(lines[index:]).strip()
     lines = [line for line in text.splitlines() if line.strip()
+             and not re.match(r'\s*at\s+.*:\d+:\d+\)?\s*$', line)
              and not line.startswith(('DRAMAVOX_EVENT ', '[开始]', '[完成]', '[失败]', '[进度]', '[媒体工具]'))]
     return lines[-1].strip() if lines else ''
 
 
-def safe_detail(value):
+def redact_log(value):
     text = str(value)
     text = re.sub(r'(?i)(Bearer\s+)\S+', r'\1[已隐藏]', text)
     text = re.sub(r'''(?i)(["']?(?:access_token|refresh_token|client_secret|authorization|password|token)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)''',
                   r'\1[已隐藏]', text)
     text = re.sub(r'(https?://[^\s?]+)\?[^\s]+', r'\1?[已隐藏]', text)
     text = re.sub(r'(https?://)[^\s/@]+:[^\s/@]+@', r'\1[已隐藏]@', text)
-    return text[-2000:].strip()
+    return text
+
+
+def safe_detail(value):
+    return redact_log(value)[-2000:].strip()
 
 
 def describe_failure(message, stage=None, exit_code=None):
@@ -82,6 +87,12 @@ def describe_failure(message, stage=None, exit_code=None):
     elif re.search(r"command\s+.*?['\"/\\]ffmpeg(?:\.exe)?['\"].*?timed out", lower):
         lower = '[media_process_timeout] ' + lower
     rules = [
+        ('NVIDIA_ACCELERATION_UNAVAILABLE', ('[nvidia_acceleration_unavailable]',),
+         'NVIDIA 人声分离加速不可用', '检测到 NVIDIA 显卡，但当前环境无法使用 GPU，已停止人声分离。',
+         '检查 NVIDIA 驱动，停止服务后在 YouTube 配置管理中重新安装依赖，检查环境确认显示 GPU 后重试。'),
+        ('DEMUCS_FAST_FAIL', ('[demucs_fast_fail]',),
+         '人声分离进程异常退出', 'Windows 快速失败（0xC0000409）。具体故障模块尚未确认。',
+         '复制任务诊断信息，并按失败时间和进程 PID 核对 Windows 事件查看器中的应用程序错误。'),
         ('TASK_STATE_BUSY', ('[task_state_busy]', '无法确认任务状态，已停止上传：database is locked'),
          '任务数据库持续占用', '多次读取后仍无法确认任务是否已暂停，已停止后续操作。',
          '等待数据库恢复后重试原任务。若已开始上传，请先核对频道中是否已有该视频。'),
@@ -105,6 +116,15 @@ def describe_failure(message, stage=None, exit_code=None):
          '本地素材盘空间不足', '素材目录所在的本地磁盘没有足够空间继续下载。', '释放本地素材盘空间或在全局配置中更换素材目录后重试。'),
         ('NETDISK_VERIFICATION_REQUIRED', ('[baidu_netdisk_risk_control]', '[baidu_netdisk_identity_verification]'),
          '百度网盘要求验证', '网盘要求用户确认身份或操作过于频繁，已停止自动重试。', '请在网盘客户端完成验证后手动重试。'),
+        ('NETDISK_ARCHIVE_PASSWORD', ('压缩包需要独立的解压密码',),
+         '网盘压缩包需要解压密码', '压缩包有独立密码，分享链接提取码不能代替解压密码。',
+         '请使用已解压的素材目录或无密码压缩包。'),
+        ('LOCAL_ARCHIVE_FAILED', ('本地解压失败：',),
+         '本地压缩包解压失败', '原包已下载，本机解压或视频集数校验未通过。',
+         '核对原始错误中的集号、磁盘空间和压缩包完整性。加密或分卷素材请改用已解压目录。'),
+        ('NETDISK_ARCHIVE_FAILED', ('网盘解压失败：',),
+         '百度网盘云解压失败', '百度网盘未完成压缩包解压，尚未进入本地视频处理。',
+         '用同一网盘账号手动解压该文件，查看网盘提示。若仍失败，请改用已解压的素材目录。'),
         ('NETDISK_TRANSFER_EXHAUSTED', ('保存分享到网盘失败：已自动重试5次',),
          '网盘转存重试已用完', '网盘已经重试 5 次，仍未在目标目录找到素材。', '检查网盘转存结果和目录后手动重试。'),
         ('NETDISK_DOWNLOAD_FAILED', ('[download-task-failed]', '[poster-download-stopped]'),
@@ -213,7 +233,10 @@ def parse_failure(line):
         if not isinstance(value, dict) or any(not isinstance(value.get(k), str) or not value[k]
                                               for k in ('code', 'title', 'reason', 'action')):
             return None
-        return {k: safe_detail(value[k]) for k in ('code', 'title', 'reason', 'action', 'detail') if k in value}
+        failure = {k: safe_detail(value[k]) for k in ('code', 'title', 'reason', 'action', 'detail') if k in value}
+        if type(value.get('exitCode')) is int:
+            failure['exitCode'] = value['exitCode']
+        return failure
     except (ValueError, TypeError):
         return None
 

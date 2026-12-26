@@ -1,4 +1,12 @@
 import { createAccountControl } from "@/platforms/app-runtime/service";
+
+export async function collectWeiboAccount(accountId: string): Promise<{
+  seriesCount: number; playbackCount: number; asOfDate: string;
+}> {
+  if (!window.ipcRenderer) throw new Error("请在桌面应用中采集");
+  return window.ipcRenderer.invoke("weibo-drama:collection:run", accountId);
+}
+
 export type WeiboDramaLoginState = "login-required" | "logged-in" | "unknown";
 
 export type WeiboDramaConfig = {

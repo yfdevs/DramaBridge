@@ -211,7 +211,7 @@ function baiduNetdiskRunDataDir() {
   }).runDataDir;
 }
 
-function baiduNetdiskLogDir() {
+export function baiduNetdiskLogDir() {
   return runPaths(baiduNetdiskRunDataDir()).logDir;
 }
 
@@ -307,7 +307,8 @@ const materialDiskCleanup = new MaterialDiskCleanup({
     const previous = journal.get("directories");
     journal.set("directories", { ...previous, [normalizedPathKey(directory)]: preserveOriginalMaterialTimes(files, previous[normalizedPathKey(directory)] ?? []) });
   },
-  protectedPaths: () => [...pendingDownloadPaths, ...sessionMaterialPaths.keys(),
+  // This top-level directory contains multiple unpublished dramas, not one disposable download.
+  protectedPaths: () => [path.join(getGlobalMaterialDirectory(), "wechat-video"), ...pendingDownloadPaths, ...sessionMaterialPaths.keys(),
     ...[...activeDownloadOperations.values()].map(operation => operation.localPath),
     ...[...activeDownloadOperations.keys()].flatMap(id => {
       const record = getDownloadRecordsRepository().findById(id);
@@ -837,6 +838,8 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
       retentionDays?: number;
     }) => void;
     downloadBaiduNetdiskShare: (options: {
+      localArchiveTimeoutMs?: number;
+      onArchiveProgress?: (nativeStatus: string, transferredBytes: number, totalBytes: number) => void;
       shareText: string;
       resourceName?: string;
       expectedEpisodeCount?: number;
@@ -875,7 +878,9 @@ async function importBaiduNetdiskDownloadRuntimePackage() {
           size?: number;
         }>;
       }) => Promise<Array<{ path: string; index: number }>>;
-    }) => Promise<Omit<BaiduNetdiskShareDownloadResult, "downloadDir">>;
+    }) => Promise<Omit<BaiduNetdiskShareDownloadResult, "downloadDir"> & {
+      finishLocalArchive?: () => Promise<Omit<BaiduNetdiskShareDownloadResult, "downloadDir">>;
+    }>;
     getBaiduNetdiskDownloadTaskStatus: (options: { port: number; targetName: string; expectedDownloadRoot?: string; targetNames?: string[] }) => Promise<{
       found: boolean;
       name?: string;
@@ -1212,6 +1217,8 @@ function ensureDownloadRecordId(request: BaiduNetdiskEnsureDownloadedRequest) {
   let name = request.episodeDownloadLimit ? `${request.resourceName}\nlimit=${request.episodeDownloadLimit}` : request.resourceName;
   if (request.episodeDownloadNumbers) name += `\nepisodes=${[...request.episodeDownloadNumbers].sort((a, b) => a - b).join(",")}`;
   if (request.requesterPlatform === "external-api") name = `external-api\n${name}`;
+  if (request.requesterPlatform === "wechat-drama" && path.basename(request.localEpisodeVideoRoot) === "wechat-video")
+    name = `wechat-video\n${name}`;
   if (request.requesterPlatform === "kuaishou-drama-recreation") name = `kuaishou-drama-recreation\n${name}`;
   return createRecordId(shareKeyFromText(request.shareText), name);
 }
@@ -1368,6 +1375,13 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
         const downloadResult = await runBaiduCdpOperationExclusive(downloadRequest.resourceName, () =>
           downloadBaiduNetdiskShare({
             shareText: downloadRequest.shareText,
+            onArchiveProgress(nativeStatus, transferredBytes, totalBytes) {
+              record = upsertDownloadRecord({
+                ...record, nativeStatus, transferredBytes, totalBytes, state: "downloading",
+                progressPercent: Math.floor(transferredBytes * 100 / totalBytes),
+              });
+            },
+            localArchiveTimeoutMs: request.requesterPlatform === "youtube-drama" ? timeoutMs : undefined,
             resourceName: downloadRequest.resourceName,
             expectedEpisodeCount: downloadRequest.expectedEpisodeCount,
             episodeDownloadLimit: downloadRequest.episodeDownloadLimit,
@@ -1406,6 +1420,7 @@ async function ensureBaiduNetdiskShareDownloadedOnce(
             },
           }),
         );
+        if (downloadResult.finishLocalArchive) return downloadResult.finishLocalArchive();
         if (downloadResult.remoteResourceRoot) {
           record = upsertDownloadRecord({
             ...record,
@@ -1822,7 +1837,7 @@ export async function transferTiktokDramaNetdiskVideos(options: { recreation?: b
 
 export async function transferWechatRecreationVideos(options: { title: string; shareText: string; episodeCount: number; onProgress?: (progress: { completed: number; total: number; stage: string }) => void }) {
  const { transferBaiduDramaVideos } = await import("@dramabridge/baidu-netdisk-automation");
- return runBaiduCdpOperationExclusive("视频号二创转存", () => transferBaiduDramaVideos({ ...options, recreation: true, parentDirectoryName: "微信视频号60%素材汇总", port: cdpPort(readConfig()) }));
+ return runBaiduCdpOperationExclusive("视频号二创转存", () => transferBaiduDramaVideos({ ...options, recreation: true, batchVideoTransfers: true, parentDirectoryName: "微信视频号60%素材汇总", port: cdpPort(readConfig()) }));
 }
 
 export async function transferKuaishouRecreationVideos(options: { prepareBundle?: boolean; bundleCovers?: { directory: string; files: { server_filename: string; path: string; size: number; md5?: string; fs_id?: string | number }[] }; title: string; versionTitle: string; shareText: string; episodeCount: number; onProgress?: (progress: { completed: number; total: number; stage: string }) => void }) {

@@ -23,6 +23,7 @@
     "@dramabridge/file-utils": "workspace:*",
     "@dramabridge/media-assets": "workspace:*",
     "@dramabridge/platform-prompts": "workspace:*",
+    "exceljs": "^4.4.0",
     "playwright": "1.61.1",
     "sharp": "^0.35.3",
     "zod": "4.6.7"

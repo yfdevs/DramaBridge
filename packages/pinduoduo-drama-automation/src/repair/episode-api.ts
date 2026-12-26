@@ -36,11 +36,14 @@ export async function listTopics(page: Page, uid: string, title?: string, cursor
   if (data.has_more && (!next || next === cursor)) throw Error("剧目分页异常，请刷新");
   return {
     uid,
+    total: data.total_count,
     results: data.topic_list.map((t) => ({
       topic: t.topic_id,
       title: t.title,
       count: t.plan_count,
       status: t.status,
+      ...(t.feeds_count === 0 ? { empty: true, editable: t.user_can_edit === true &&
+        t.cannot_publish_video_edit === false && !t.charge && !t.wait_online } : {}),
       ...(t.status === 2
         ? {
             canDelete:
@@ -499,7 +502,7 @@ export async function editTopic(
   if (
     check.topic_title !== d.topic_title ||
     check.topic_cover !== d.topic_cover ||
-    JSON.stringify(check.order) !== JSON.stringify(order)
+    check.feeds_count !== order.length || JSON.stringify(check.order) !== JSON.stringify(order)
   )
     throw Error("替换后回读不匹配，需核对");
 }

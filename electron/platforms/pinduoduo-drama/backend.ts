@@ -74,6 +74,23 @@ export class PinduoduoBackend {
     return true;
   }
   private tasks(filter = {}) { return this.api.all<RpaTask>(`${prefix}/accountTask/page`, filter); }
+  async uploadIssues(accountId: string) {
+    return (await this.tasks({ pinduoduoAccountId: accountId })).filter(t =>
+      t.pinduoduoAccountId === accountId && ["FAILED", "CONFIRM_REQUIRED"].includes(t.rpaStatus));
+  }
+  async resolveUploadIssue(task: RpaTask, published: boolean) {
+    const result = task.resultJson;
+    if (published && task.rpaStatus === "CONFIRM_REQUIRED" && result?.pendingPublishBatch) {
+      await this.api.request(`${prefix}/accountTask/confirmPublish`, {
+        accountTaskId: task.id, batchNo: result.pendingPublishBatch, published: true,
+        remark: "DramaBridge MCP 已核对平台剧 ID、集序、视频 ID 和发布时间",
+      });
+    } else if (!published && task.rpaStatus === "FAILED" && !result?.pendingPublishBatch && result?.stage !== "PUBLISH") {
+      const response = await this.api.request<{ success: boolean; message?: string }[]>(
+        `${prefix}/accountTask/updateStatus`, { ids: [task.id], rpaStatus: "READY", remark: "DramaBridge MCP 单任务恢复" });
+      if (response.length !== 1 || !response[0]?.success) throw Error(response[0]?.message || "任务未恢复");
+    } else throw Error("上传任务状态不允许此操作");
+  }
   private async syncSubmittedApplyIds(account: PinduoduoBackendAccount, records: ShortplayApplyRecord[]) {
     const tasks = await this.tasks({ pinduoduoAccountId: account.id });
     const workbook = new ExcelJS.Workbook();

@@ -1,5 +1,5 @@
 import { preparePythonInstaller, type BootstrapDownload } from "./python-bootstrap.js";
-import { prepareYoutubeAcceleration } from "./acceleration.js";
+import { prepareYoutubeAcceleration, selectYoutubeCuda } from "./acceleration.js";
 import { YoutubeStdioApi } from "./stdio-api.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -21,6 +21,7 @@ export type YoutubeSettings = {
   concurrency?: Record<"download" | "media" | "separation" | "upload", number>;
 };
 export type YoutubeRuntimeStatus = {
+  accelerationWarning?: string;
   running: boolean;
   starting: boolean;
   installing: boolean;
@@ -76,12 +77,15 @@ export class YoutubePythonRuntime {
   private token = "";
   private state: YoutubeRuntimeStatus = { running: false, starting: false, installing: false };
   private starting?: Promise<void>;
+  private startCancelled = false;
+  private cudaDirectory?: string;
+  private accelerationWarning?: string;
 
   status(): YoutubeRuntimeStatus {
-    return { ...this.state };
+    return { ...this.state, ...(this.accelerationWarning ? { accelerationWarning: this.accelerationWarning } : {}) };
   }
 
-  private environment(options: YoutubeRuntimeOptions): NodeJS.ProcessEnv {
+  private environment(options: YoutubeRuntimeOptions, useCuda = true): NodeJS.ProcessEnv {
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
       PATH: [...options.mediaDirectories, process.env.PATH ?? ""].join(path.delimiter),
@@ -98,6 +102,8 @@ export class YoutubePythonRuntime {
       )
         delete environment[name];
     }
+    if (useCuda && this.cudaDirectory && path.dirname(this.cudaDirectory) === path.resolve(options.workingDirectory, "python-env"))
+      environment.PYTHONPATH = this.cudaDirectory;
     return environment;
   }
 
@@ -161,6 +167,7 @@ export class YoutubePythonRuntime {
     if (this.starting) return this.starting;
     if (this.child) return Promise.resolve();
     if (this.state.installing) return Promise.reject(new Error("请等待 Python 依赖安装完成"));
+    this.startCancelled = false;
     this.starting = this.launch(options).finally(() => {
       this.starting = undefined;
     });
@@ -180,9 +187,27 @@ export class YoutubePythonRuntime {
           filter: (name) => !name.includes("__pycache__") && !name.endsWith(".pyc"),
         },
       );
+      const python = await this.python(options);
+      if (process.platform === "win32" && python === pythonInVenv(options.workingDirectory)) {
+        if (this.startCancelled) throw new Error("服务启动已取消");
+        this.cudaDirectory = undefined;
+        this.accelerationWarning = undefined;
+        try {
+          await this.prepareEnvironment(options, true);
+        } catch (error) {
+          if (this.startCancelled) throw error;
+          const detail = message(error);
+          const reason = detail.includes("空间不足") ? "GPU 组件安装空间不足"
+            : /下载|pip|连接|timeout/i.test(detail) ? "GPU 组件下载或安装失败"
+            : "GPU 运行环境验证未通过";
+          this.accelerationWarning = `${reason}，已保留原运行环境。请查看 YouTube 日志。`;
+          options.log(`${this.accelerationWarning} ${message(error)}`);
+        }
+      }
+      if (this.startCancelled) throw new Error("服务启动已取消");
       this.token = randomBytes(32).toString("hex");
       const child = spawn(
-        await this.python(options),
+        python,
         ["-u", "-B", path.join(options.workingDirectory, "app", "desktop_bridge.py")],
         {
           cwd: options.workingDirectory,
@@ -348,6 +373,10 @@ export class YoutubePythonRuntime {
   }
 
   async stop() {
+    if (this.starting && !this.child) {
+      this.startCancelled = true;
+      this.installationAbort?.abort(new Error("服务启动已取消"));
+    }
     if (this.starting) await this.starting.catch(() => undefined);
     const child = this.child;
     if (!child) return;
@@ -379,6 +408,7 @@ export class YoutubePythonRuntime {
   }
 
   dispose() {
+    this.startCancelled = true;
     this.child?.stdin.end(JSON.stringify({ kind: "stop" }) + "\n");
     this.installationAbort?.abort(new Error("环境安装已取消"));
     this.installer?.kill();
@@ -388,13 +418,19 @@ export class YoutubePythonRuntime {
     if (this.child || this.state.installing || this.starting)
       throw new Error("请先停止 YouTube 服务，再准备 Python 环境");
     this.state = { running: false, starting: false, installing: true };
+    this.cudaDirectory = undefined;
+    this.accelerationWarning = undefined;
+    await this.prepareEnvironment(options, false);
+  }
+
+  private async prepareEnvironment(options: YoutubeRuntimeOptions, startup: boolean) {
     const abort = new AbortController();
     this.installationAbort = abort;
     let diskTimer: ReturnType<typeof setInterval> | undefined;
     const cacheRoot = path.join(options.workingDirectory, "cache");
     let scratch: string | undefined;
     const installEnv: NodeJS.ProcessEnv = {
-      ...this.environment(options),
+      ...this.environment(options, false),
       UV_PYTHON_INSTALL_DIR: path.join(options.workingDirectory, "python-runtime"),
       UV_NO_CONFIG: "1",
       UV_PYTHON_INSTALL_BIN: "0",
@@ -413,13 +449,13 @@ export class YoutubePythonRuntime {
       "UV_PROJECT_ENVIRONMENT",
     ])
       delete installEnv[name];
-    const execute = (stage: string, executable: string, args: string[], timeout = 0) =>
+    const execute = (stage: string, executable: string, args: string[], timeout = 0, pythonPath?: string) =>
       new Promise<string>((resolve, reject) => {
         abort.signal.throwIfAborted();
         options.log(stage);
         this.state.installStage = stage;
         const child = spawn(executable, args, {
-          env: installEnv,
+          env: pythonPath ? { ...installEnv, PYTHONPATH: pythonPath } : installEnv,
           signal: abort.signal,
           windowsHide: true,
           stdio: "pipe",
@@ -462,9 +498,9 @@ export class YoutubePythonRuntime {
               );
         });
       });
-    const networkExecute = async (stage: string, executable: string, args: string[]) => {
+    const networkExecute = async (stage: string, executable: string, args: string[], timeout = 0) => {
       try {
-        return await execute(stage, executable, args);
+        return await execute(stage, executable, args, timeout);
       } catch (error) {
         if (
           abort.signal.aborted ||
@@ -484,7 +520,7 @@ export class YoutubePythonRuntime {
           "all_proxy",
         ])
           delete installEnv[name];
-        return execute(stage, executable, args);
+        return execute(stage, executable, args, timeout);
       }
     };
     const probe = async (executable: string) => {
@@ -520,12 +556,21 @@ export class YoutubePythonRuntime {
         if (space.bavail * space.bsize < minimum)
           throw new Error("磁盘可用空间不足，请释放空间后再安装");
       };
-      await checkSpace(2 * 1024 ** 3);
+      if (!startup) await checkSpace(2 * 1024 ** 3);
       diskTimer = setInterval(() => {
         void checkSpace(512 * 1024 ** 2).catch((error) => abort.abort(error));
       }, 2000);
       diskTimer.unref();
       const managed = pythonInVenv(options.workingDirectory);
+      if (startup) {
+        this.cudaDirectory = await selectYoutubeCuda({
+          python: managed, sourceDirectory: options.sourceDirectory, scratch, execute, networkExecute,
+          signal: abort.signal, log: options.log,
+          probeAt: (directory, script) => execute("验证 GPU 人声分离", managed,
+            [script, "--probe", "--model"], 180_000, directory),
+        });
+        return;
+      }
       const existing = await access(managed).then(
         () => true,
         () => false,
@@ -576,7 +621,7 @@ export class YoutubePythonRuntime {
         ]);
       }
       const verifyAcceleration = await prepareYoutubeAcceleration({
-        python: managed, sourceDirectory: options.sourceDirectory, execute, networkExecute, log: options.log,
+        python: managed, sourceDirectory: options.sourceDirectory, execute, networkExecute, log: options.log, signal: abort.signal,
       });
       await networkExecute("安装 Python 依赖", managed, [
         "-m",
@@ -604,6 +649,7 @@ export class YoutubePythonRuntime {
     } catch (error) {
       const failure =
         abort.signal.aborted && abort.signal.reason instanceof Error ? abort.signal.reason : error;
+      if (startup) throw failure;
       this.state = { running: false, starting: false, installing: false, error: message(failure) };
       throw failure;
     } finally {

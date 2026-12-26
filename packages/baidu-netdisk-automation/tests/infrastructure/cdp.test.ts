@@ -5,7 +5,50 @@ import { CdpPage, withPage } from "../../src/infrastructure/cdp.js";
 import { CdpTimeoutError } from "../../src/domain/errors.js";
 import { createServer } from "node:http";
 import { ensureBaiduCdpPort } from "../../src/infrastructure/cdp.js";
-import { isBaiduNetdiskCdpPort } from "../../src/runtime/baidu-netdisk-runtime.js";
+import { checkBaiduNetdiskCdpStatus, isBaiduNetdiskCdpPort } from "../../src/runtime/baidu-netdisk-runtime.js";
+
+test("slow local CDP reads survive and unavailable pages do not imply a closed port", {
+  skip: !["win32", "darwin"].includes(process.platform),
+}, async t => {
+  let failed = "";
+  let delay = 3000;
+  const server = createServer((req, res) => {
+    if (req.url === failed) return res.writeHead(503).end();
+    if (req.url === "/json/version") return res.end(JSON.stringify({ "User-Agent": "BaiduNetdisk" }));
+    setTimeout(() => res.end(JSON.stringify([{
+      url: "file:///core.asar/index.html#/", webSocketDebuggerUrl: "ws://127.0.0.1:" + port + "/core",
+    }])), delay);
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on("connection", socket => socket.on("message", data => {
+    const { id, method } = JSON.parse(String(data));
+    assert.equal(method, "Runtime.evaluate");
+    setTimeout(() => socket.send(JSON.stringify({ id, result: { result: { value: { ready: true } } } })), delay);
+  }));
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  t.after(() => {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    server.close();
+    server.closeAllConnections();
+  });
+  const check = () => checkBaiduNetdiskCdpStatus({ port });
+  assert.equal((await check()).ready, true);
+  delay = 0;
+  failed = "/json/list";
+  const busy = await check();
+  assert.equal(busy.cdpRunning, true);
+  assert.equal(busy.ready, false);
+  assert.equal(busy.probeIssue, "targets");
+  assert.doesNotMatch(busy.message, /重启/);
+  failed = "/json/version";
+  const uncertain = await check();
+  assert.equal(uncertain.probeIssue, "identity");
+  assert.doesNotMatch(uncertain.message, /重启/);
+  failed = "";
+  assert.equal((await check()).ready, true);
+});
 
 test("CDP identity survives transient probe failures without requiring a target list", async () => {
   let versions = 0;

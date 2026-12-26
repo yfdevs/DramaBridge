@@ -22,7 +22,7 @@
 
 ## 封面与视频
 
-程序从本次待上传的第一集约 30% 和 70% 处截取两帧作为 AI 绘图参考，忽略网盘海报。图片模型结合新简介重绘四张无字底图，程序按发布剧名 `title` 居中排大字，长标题按宽度换行。最终上传以下四种规格。
+程序从本次待上传的第一集约 30% 和 70% 处截取两帧作为 AI 绘图参考，忽略网盘海报。图片模型结合新简介重绘四张无字底图。带字图将人物面部和关键道具安排在上方三分之二，程序按题材选择字体和配色，在底部水平居中排印发布剧名 `title`，距底边约 9%，长标题自动缩小换行。验图时检查剧名是否挡脸。最终上传以下四种规格。
 
 - 横版封面 `1920×1080`（带剧名）
 - 竖版封面 `770×1080`（带剧名）
@@ -35,7 +35,9 @@
 
 工程图先检查工程目录和生成记录，按图片内容确认剪映工程截图与 AI 过程截图各 4 张后停止筛选；普通图片、字节内容相同的重复图片不计入。候选图片链接检查到时才下载，本地已够用时不下载多余链接。文件名仅影响检查顺序，不作为识别结果。后台已有版权证明时不额外扫描本地版权目录。
 
-视频规格探测每集最多等待 30 秒；后台视频处理默认最多 120 分钟（运行参数 `videoProcessingTimeoutMinutes`）。上传总时限仍使用 `episodeUploadWaitTimeoutMinutes`，默认 120 分钟；已有上传行的状态和进度连续 15 分钟无变化时单独报出停滞（`episodeUploadStallTimeoutMinutes`），保留页面，不覆盖已有视频。腾讯显示“转码失败”时立即报错。任务退出时取消并等待后台视频处理结束，避免后续任务仍被旧转码占用。
+视频规格探测每集最多等待 30 秒；后台视频处理默认最多 120 分钟（运行参数 `videoProcessingTimeoutMinutes`）。上传总时限仍使用 `episodeUploadWaitTimeoutMinutes`，默认 120 分钟；已有上传行的状态和进度连续 15 分钟无变化时单独报出停滞（`episodeUploadStallTimeoutMinutes`），保留页面，不覆盖已有视频。上传行显示“转码失败”时立即报错。任务退出时取消并等待后台视频处理结束，避免后续任务仍被旧转码占用。
+
+若上传行已成功，但批量提交接口返回 HTTP 200、业务码 50009，并明确指出本批某一集转码失败，先核对同一专辑的详情。只有确认已保存集数仍为本批开始前的值，才从原片单独重编该集并重传未保存的整批，最多一次。重编文件随本批临时目录清理，原片和常规转码缓存保持不变。详情计数变化、回执不明确或重试再次失败时停止自动恢复。
 
 ## 简介与副标题
 
@@ -53,10 +55,10 @@ AI 依据原简介和可用的剧情资料重新撰写发布简介，核对人�
 
 客户端使用独立命名空间：
 
-- `POST /dramaAiRpa/tencent/accountConfig/page`
-- `POST /dramaAiRpa/tencent/accountTask/page`
-- `POST /dramaAiRpa/tencent/rpa/claim`
-- `POST /dramaAiRpa/tencent/rpa/report`
+- `POST /tencent/accountConfig/page`
+- `POST /tencent/accountTask/page`
+- `POST /tencent/rpa/claim`
+- `POST /tencent/rpa/report`
 
 运行时从账号配置接口加载 `ON` 状态账号，按账号查询 `READY` 任务，领取后消费
 `payloadJson`，并以 `{ taskId, success, failStage, resultJson, errorMessage }` 契约回写结果。
@@ -65,8 +67,8 @@ AI 依据原简介和可用的剧情资料重新撰写发布简介，核对人�
 
 ### 多电脑领取
 
-每个桌面应用进程生成独立的 `workerId`（电脑名哈希 + 进程 UUID，最长 128 字符）。仅查询本账号 READY 任务，使用原 `/dramaAiRpa/tencent/rpa/claim` 接口发送 `{ accountTaskId, workerId }`；领取失败跳过该候选任务。
+每个桌面应用进程生成独立的 `workerId`（电脑名哈希 + 进程 UUID，最长 128 字符）。仅查询本账号 READY 任务，使用原 `/tencent/rpa/claim` 接口发送 `{ accountTaskId, workerId }`；领取失败跳过该候选任务。
 
-领取成功必须返回匹配的任务和 workerId，以及正整数 attemptCount。合同材料按实际文件校验，不以 payloadSchemaVersion 作为领取门槛。所有成功、失败及领取后材料校验失败的回写，均通过原 `/dramaAiRpa/tencent/rpa/report` 接口原样携带本次领取身份。失败重试必须重新领取，不复用旧轮次。成功结果使用已核实保存完整剧集的专辑 cid 回填 externalId、platformDramaId。
+领取成功必须返回匹配的任务和 workerId，以及正整数 attemptCount。合同材料按实际文件校验，不以 payloadSchemaVersion 作为领取门槛。所有成功、失败及领取后材料校验失败的回写，均通过原 `/tencent/rpa/report` 接口原样携带本次领取身份。失败重试必须重新领取，不复用旧轮次。成功结果使用已核实保存完整剧集的专辑 cid 回填 externalId、platformDramaId。
 
 后台负责原子领取及同轮同结果回写幂等；客户端不在成功回写异常后改报相反结果。旧版未携带领取身份的回写不再支持。

@@ -62,6 +62,7 @@ export async function uploadDramaBatch(options: {
   uid: string;
   batch: Member[];
   drama: RepairDrama;
+  log?: (event: string, data: Record<string, unknown>) => void;
   timeoutMs: number;
   readLive: () => Promise<RepairDrama>;
   verifyAccount: () => Promise<void>;
@@ -91,7 +92,9 @@ export async function uploadDramaBatch(options: {
     const declarations = members.map((ep) => ep.declaration);
     const page = await options.openPage();
     retain(page);
+    options.log?.("开始上传草稿", { positions: members.map(ep => ep.position) });
     await uploadDraftBatch(page, uid, group, declarations, options.timeoutMs);
+    options.log?.("草稿上传完成", { count: members.length });
     pages.push({ page, members, files: group, declarations });
     offset += group.length;
   }
@@ -118,6 +121,7 @@ export async function uploadDramaBatch(options: {
       draft.declarations,
       async () => {
         checkBatch(await episodeRecords(journal), pending);
+        options.log?.("准备发布补传作品", { positions: pageRows.map(ep => ep.position) });
         time = Date.now();
         await appendEntries(
           journal,
@@ -145,6 +149,7 @@ export async function uploadDramaBatch(options: {
           note: undefined,
         }));
         await appendEntries(journal, accepted);
+        for (const row of accepted) options.log?.("发布回执已保存", row);
         results.push(...accepted);
       },
     );

@@ -461,6 +461,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
     const context = await (host.launchContext ?? chromium.launchPersistentContext.bind(chromium))(
       profilePath,
       {
+        chromiumSandbox: true,
         executablePath: host.launchContext
           ? undefined
           : resolveDataSyncBrowserExecutable(host.browsersPath),
@@ -872,6 +873,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
     const context = await (host.launchContext ?? chromium.launchPersistentContext.bind(chromium))(
       profilePath,
       {
+        chromiumSandbox: true,
         executablePath: host.launchContext
           ? undefined
           : resolveDataSyncBrowserExecutable(host.browsersPath),
@@ -1131,6 +1133,7 @@ export function createWechatDataSyncRuntime(host: WechatDataSyncHost) {
     const context = await (host.launchContext ?? chromium.launchPersistentContext.bind(chromium))(
       profilePath,
       {
+        chromiumSandbox: true,
         executablePath: host.launchContext
           ? undefined
           : resolveDataSyncBrowserExecutable(host.browsersPath),

@@ -47,6 +47,11 @@ test("cleans punctuation, invisible characters and emoji before filling the subt
   assert.equal(result.subtitle, "沈悦逆袭人生");
 });
 
+test("keeps a single-character protagonist name in a subtitle of at least six characters", async () => {
+  const result = await resolveTencentHuolongCreativeMetadata(payload({ protagonistName: "九" }), {});
+  assert.equal(result.subtitle, "九的逆袭人生");
+});
+
 test("retries a truncated metadata reply once with enough room for complete JSON", async () => {
   const calls: TextGenerationOptions[] = [];
   const client = aiClientReturning('{"protagonistName":"沈悦"}', calls);
@@ -166,6 +171,39 @@ test("does not guess an unknown drama period", async () => {
   await assert.rejects(resolveTencentHuolongCreativeMetadata(payload({ isAiRealPersonShortDrama: "是" }), {
     aiClient: aiClientReturning('{"protagonistName":"沈悦","keywords":["都市","情感"],"era":null,"isCostume":false}', []),
   }), /PERIOD_NOT_FOUND/);
+});
+
+test("reads original evidence for missing period or costume and keeps fields resolved on the first pass", async () => {
+  for (const first of [
+    { era: null, isCostume: false },
+    { era: "当代", isCostume: null },
+  ]) {
+    const calls: TextGenerationOptions[] = [];
+    const client = aiClientReturning('{"era":"当代","isCostume":false}', calls);
+    const retry = client.generateText.bind(client);
+    client.generateText = async (request) => {
+      if (calls.length) return retry(request);
+      calls.push(request);
+      return {
+        finishReason: "stop", model: "fixture",
+        text: JSON.stringify({ ...first, protagonistName: "沈悦", keywords: ["都市", "情感"] }),
+      };
+    };
+    let reads = 0;
+    const result = await resolveTencentHuolongCreativeMetadata(
+      payload({ isAiRealPersonShortDrama: "是" }),
+      { aiClient: client },
+      async () => { reads++; return "2024年，沈悦穿着运动服回到小区。"; },
+    );
+
+    assert.equal(reads, 1);
+    assert.equal(calls.length, 2);
+    assert.match(calls[1]!.prompt, /2024年/u);
+    assert.equal(result.era, "当代");
+    assert.equal(result.isCostume, "否");
+    assert.equal(result.protagonistName, "沈悦");
+    assert.deepEqual(result.keywords, ["都市", "情感"]);
+  }
 });
 
 test("preserves supplied period and costume when analyzing missing keywords", async () => {

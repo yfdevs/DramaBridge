@@ -54,7 +54,7 @@ export function RepairAccounts() {
       } catch (e) {
         if (!disposed) {
           setSyncError(String(e));
-          setRows((prev) => prev?.map((row) => ({ ...row, state: "unknown", active: false })));
+          // Preserve the last known account state when status polling fails.
         }
       } finally {
         checking = false;
@@ -94,9 +94,9 @@ export function RepairAccounts() {
   }
   return (
     <>
-      <Button size="sm" variant="outline" title="改剧账号" onClick={() => setOpen(true)}>
+      <Button size="sm" variant="outline" className="text-xs" title="改剧账号" onClick={() => setOpen(true)}>
         <UserSearchIcon />
-        <span className="max-[1040px]:sr-only">改剧账号</span>
+        <span>账号</span>
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
@@ -148,6 +148,8 @@ export function RepairAccounts() {
                   const loginLabel =
                     row.state === "verification-required"
                       ? "去验证"
+                      : row.state === "login-required" || row.state === "not-logged-in"
+                        ? "登录"
                       : row.active || row.state === "last-logged-in"
                         ? "打开"
                         : "登录";
@@ -169,7 +171,9 @@ export function RepairAccounts() {
                             处理中
                           </span>
                         ) : (
-                          <LoginStatus state={row.state} />
+                          <LoginStatus state={row.state} label={row.loginExpired ? "登录失效" : undefined}
+                            hint={["login-required", "not-logged-in", "verification-required"].includes(row.state)
+                              ? "该账号任务已暂停。完成登录或验证后，点击「检查账号」恢复。" : undefined} />
                         )}
                       </TableCell>
                       <TableCell className="pr-5">
@@ -210,7 +214,7 @@ export function RepairAccounts() {
               {error || syncError ? (
                 <span className="break-all text-destructive">{error || syncError}</span>
               ) : (
-                "登录状态自动更新。「检查账号」可核对达人和上传权限。"
+                "登录失效时暂停该账号任务。重新登录后点击「检查账号」，通过后自动继续。"
               )}
             </DialogDescription>
           </footer>

@@ -355,12 +355,14 @@ test("task channel verification uses headless Edge and promotes the same profile
     browserExecutablePath:edge,connectionKey:createHash("sha256").update("").digest("hex")});
   await f.manager.check(id,async()=>{});
   assert.equal(f.launchOptions[0]?.headless,true);assert.equal(f.launchOptions[0]?.executablePath,edge);
+  assert.deepEqual(f.pages.filter(page => !page.closed), [f.pages[0]]);
   await f.manager.withUpload(id,async()=>{},async(_page,selected)=>{assert.equal(selected,channel);});
   assert.deepEqual(f.launchOptions.map(options=>options.headless),[true,false]);
   assert.equal(f.launches[0],f.launches[1],"headless and visible modes must use the same persisted profile");
   assert.equal(f.pages[0]?.closed,true,"background profile owner must exit before visible upload");
   await f.manager.check(id,async()=>{});
   assert.equal(f.launches.length,2,"a visible browser already using this profile must be reused");
+  assert.equal(f.pages.filter(page => !page.closed).length, 1, "preflight must not leave a visible channel tab");
  }finally{await f.manager.close();await rm(directory,{recursive:true,force:true});}
 });
 
@@ -564,14 +566,14 @@ test("channels reuse one Google browser and lock by profile; deleting a binding 
     await check;
     f.gate();
     await f.manager.check(second);
-    assert.ok(f.pages.some(page=>page.current===dashboard&&!page.closed));
-    assert.ok(f.pages.some(page=>page.current===`https://studio.youtube.com/channel/${secondChannel}`&&!page.closed));
+    assert.ok(f.pages.some(page=>page.current===dashboard&&page.closed));
+    assert.ok(f.pages.some(page=>page.current===`https://studio.youtube.com/channel/${secondChannel}`&&page.closed));
     assert.equal(f.launches.length,1,"different channel tabs must share one browser context");
-    assert.equal(f.pages.slice(1).filter(page=>!page.closed).length,2,"each channel keeps its own tab");
+    assert.deepEqual(f.pages.filter(page=>!page.closed),[f.pages[0]],"only the original login tab remains");
     await f.manager.forget("default");
     assert.equal(f.pages[0]!.closed, false);
     await f.manager.check(second);
-    assert.equal(f.pages.length,3,"checking a channel again reuses its existing tab");
+    assert.deepEqual(f.pages.filter(page=>!page.closed),[f.pages[0]],"repeated checks never accumulate tabs");
     await f.manager.forget(second);
     assert.equal(f.pages[0]!.closed, true);
   } finally {
@@ -679,3 +681,43 @@ test("legacy channel bindings resolve identity through cookies before opening an
  }finally{await f.manager.close();await rm(directory,{recursive:true,force:true});}
 });
 
+
+test("finishing one upload retries tab cleanup without closing the other upload or login", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "youtube-tab-cleanup-"));
+  const f = fixture(directory);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let pending: Promise<void> | undefined;
+  try {
+    await f.manager.start("default");
+    f.pages[0]!.current = dashboard;
+    await f.manager.save("default");
+    let active = false;
+    pending = f.manager.withUpload("default", async () => {}, async page => {
+      active = true;
+      await hold;
+      assert.equal(page.isClosed(), false);
+    });
+    await waitUntil(() => active);
+    let attempts = 0;
+    const result = await f.manager.withUpload("default", async () => {}, async page => {
+      const close = page.close.bind(page);
+      page.close = async () => {
+        if (++attempts === 1) throw new Error("transient close failure");
+        await close();
+      };
+      return "confirmed";
+    });
+    assert.equal(result, "confirmed");
+    assert.equal(attempts, 2);
+    assert.deepEqual(f.pages.filter(page => !page.closed), [f.pages[0], f.pages[1]]);
+    release();
+    await pending;
+    assert.deepEqual(f.pages.filter(page => !page.closed), [f.pages[0]]);
+  } finally {
+    release();
+    await pending?.catch(() => {});
+    await f.manager.close();
+    await rm(directory, {recursive:true, force:true});
+  }
+});

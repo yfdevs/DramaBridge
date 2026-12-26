@@ -1,5 +1,6 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
+import { registerIqiyiCollection } from "./collection";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
 import { app } from "electron";
@@ -386,8 +387,15 @@ async function startAccountRuntime(selectedAccountIds: unknown, canClaimTask: ()
   };
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerIqiyiDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("iqiyi-drama", id => storagePaths(readConfig(), id));
+  const list = registerCollectionAccountHandlers("iqiyi-drama", id => storagePaths(readConfig(), id));
+  stopCollection = registerIqiyiCollection(list, id => {
+    const config = readConfig();
+    process.env.PLAYWRIGHT_BROWSERS_PATH = playwrightBrowsersPath();
+    return storagePaths(config, id);
+  });
   registerAccountControl({ platform: "iqiyi-drama", controller: runtimeController, start: startRuntime, status });
   registerIqiyiRuntimeAssetCleanup();
   ipcMain.handle("iqiyi-drama:config:get", () => ({
@@ -454,5 +462,6 @@ export function stopIqiyiDramaPlatformRuntime() {
 }
 
 export function stopIqiyiDramaPlatformService() {
+  stopCollection?.();
   return runtimeController.stop();
 }

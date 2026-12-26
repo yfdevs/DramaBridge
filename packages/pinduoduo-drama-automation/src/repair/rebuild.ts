@@ -5,7 +5,7 @@ import { acceptedVideo } from "./episode-media.js";
 import { PINDUODUO_MCN_ORIGIN as origin } from "../shared/constants.js";
 import { deleteFailedTopic, exactTopics, type CatalogItem } from "./episode-api.js";
 import { verifyBatch, type uploadDramaBatch } from "./episode-batch.js";
-import { appendEntries, checkBatch, episodeRecords, type Entry } from "./episode-journal.js";
+import { appendEntries, checkBatch, episodeRecords, matchesOriginalEpisode, type Entry } from "./episode-journal.js";
 import { assertResolved, type RepairDrama } from "./episode-works.js";
 import { readRebuild, saveRebuild, startedDeletion, type RebuildState } from "./rebuild-log.js";
 import { restoreStagedDrama, stageFullDrama, type RebuildResources } from "./rebuild-media.js";
@@ -94,8 +94,8 @@ function verifyLiveEdits(drama: CatalogDrama, edits: Map<number, Entry>) {
   }
 }
 
-// Older releases sometimes uploaded standalone videos before discovering that
-// the drama itself failed. Only an explicit desktop action may reuse those receipts.
+// A failed title can contain both approved receipts and freshly accepted edits.
+// Authorize the complete snapshot together, without publishing edits separately.
 export async function queueApprovedRebuild(
   dir: string,
   topic: string,
@@ -107,16 +107,35 @@ export async function queueApprovedRebuild(
   if (
     !current.size ||
     (await readRebuild(dir)) ||
-    [...current.values()].some((ep) => ep.stage !== "approved" || !ep.newId)
+    [...current.values()].every(ep => ep.stage === "pending_upload" && ep.allowRebuild)
   )
-    throw Error("仅可转交整部剧均已补传过审且尚未替换的旧任务，请刷新核对");
+    throw Error("旧任务已交接或进入重建，请刷新核对");
   checkFailedDrama(drama, topic);
+  for (const ep of current.values()) {
+    if (ep.versionConflict) throw Error(`第 ${ep.position} 集成片已变化，请复看并验收新版`);
+    if (ep.recoveryState === "editing") {
+      for (const issue of ep.recoveryIssues ?? []) {
+        const edit = [...current.values()].find(row => row.position === issue.position);
+        if (issue.topic !== topic || !edit || edit.newId === issue.feedId)
+          throw Error(`第 ${issue.position} 集仍有未处理的拒审回执，未转入重建`);
+      }
+    }
+    if (ep.stage === "approved" && ep.newId && ep.declaration) continue;
+    if (!["ready", "pending_upload"].includes(ep.stage) || ep.newId ||
+        !matchesOriginalEpisode(ep) || !ep.sha || !ep.editPlan?.trim() || ep.editPlanSha !== ep.sha ||
+        (ep.stage === "pending_upload" && !ep.declaration))
+      throw Error(`第 ${ep.position} 集的验收、修改方案或审核状态需要核对，未转入重建`);
+  }
   const next = new Map(
     [...current].map(([id, ep]) => [
       id,
       {
         ...ep,
         stage: "pending_upload" as const,
+        declaration: ep.declaration ?? 1,
+        recoveryState: undefined,
+        recoveryNote: undefined,
+        recoveryIssues: undefined,
         auditStatus: 2,
         allowRebuild: true,
         hold: undefined,

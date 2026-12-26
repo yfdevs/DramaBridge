@@ -51,7 +51,7 @@ function logDirectory(platform: PlatformLogId) {
   return resolveLogDirectory(platform);
 }
 
-function parseLogLine(line: string): AutomationLogEntry | null {
+export function parseLogLine(line: string): AutomationLogEntry | null {
   const text = line.trim();
   if (!text) return null;
   try {

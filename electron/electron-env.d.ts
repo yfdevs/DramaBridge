@@ -23,7 +23,9 @@ declare namespace NodeJS {
 
 // Used in Renderer process, expose in `preload.ts`
 interface Window {
-  ipcRenderer: import('electron').IpcRenderer
+  ipcRenderer: import('electron').IpcRenderer & {
+    subscribe: <T>(channel: string, receive: (event: T) => void) => () => void
+  }
   platformLogs: {
     subscribe: (
       platform: import('./platform-logs').PlatformLogId,

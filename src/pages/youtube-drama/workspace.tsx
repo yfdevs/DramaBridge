@@ -28,6 +28,7 @@ import {
 } from "./shared";
 import { YoutubeListPagination } from "./list-controls";
 import { useYoutubePagination } from "./use-youtube-pagination";
+import { taskAccount, taskMode, uploadPlan } from "./task-options";
 import { YoutubeTaskDetails } from "./task-details";
 import {
   YoutubeTaskStatus,
@@ -151,14 +152,15 @@ export function YoutubeWorkspacePage() {
   const [taskStatus, setTaskStatus] = useState("");
   const [mode, setMode] = useState("all");
   const [sort, setSort] = useState("newest");
-  const accountNames = new Map(accounts.map((account) => [account.id, account.name]));
+  const accountNames = useMemo(() => new Map(accounts.map((account) => [account.id, account.name])), [accounts]);
   const filtered = useMemo(() => {
     const query = keyword.trim().toLocaleLowerCase();
     return tasks
       .filter(
         (task) =>
           (!query ||
-            [task.payload.resourceName, task.payload.title, task.id].some((value) =>
+            [task.payload.resourceName, task.payload.title, task.id, task.payload.channelId,
+              taskAccount(task.payload, accountNames), uploadPlan(task.payload), ...(task.result?.videoUrls ?? [])].some((value) =>
               value?.toLocaleLowerCase().includes(query),
             )) &&
           (!taskStatus ||
@@ -172,7 +174,7 @@ export function YoutubeWorkspacePage() {
         const difference = (Date.parse(b[field]) || 0) - (Date.parse(a[field]) || 0);
         return (sort === "oldest" ? -difference : difference) || a.id.localeCompare(b.id);
       });
-  }, [tasks, keyword, taskStatus, mode, sort]);
+  }, [tasks, keyword, taskStatus, mode, sort, accountNames]);
   const list = useYoutubePagination(filtered);
   const hasFilters = Boolean(keyword || taskStatus || mode !== "all");
   const reset = () => {
@@ -237,7 +239,7 @@ export function YoutubeWorkspacePage() {
           <FilterToolbar label="任务筛选" className="shrink-0 border-b px-4 py-1.5">
             <FilterSearchField
               label="搜索任务"
-              placeholder="搜索剧名、标题或任务编号"
+              placeholder="搜索剧名、账号、上传设置或编号"
               value={keyword}
               onChange={(value) => {
                 setKeyword(value);
@@ -326,10 +328,11 @@ export function YoutubeWorkspacePage() {
                         >
                           {task.payload.resourceName}
                         </OverflowText>
-                        <OverflowText as="p" className="mt-1 truncate text-xs text-muted-foreground">
-                          {accountNames.get(task.payload.accountId ?? "default") ?? "未指定账号"}
-                        </OverflowText>
-                        <p className="mt-1 truncate text-xs tabular-nums text-muted-foreground">{modes[task.payload.mode ?? "merge"]} · {youtubeWebCreatedTime(task.created)}</p>
+                        {!task.payload.noUpload && <OverflowText as="p" className="mt-1 truncate text-xs text-muted-foreground">
+                          {taskAccount(task.payload, accountNames)}
+                        </OverflowText>}
+                        <p className="mt-1 text-xs font-medium">{uploadPlan(task.payload)}</p>
+                        <p className="mt-1 truncate text-xs tabular-nums text-muted-foreground">{taskMode(task.payload)}，{youtubeWebCreatedTime(task.created)}</p>
                       </div>
                       <TaskActions
                         task={task}
@@ -362,7 +365,7 @@ export function YoutubeWorkspacePage() {
             <TableHeader>
               <TableRow>
                 <TableHead className="w-40">剧名</TableHead>
-                <TableHead className="w-28">上传账号</TableHead>
+                <TableHead className="w-32">上传设置</TableHead>
                 <TableHead className="w-22">状态</TableHead>
                 <TableHead className="w-24">处理方式</TableHead>
                 <TableHead>当前阶段</TableHead>
@@ -397,17 +400,31 @@ export function YoutubeWorkspacePage() {
                         <TableCell
                           className="max-w-36 truncate"
                         >
-                          <OverflowText>{accountNames.get(task.payload.accountId ?? "default") ?? "未指定账号"}</OverflowText>
+                          <div className="text-xs font-medium">{uploadPlan(task.payload)}</div>
+                          {!task.payload.noUpload && (
+                            <OverflowText className="mt-1 block truncate text-xs text-muted-foreground">
+                              {taskAccount(task.payload, accountNames)}
+                            </OverflowText>
+                          )}
                         </TableCell>
                         <TableCell>
                           <YoutubeTaskStatus status={task.status} running={status.running} reason={youtubeTaskFailure(task)?.reason} />
                         </TableCell>
-                        <TableCell className="text-muted-foreground">{modes[task.payload.mode ?? "merge"] ?? ""}</TableCell>
+                        <TableCell className="text-muted-foreground">
+                          {taskMode(task.payload)}
+                          {!!(task.result?.episodeCount || task.payload.episodeCount) && (
+                            <div className="mt-1 text-xs tabular-nums">{task.result?.episodeCount || task.payload.episodeCount} 集</div>
+                          )}</TableCell>
                         {isYoutubeWeb ? (
                           <YoutubeWebTaskProgress task={task} running={status.running} table />
                         ) : (
                           <TableCell className="min-w-0">
-                            <TaskProgress task={task} running={status.running} compact />
+                            {task.status === "completed" && task.payload.noUpload != null ? (
+                              <span className="text-xs text-muted-foreground">
+                                {task.payload.noUpload ? "已处理，未上传" : task.result?.videoUrls?.length
+                                  ? `已记录 ${new Set(task.result.videoUrls).size} 条链接` : "未记录视频链接"}
+                              </span>
+                            ) : <TaskProgress task={task} running={status.running} compact />}
                           </TableCell>
                         )}
                         <TableCell><YoutubeOverallProgress task={task} running={status.running} /></TableCell>

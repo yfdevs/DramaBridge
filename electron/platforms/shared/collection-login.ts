@@ -32,7 +32,7 @@ export const loginPages: Record<PlatformId, string> = {
   "youtube-drama": "https://studio.youtube.com/",
 };
 
-type LoginTarget = Pick<AccountLogin, "userDataDir" | "credentialStatePath" | "browser"> & { url?: string };
+type LoginTarget = Pick<AccountLogin, "userDataDir" | "credentialStatePath" | "browser" | "observeLogin"> & { url?: string };
 export type ResolveLogin = (accountId: string, purpose?: "open" | "status") => LoginTarget | Promise<LoginTarget>;
 
 export function configuredChrome(executablePath: string) {
@@ -51,16 +51,18 @@ export function renameCollectionLogin(platform: PlatformId, account: CollectionA
   renameAccountLogin(collectionAccountKey(platform, account.accountId), loginTitle(account));
 }
 
-export async function loginToCollectionAccount(platform: PlatformId, account: CollectionAccount, resolveLogin: ResolveLogin) {
+export async function loginToCollectionAccount(platform: PlatformId, account: CollectionAccount, resolveLogin: ResolveLogin, onCheckpoint?: () => void) {
   const target = await resolveLogin(account.accountId);
   try {
-    await openAccountLogin({
+    return await openAccountLogin({
       accountKey: collectionAccountKey(platform, account.accountId),
       userDataDir: target.userDataDir,
       credentialStatePath: target.credentialStatePath,
       browser: target.browser,
+      observeLogin: target.observeLogin,
       url: target.url ?? loginPages[platform],
       title: loginTitle(account),
+      onCheckpoint,
       onWarning: message => logMain("warn", message, { platform }, "collection"),
     });
   } catch (error) {
@@ -70,6 +72,9 @@ export async function loginToCollectionAccount(platform: PlatformId, account: Co
       throw new Error("账号浏览器正在使用中，请关闭该账号的其他浏览器窗口后重试", { cause: error });
     }
     if (/page\.goto|net::/.test(message)) throw new Error("登录页加载失败，请检查网络后重试", { cause: error });
+    if (target.browser?.channel === "msedge" && target.browser.fallbackChannel === "chrome" && /distribution .*not found/i.test(message)) {
+      throw new Error("未找到正式版 Chrome 或 Microsoft Edge，请安装其中一个浏览器后重试", { cause: error });
+    }
     if (/ENOENT|executable|distribution.*not found/i.test(message)) throw new Error("找不到浏览器，请检查该平台的浏览器配置和安装路径", { cause: error });
     throw new Error("无法打开登录窗口，请检查浏览器和运行数据目录后重试", { cause: error });
   }

@@ -11,7 +11,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 import acceleration
 import upload_to_youtube as pipeline
-from separation_worker import _separate_with_fallback
 
 
 class AccelerationTests(unittest.TestCase):
@@ -28,15 +27,6 @@ class AccelerationTests(unittest.TestCase):
             self.assertEqual(device, 'cpu')
             self.assertIn('MPS operator unavailable', errors[0])
 
-    def test_failed_gpu_separation_retries_on_cpu_and_clears_gpu_cache(self):
-        from unittest.mock import Mock
-        separator = Mock()
-        separator.separate_audio_file.side_effect = [RuntimeError('MPS out of memory'), ('audio', {'vocals': 'result'})]
-        torch = SimpleNamespace(mps=Mock())
-        self.assertEqual(_separate_with_fallback(separator, 'track.wav', 'mps', torch)[1]['vocals'], 'result')
-        separator.model.to.assert_called_once_with('cpu')
-        separator.update_parameter.assert_called_once_with(device='cpu')
-        torch.mps.empty_cache.assert_called_once()
 
     def test_unavailable_video_hardware_falls_back_to_software(self):
         with patch.object(pipeline, '_encoder_works', return_value=False):

@@ -21,6 +21,7 @@ export type PlatformId =
 export type SharedPlatformRoute = `${PlatformId}/${"collection" | "logs"}`;
 
 export type AppRoute =
+  | "tools/dagouxiong"
   | "tools/jianying"
   | "tools/video-separation"
   | SharedPlatformRoute
@@ -54,6 +55,7 @@ export type AppRoute =
   | "qq-drama/service"
   | "qq-drama/config"
   | "tencent-huolong-drama/service"
+  | "tencent-huolong-drama/repair"
   | "tencent-huolong-drama/config"
   | "iqiyi-drama/service"
   | "iqiyi-drama/config"
@@ -75,6 +77,7 @@ export type AppRoute =
   | "youtube-drama/accounts";
 
 const appRoutes = [
+  "tools/dagouxiong",
   "tools/jianying",
   "youtube-drama/create",
   "youtube-drama/accounts",
@@ -119,6 +122,7 @@ const appRoutes = [
   "qq-drama/config",
   "qq-drama/logs",
   "tencent-huolong-drama/service",
+  "tencent-huolong-drama/repair",
   "tencent-huolong-drama/config",
   "tencent-huolong-drama/logs",
   "iqiyi-drama/service",
@@ -168,6 +172,7 @@ export const globalConfigRoute: AppRoute = "app/config";
 export const toolNavigation = [
   { title: "剪映", route: "tools/jianying" },
   { title: "视频处理", route: "tools/video-separation" },
+  { title: "大狗熊", route: "tools/dagouxiong" },
 ] as const satisfies ReadonlyArray<{ title: string; route: AppRoute }>;
 
 export function routePath(route: AppRoute) {
@@ -438,6 +443,7 @@ const platformNavigationGroups: NavigationGroup[] = [
         route: "tencent-huolong-drama/service",
         icon: Terminal,
       },
+      { title: "改剧", route: "tencent-huolong-drama/repair", icon: List },
       {
         title: "配置管理",
         route: "tencent-huolong-drama/config",
@@ -538,7 +544,7 @@ export const navigationGroups: NavigationGroup[] = platformNavigationGroups.map(
   const { id, serviceRoute } = platformForPath(group.items[0].route);
   const items = [...group.items];
   const serviceIndex = items.findIndex(item => item.route === serviceRoute);
-  const collectionIndex = id === "pinduoduo-drama" ? serviceIndex + 2 : serviceIndex + 1;
+  const collectionIndex = items[serviceIndex + 1]?.route.endsWith("/repair") ? serviceIndex + 2 : serviceIndex + 1;
   items.splice(collectionIndex, 0, {
     title: "采集", route: `${id}/collection`, icon: UserSearchIcon,
   });

@@ -15,12 +15,16 @@ import {
 } from "@/pages/shared/configuration-page";
 import { globalAppConfigService, type AppTheme, type GlobalAppConfig } from "@/platforms/app-config/service";
 import { ExternalApiConfiguration } from "./external-api";
+import { FeishuConfiguration } from "./feishu";
 import { cn } from "@/lib/utils";
 
 const emptyConfig: GlobalAppConfig = {
   backendBaseUrl: "http://180.184.76.232:19090",
   backendUsername: "",
   backendPassword: "",
+  collectionBaseUrl: "http://180.184.103.133:9091",
+  collectionUsername: "",
+  collectionPassword: "",
   theme: "system",
   aiApiKey: "",
   aiBaseURL: "https://ark.cn-beijing.volces.com/api/v3",
@@ -32,6 +36,7 @@ const emptyConfig: GlobalAppConfig = {
   baiduNetdiskAutoConnectOnStartup: true,
   runDataRoot: "",
   localMaterialRoot: "",
+  dagouxiongInstallDir: "",
 };
 
 const sections = {
@@ -42,6 +47,15 @@ const sections = {
       { key: "backendBaseUrl", label: "服务地址", type: "url" },
       { key: "backendUsername", label: "登录账号" },
       { key: "backendPassword", label: "登录密码", type: "password", description: "加密保存在本机" },
+    ],
+  },
+  collection: {
+    title: "采集服务",
+    description: "各平台共用，用于上报剧目列表和播放量。请填写采集管理端账号。",
+    fields: [
+      { key: "collectionBaseUrl", label: "采集服务地址", type: "url" },
+      { key: "collectionUsername", label: "管理端账号" },
+      { key: "collectionPassword", label: "管理端密码", type: "password", description: "加密保存在本机" },
     ],
   },
   storage: {
@@ -58,6 +72,19 @@ const sections = {
         key: "localMaterialRoot",
         label: "素材目录",
         description: "按剧名存放视频、封面和权属材料",
+        directory: true,
+      },
+    ],
+  },
+  dagouxiong: {
+    title: "大狗熊工作台",
+    description: "生成工作台视频时，若大狗熊未配置密钥且双方都使用火山方舟官方接口，将自动把全局 AI 服务密钥加密保存到大狗熊。已有密钥不会被覆盖。",
+    fields: [
+      {
+        key: "dagouxiongInstallDir",
+        label: "安装目录",
+        description: "选择包含 app 文件夹的安装根目录，程序会从 app/runtime/electron.exe 启动",
+        placeholder: "请选择大狗熊安装目录",
         directory: true,
       },
     ],
@@ -258,7 +285,7 @@ export function GlobalConfigurationPage() {
   };
 
   const selectDirectory = async (key: keyof GlobalAppConfig) => {
-    if (key !== "runDataRoot" && key !== "localMaterialRoot") return;
+    if (key !== "runDataRoot" && key !== "localMaterialRoot" && key !== "dagouxiongInstallDir") return;
 
     try {
       const selected = await globalAppConfigService.selectDirectory(key, configState.config[key]);
@@ -337,6 +364,7 @@ export function GlobalConfigurationPage() {
       <ConfigurationCategory title="文件与网盘">
         {renderSection("storage")}
         {renderSection("baidu")}
+        {renderSection("dagouxiong")}
       </ConfigurationCategory>
       <ConfigurationCategory title="AI 与图片识别">
         <ConfigPanelSection title="本地图片识别" description="">
@@ -352,7 +380,9 @@ export function GlobalConfigurationPage() {
       </ConfigurationCategory>
       <ConfigurationCategory title="服务与接口">
         <ConfigSection config={configState.config} section={sections.backend} fields={sections.backend.fields} onChange={configState.updateConfig} />
+        {renderSection("collection")}
         <ExternalApiConfiguration />
+        <FeishuConfiguration />
       </ConfigurationCategory>
     </ConfigurationPageFrame>
   );

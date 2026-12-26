@@ -1,0 +1,12 @@
+{
+  "name": "@dramabridge/dagouxiong-automation",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": { "test": "tsx --test tests/*.test.ts" },
+  "dependencies": {
+    "@dramabridge/subtitle-removal": "workspace:*",
+    "playwright": "1.61.1"
+  }
+}

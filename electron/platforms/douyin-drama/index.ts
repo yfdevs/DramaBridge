@@ -1,4 +1,5 @@
 import { accountRunPaths, runPaths } from "@dramabridge/file-utils";
+import { registerDouyinCollection } from "./collection";
 import { registerCollectionAccountHandlers } from "../shared/collection-accounts";
 import { createAccountRuntimeGroup, stopAccountRuntimes } from "../shared/account-runtime-group";
 import { registerAccountControl } from "../shared/account-control";
@@ -379,8 +380,14 @@ export function openDouyinDramaLogDir() {
   return openExistingPath(paths.logDir);
 }
 
+let stopCollection: (() => void) | undefined;
+
 export function registerDouyinDramaPlatformHandlers() {
-  registerCollectionAccountHandlers("douyin-drama", id => storagePaths(readConfig(), id));
+  const list = registerCollectionAccountHandlers("douyin-drama", id => storagePaths(readConfig(), id));
+  stopCollection = registerDouyinCollection(list, id => {
+    const config = readConfig();
+    return storagePaths(config, id);
+  });
   registerAccountControl({ platform: "douyin-drama", controller: runtimeController, start: startRuntime, status });
   registerDouyinRuntimeAssetCleanup();
   ipcMain.handle("douyin-drama:config:get", () => ({
@@ -437,5 +444,6 @@ export function stopDouyinDramaPlatformRuntime() {
 }
 
 export function stopDouyinDramaPlatformService() {
+  stopCollection?.();
   return runtimeController.stop();
 }

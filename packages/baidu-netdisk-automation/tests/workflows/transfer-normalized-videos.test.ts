@@ -574,3 +574,79 @@ test('bundle rejects different content returned by cover copy even when the file
   await assert.rejects(transferNormalizedEpisodeVideos(f.options), /封面云端复制未通过内容核验/);
   assert.ok(!f.calls.includes('share'));
 });
+
+for (const outcome of ['ok', 'lost', 'partial', 'unavailable', 'risk', 'conflict']) {
+  test('wechat multi-select reconciles the first 26 of 43 episodes: ' + outcome, async () => {
+    const f = fixture();
+    const { options, own } = f;
+    const title = '这锅汤，守了三十年';
+    const dir = '/' + title + '60%素材/成片60%';
+    const files = Array.from({ length: 43 }, (_, i) => ({ ...f.source(i + 1),
+      server_filename: title + '-第' + (i + 1) + '集.mp4', fs_id: i + 1 }));
+    options.title = title;
+    options.roots = files;
+    options.episodeCount = 43;
+    options.recreation = true;
+    options.batchTransferUrl = 'https://pan.baidu.com/share/transfer?shareid=fixture';
+    options.createDirectory = async (parent, name) => ({ path: parent.replace(/\/$/, '') + '/' + name, isdir: 1 });
+    options.listOwn = async path => path === dir ? own : [];
+    const sent: number[][] = [];
+    options.request = async (url, init: any) => {
+      assert.equal(url, options.batchTransferUrl);
+      assert.equal(init.method, 'POST');
+      const body = new URLSearchParams(String(init.body));
+      assert.equal(body.get('path'), dir);
+      const ids = JSON.parse(body.get('fsidlist')!).map(Number);
+      sent.push(ids);
+      if (outcome === 'risk') throw new Error('[BAIDU_NETDISK_RISK_CONTROL]');
+      for (const id of ids) {
+        if (outcome === 'unavailable' || (outcome === 'partial' && sent.length <= 10 && id === 6)) continue;
+        const file = files[id - 1]!;
+        own.push({ ...file, fs_id: 1000 + id, path: dir + '/' + file.server_filename, md5: outcome === 'conflict' ? 'wrong' : file.md5 });
+      }
+      if (outcome !== 'ok') throw new Error('百度网盘接口 HTTP 404：/share/transfer；method=POST');
+      return { errno: 0 };
+    };
+    const run = () => runInNewContext('(' + transferNormalizedEpisodeVideos.toString() + ')(o)', {
+      o: options, URLSearchParams, console, setTimeout: (cb: () => void) => cb(), __name: (value: unknown) => value,
+    });
+    if (outcome === 'unavailable' || outcome === 'risk' || outcome === 'conflict') {
+      await assert.rejects(run(), outcome === 'risk' ? /RISK_CONTROL/ : outcome === 'conflict' ? /内容冲突/ : /BAIDU_TRANSFER_UNAVAILABLE.*HTTP 404/);
+      assert.equal(sent.length, outcome === 'unavailable' ? 11 : 1);
+    } else {
+      const result = await run();
+      assert.equal(result.remoteVideos.files.length, 26);
+      assert.deepEqual(sent.map(g => g.length), outcome === 'partial' ? [10, ...Array(10).fill(1), 10, 6] : [10, 10, 6]);
+      if (outcome === 'partial') for (const retry of sent.slice(1, 11)) assert.deepEqual(retry, [6]);
+      const before = sent.length;
+      await run();
+      assert.equal(sent.length, before);
+    }
+    assert.equal(f.transferred.length, 0);
+  });
+}
+
+test('WeChat saves covers separately, verifies a lost response and never mixes video IDs into covers', async () => {
+  const { options, source, transferred } = fixture();
+  const videos = [1, 2].map(n => ({ ...source(n), fs_id: n, server_filename: '测试剧-第' + n + '集.mp4' }));
+  const covers = [3, 4].map(n => ({ ...source(n), fs_id: n, server_filename: '封面' + n + '.jpg' }));
+  options.roots = [...videos, ...covers];
+  options.recreation = true;
+  options.batchTransferUrl = 'https://pan.baidu.com/share/transfer';
+  options.createDirectory = async (parent, name) => ({ path: parent.replace(/\/$/, '') + '/' + name, isdir: 1 });
+  const dirs = new Map<string, typeof options.roots>();
+  options.listOwn = async path => dirs.get(path) ?? [];
+  options.request = async (_url, init: any) => {
+    const path = init.body.get('path');
+    const files = path === '/测试剧60%素材/封面' ? covers : videos;
+    assert.deepEqual(JSON.parse(init.body.get('fsidlist')), files.map(f => String(f.fs_id)));
+    assert.ok(!dirs.has(path));
+    dirs.set(path, files);
+    throw new Error('百度网盘接口 HTTP 404：/share/transfer');
+  };
+  await runInNewContext('(' + transferNormalizedEpisodeVideos.toString() + ')(o)', {
+    o: options, URLSearchParams, console, setTimeout: (cb: () => void) => cb(), __name: (value: unknown) => value,
+  });
+  assert.equal(dirs.size, 2);
+  assert.equal(transferred.length, 0);
+});

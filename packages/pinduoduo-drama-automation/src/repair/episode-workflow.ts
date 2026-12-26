@@ -1,5 +1,10 @@
 import { join } from "node:path";
-import { mkdir, stat } from "node:fs/promises";
+import { readAuditCatalog } from "./audit-catalog.js";
+import { checkMasterReceipts, masterPublication, stageMissingMasters } from "./missing-master.js";
+import { uploadDraftBatch, publishBatch } from "./episode-api.js";
+import { reviewEmptyTopic } from "./empty-topic.js";
+import { inspectBoundVideos, inspectRepairReceipts } from "./receipt-inspection.js";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { z } from "zod";
 import type { BrowserContext, Page } from "playwright";
 import { acquirePinduoduoAccountBrowser } from "../app/browser-session.js";
@@ -31,9 +36,10 @@ import { discoverBlankEpisodes } from "./blank-episodes.js";
 import { recoverRepairTask } from "./recovery.js";
 import { detailAuditAlerts, coverAuditIssue } from "./audit-alerts.js";
 import { openCoverEditor } from "./cover-editor.js";
-import { repairDramaCover, type CoverGenerator } from "./cover-repair.js";
+import { repairDramaCover, type CoverGenerator, type CoverSynopsis } from "./cover-repair.js";
 import type { RebuildResources } from "./rebuild-media.js";
 import { PINDUODUO_MCN_ORIGIN } from "../shared/constants.js";
+import { PinduoduoLoginRequiredError, isPinduoduoLoginRequired } from "../shared/login-required.js";
 import {
   episodePaths,
   digest,
@@ -53,7 +59,7 @@ import {
   editTopic,
 } from "./episode-api.js";
 
-import { boundEpisodeNumber, episodeNumber } from "./episode-number.js";
+import { boundEpisodeNumber, boundWorkNumber, episodeNumber } from "./episode-number.js";
 import {
   alignBatchReceipts,
   expectedOrder,
@@ -95,6 +101,11 @@ const keep = z.union([
     .max(100),
 ]);
 const schema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("bound_videos"), uid: id.optional(), topic: id }),
+  z.object({ action: z.literal("inspect_receipts"), ...task }),
+  z.object({ action: z.literal("confirm_receipts"), ...task, confirmed: z.literal(true),
+    time: z.int().positive(), revision: hash }),
+  z.object({ action: z.literal("audit_catalog"), uid: id, topics: z.array(id).min(1) }),
   z.object({
     action: z.literal("correct_numbers"),
     ...task,
@@ -103,12 +114,12 @@ const schema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("review_bindings"),
     ...task,
-    members: z.array(bindingMember).min(1).max(500),
+    members: z.array(bindingMember).max(500),
   }),
   z.object({
     action: z.literal("replace_batch"),
     ...task,
-    members: z.array(bindingMember).min(1).max(500),
+    members: z.array(bindingMember).max(500),
     version: z.string().min(1).max(100),
     ids: z.tuple([z.number().int().positive(), z.number().int().positive()]),
     agreed: z.literal(true),
@@ -155,6 +166,7 @@ const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("recover_task"), ...task }),
   z.object({ action: z.literal("inspect_cover"), ...task }),
   z.object({ action: z.literal("repair_cover"), ...task }),
+  z.object({ action: z.literal("renew_cover"), ...task, expectedSha: hash, confirmed: z.literal(true) }),
   z.object({
     action: z.literal("create"),
     ...task,
@@ -201,7 +213,12 @@ type Options = RebuildResources & {
   accountKey: string;
   outputRoot: string;
   checkAccount: () => Promise<void>;
+  log?: (event: string, data: Record<string, unknown>) => void;
+  // Main-process capability, never accepted from the review command itself.
+  canFillMissing?: () => boolean;
+  claimRepairTopic?: (topic: string) => void;
   generateCover?: CoverGenerator;
+  resolveCoverSynopsis?: (title: string) => Promise<CoverSynopsis>;
 };
 
 type NextRequest = Extract<z.infer<typeof schema>, { action: "next" }>;
@@ -213,14 +230,34 @@ async function readDrama(
   topic: string,
   options: Options,
   item?: CatalogItem,
+  recuts?: ReadonlyMap<string, number>,
 ) {
   const dir = join(options.outputRoot, hash.parse(options.accountKey), uid, topic);
   const detail = await withReferenceNumbers(dir, await readTopic(page, uid, topic));
   const catalog = item ?? (await exactTopics(page, uid, detail.topic_title)).get(topic);
   if (!catalog || catalog.topic !== topic || detail.topic_title.trim() !== catalog.title.trim())
     throw Error("剧目目录已变化，无法核实审核状态，请重新查询");
-  const drama = await readEpisodeWorks(page, uid, detail, catalog.count);
+  const drama = await readEpisodeWorks(page, uid, detail, catalog.count, recuts);
+  options.log?.("读取短剧详情", { topic, title: detail.topic_title, auditStatus: catalog.status,
+    count: catalog.count, bound: detail.order.length, reason: catalogAuditReason(catalog) });
   return { ...drama, catalog };
+}
+
+function missingBindingNote(plan: { matched: number; count: number; missing: number[] }) {
+  return "原剧未绑定，已匹配 " + plan.matched + "/" + plan.count +
+    " 集。第 " + plan.missing.slice(0, 20).join("、") + " 集缺少可绑定的过审作品，未提交";
+}
+
+async function inspectEmptyBinding(page: Page, uid: string, detail: Awaited<ReturnType<typeof readDrama>>, log: Options["log"]) {
+  try {
+    const plan = await reviewEmptyTopic(page, uid, detail, detail.catalog.count, detail.catalog.status, [], log);
+    return { matched: plan.matched, count: plan.count, missing: plan.missing,
+      note: plan.order ? "原剧未绑定，已匹配全部过审作品，可核对集序后绑定" : missingBindingNote(plan) };
+  } catch (error) {
+    if (isPinduoduoLoginRequired(error)) throw error;
+    log?.("空剧核对中断", { title: detail.topic_title, error: error instanceof Error ? error.message : String(error) });
+    return { note: "原剧未绑定，" + (error instanceof Error ? error.message : "可用作品待核对") };
+  }
 }
 
 function selection(drama: RepairDrama, positions: number[]) {
@@ -300,7 +337,13 @@ async function pickRepair(
         )
         .map((f) => f.position);
     const tips = [item?.tip, item?.failure].filter(Boolean);
-    if (!positions.length && !entries.some((e) => e.hold && !unresolved.length))
+    if (!positions.length && !entries.some((e) => e.hold && !unresolved.length)) {
+      if (detail.catalog.empty && detail.catalog.status === 0 && !detail.order.length &&
+          !entries.length && !unresolved.length && !detail.duplicates.length) {
+        const binding = await inspectEmptyBinding(page, uid, detail, options.log);
+        return { action: "skip" as const, ...auditInfo(0), title: detail.topic_title, topic,
+          count: detail.catalog.count, tips, reason: binding.note, binding, unresolved, duplicates: detail.duplicates };
+      }
       return {
         action: "skip" as const,
         ...auditInfo(detail.catalog.status),
@@ -320,6 +363,7 @@ async function pickRepair(
         unresolved,
         duplicates: detail.duplicates,
       };
+    }
     return {
       action: "next" as const,
       topic,
@@ -373,7 +417,7 @@ async function pickRepair(
       visited.add(item.topic);
       const next = await pick(item.topic, item);
       if (next.action === "next") return next;
-      if (next.unresolved.length)
+      if (next.unresolved.length || item.empty)
         paused.push({ topic: item.topic, title: next.title, reason: next.reason });
     }
     if (!data.next) break;
@@ -401,7 +445,7 @@ async function prepareEdition(
     workDir,
     record.title,
     position,
-    ["rejected", "upload_failed"].includes(record.stage) ? record.sha : undefined,
+    !record.versionConflict && ["rejected", "upload_failed"].includes(record.stage) ? record.sha : undefined,
   );
   if (input.feedId && input.feedId !== feedId) throw Error("原视频已变化");
   if (
@@ -409,6 +453,8 @@ async function prepareEdition(
     record.stage !== "queued" &&
     record.stage !== "downloaded" &&
     record.stage !== "ready" &&
+    record.stage !== "pending_upload" &&
+    !(record.versionConflict && ["review", "approved"].includes(record.stage)) &&
     record.stage !== "rejected" &&
     record.stage !== "upload_failed"
   )
@@ -424,6 +470,10 @@ async function prepareEdition(
   }
   const candidate = selectedFile ?? video;
   const sha = await digest(candidate);
+  if (record.stage === "pending_upload" && sha === record.sha)
+    throw Error("本版已交接，请勿重复验收");
+  if (["review", "approved"].includes(record.stage) && sha !== record.versionConflict)
+    throw Error("已有补传回执，只能选择当前变更的成片");
   const generated = timing && input.keep ? renderedPlan(input.keep, timing) : undefined;
   const editPlan =
     input.editPlan ??
@@ -466,6 +516,10 @@ async function prepareEdition(
     throw Error("本版成片缺少修改方案，请用 editPlan 写明原片时间、具体改动和原因后再验收");
   const staged = await stageEdit(workDir, candidate, record.title, position);
   if (staged.sha !== sha) throw Error("复核期间文件变化");
+  const latest = (await episodeRecords(join(workDir, "..", "history.jsonl"))).get(feedId);
+  if (!latest || latest.stage !== record.stage || latest.sha !== record.sha || latest.newId !== record.newId ||
+      latest.versionConflict !== record.versionConflict)
+    throw Error("验收期间任务或成片变化，请刷新后重新核对");
   if (record.stage === "rejected" && record.sha === sha) throw Error("该版本已被拒绝，请重新剪辑");
   await save({
     feedId,
@@ -560,6 +614,7 @@ export async function runEpisodeInBrowser(
       idle && !idle.isClosed() && idle.url().startsWith(PINDUODUO_MCN_ORIGIN + "/")
         ? idle
         : await context.newPage();
+    options.log?.("核验登录账号", {});
     const creator = await resolvePinduoduoCreator(context, options, page).catch((error) => {
       if (error instanceof Error && error.name === "TimeoutError")
         throw Error("未能确认拼多多账号，请检查网络或到「改剧 → 改剧账号」完成登录和验证。", {
@@ -568,6 +623,7 @@ export async function runEpisodeInBrowser(
       throw error;
     });
     const uid = String(creator.anchor_uid);
+    await options.onLoginState?.("logged-in");
     if (request.action === "check_login") {
       return { verified: true, uid, creatorName: creator.anchor_name };
     }
@@ -578,13 +634,14 @@ export async function runEpisodeInBrowser(
       if (String((await resolvePinduoduoCreator(context, options, page)).anchor_uid) !== uid)
         throw Error("当前登录达人发生变化");
     };
-    const creatorPage = ["review", "replace", "list"].includes(request.action)
+    const refreshCover = request.action === "renew_cover" || request.action === "inspect_cover";
+    const creatorPage = refreshCover || ["review", "replace", "list", "audit_catalog"].includes(request.action)
       ? "shortplayManage"
       : "manage";
     // Read endpoints share the signed client. Stay on the current creator page
     // instead of bouncing between works and short-play management for every query.
     const current = new URL(page.url());
-    if (current.origin !== PINDUODUO_MCN_ORIGIN ||
+    if (refreshCover || current.origin !== PINDUODUO_MCN_ORIGIN ||
         !current.pathname.startsWith("/home/creator/") ||
         current.searchParams.getAll("uid").length !== 1 || current.searchParams.get("uid") !== uid)
       await page.goto(PINDUODUO_MCN_ORIGIN + "/home/creator/" + creatorPage + "?uid=" + uid, {
@@ -592,6 +649,7 @@ export async function runEpisodeInBrowser(
       });
     const input =
       request.action === "next" ? await pickRepair(page, options, uid, request.target) : request;
+    if (input.action === "next") options.claimRepairTopic?.(input.topic);
     if (input.action === "empty")
       return {
         state: "empty",
@@ -600,6 +658,7 @@ export async function runEpisodeInBrowser(
         message: "没有可自动处理的问题集",
         paused: input.paused,
       };
+    if (input.action === "audit_catalog") return await readAuditCatalog(page, uid, input.topics);
     if (input.action === "list") {
       const result = await listTopics(page, uid, input.title, input.cursor);
       return {
@@ -644,18 +703,32 @@ export async function runEpisodeInBrowser(
       };
     }
     const { topic } = input;
+    if (input.action === "bound_videos") return await inspectBoundVideos(page, uid, topic);
     const dir = join(options.outputRoot, hash.parse(options.accountKey), uid, topic);
     const journal = join(dir, "history.jsonl");
+    if (input.action === "inspect_receipts" || input.action === "confirm_receipts")
+      return await inspectRepairReceipts(page, uid, topic, dir, journal, verify,
+        input.action === "confirm_receipts" ? input : undefined);
     const records = await episodeRecords(journal);
-    if (input.action === "inspect_cover" || input.action === "repair_cover") {
+    const titleBlock = [...records.values()].find(ep => ep.coverRepair?.stage === "title_rejected");
+    if (titleBlock && ["repair_cover", "renew_cover", "recover_task", "queue_rebuild", "upload",
+        "replace", "replace_batch", "correct_numbers"].includes(input.action))
+      throw Error(titleBlock.coverNote ?? "剧名需修改，已暂停提交");
+    if (input.action === "inspect_cover" || input.action === "repair_cover" || input.action === "renew_cover") {
       const checkpoint = await readRebuild(dir);
       if (startedDeletion(checkpoint) && checkpoint?.phase !== "done") throw Error("重建尚未完成，暂不修改封面");
       const target = checkpoint?.newTopic ?? topic;
       const detail = await readTopic(page, uid, target);
       if (records.size && [...records.values()].some(ep => ep.title !== detail.topic_title)) throw Error("封面任务剧名已变化");
       await verify();
-      if (input.action === "repair_cover") return await repairDramaCover({
+      if (input.action === "renew_cover") {
+        const catalog = (await exactTopics(page, uid, detail.topic_title)).get(target);
+        if (!catalog || ![0, 1, 2].includes(catalog.status) || /审核中|正在审核/.test(catalogAuditReason(catalog) ?? ""))
+          throw Error("未确认原剧审核已结束，暂不更换封面");
+      }
+      if (input.action !== "inspect_cover") return await repairDramaCover({
         page, uid, dir, journal, detail, verify, generate: options.generateCover,
+        expectedSha: input.action === "renew_cover" ? input.expectedSha : undefined,
       });
       const editor = await openCoverEditor(page, uid, target, detail.topic_title);
       const alerts = [...new Set([...detailAuditAlerts(detail), ...editor.alerts])];
@@ -703,6 +776,7 @@ export async function runEpisodeInBrowser(
         accountName: options.accountProfileName,
       };
       await appendEntry(journal, saved);
+      options.log?.("分集进度已保存", { ...saved, from: records.get(item.feedId)?.stage });
       records.set(item.feedId, saved);
       return saved;
     }
@@ -736,7 +810,26 @@ export async function runEpisodeInBrowser(
     }
     if (input.action === "upload") {
       const livePage = page;
-      const readLive = () => readDrama(livePage, uid, topic, options);
+      const readLive = async () => {
+        const recuts = new Map<string, number>();
+        for (const member of input.batch) {
+          const row = records.get(member.feedId);
+          if (row?.unbound && row.stage === "pending_upload" && row.sha === member.sha &&
+              row.editPlanSha === member.sha && !row.newId && row.auditStatus !== 2)
+            recuts.set(row.feedId, row.position);
+        }
+        const live = await readDrama(livePage, uid, topic, options, undefined, recuts);
+        for (const ep of live.sources) {
+          if (!ep.recut) continue;
+          if (live.catalog.status === 2) throw Error("剧目审核失败，暂停普通补传");
+          const numbers = live.feed_list.map(feed => boundWorkNumber(live.topic_title, feed.desc, feed.title));
+          const at = ep.position - 1;
+          if (numbers.length !== live.catalog.count - 1 ||
+              numbers.some((n, i) => n !== i + (i < at ? 1 : 2)))
+            throw Error("未找到唯一对应的缺集位置，暂停新版补传");
+        }
+        return live;
+      };
       const previous = await readRebuild(dir);
       const common = {
         dir,
@@ -744,6 +837,7 @@ export async function runEpisodeInBrowser(
         uid,
         batch: input.batch,
         verifyAccount: verify,
+        log: options.log,
         timeoutMs: pinduoduoUploadVerifyTimeoutMs(options),
         openPage: async () => {
           const tab = await context.newPage();
@@ -823,12 +917,14 @@ export async function runEpisodeInBrowser(
           });
       }
       const review = await audit(page, uid, row.newId, row.time, { title: row.title, position });
+      if (input.action === "replace" && row.versionConflict) throw Error("本集成片已变化，请重新验收");
       const updated = await save({ ...row, ...review });
       if (review.stage !== "approved") {
         if (input.action === "replace") throw Error("复审未通过，未替换");
         return updated;
       }
       const catalog = (await exactTopics(page, uid, row.title)).get(topic);
+      if (input.action === "review" && catalog?.status === 2) return updated;
       if (
         !catalog ||
         auditInfo(catalog.status).mode !== "supplement" ||
@@ -837,7 +933,7 @@ export async function runEpisodeInBrowser(
       )
         throw Error("剧目审核失败或状态无法确认，禁止单集替换，请核对整剧重建");
       const protocol = await agreements(page, uid);
-      if (input.action === "review") return { ...updated, protocol };
+      if (input.action === "review") return row.versionConflict ? updated : { ...updated, protocol };
       if (
         row.stage !== "approved" ||
         protocol.version !== input.version ||
@@ -862,9 +958,14 @@ export async function runEpisodeInBrowser(
         row.newId,
         row.unbound,
       );
+      const current = (await episodeRecords(journal)).get(feedId);
+      if (!current || current.newId !== row.newId || current.stage !== "approved" || current.versionConflict)
+        throw Error("成片或回执已变化，已取消替换");
       retain = page;
       await save({ ...updated, stage: "replacing", replacementTargetOrder: order });
+      options.log?.("准备提交绑定", { topic, orderSize: order.length });
       await editTopic(page, uid, live, order, protocol.version, protocol.ids);
+      options.log?.("绑定结果已核验", { topic, orderSize: order.length });
       const result = await save({
         ...updated,
         stage: "replaced",
@@ -924,6 +1025,10 @@ export async function runEpisodeInBrowser(
           input.changes,
         );
       }
+      const empty = d.feeds_count === 0 && !d.order.length;
+      const bindingOnly = !input.members.length;
+      if (bindingOnly && (!empty || records.size || await readRebuild(dir)))
+        throw Error("仅无改剧记录的空剧可直接绑定已有作品，其他剧须提供全部补传回执");
       if (
         unresolvedWorks(d, records.values()).length ||
         d.duplicates.length ||
@@ -950,6 +1055,70 @@ export async function runEpisodeInBrowser(
         if (input.action === "replace_batch") throw Error("还有作品未通过复审，未替换");
         return { uid, topic, results };
       }
+      const fill = input.action === "review_bindings" && !bindingOnly && options.canFillMissing?.();
+      const plan = empty
+        ? await reviewEmptyTopic(page, uid, d, d.catalog.count, d.catalog.status, approved, options.log, fill)
+        : undefined;
+      if (plan) {
+        const pending = await checkMasterReceipts(dir, d.topic_title, plan.count, plan.order, approved);
+        if (fill && !plan.order) {
+          const positions = plan.absent.filter(n => !pending.has(n)).slice(0, 50);
+          const waiting = plan.missing.filter(n => pending.has(n));
+          if (!positions.length) {
+            const note = waiting.length ? "网盘补传第 " + waiting.join("、") + " 集等待过审和绑定，请核对作品状态，未重复提交"
+              : missingBindingNote(plan) + "。已有作品或补传记录，不重复上传";
+            return { uid, topic, results, note, missing: plan.missing };
+          }
+          const declaration = approved[0]?.declaration;
+          if (!declaration || approved.some(row => row.declaration !== declaration))
+            throw Error("同剧已过审改剧集的内容声明缺失或不一致，未自动补传");
+          const selection = { dir, title: d.topic_title, count: plan.count, positions };
+          const checkRunning = async () => {
+            if (!options.canFillMissing?.()) throw Error("改剧服务停止，取消缺集补传");
+            await verify();
+          };
+          await checkRunning();
+          const staged = await stageMissingMasters(options, selection);
+          await checkRunning();
+          const files = staged.map(item => item.file);
+          const declarations = files.map(() => declaration);
+          const publication = masterPublication(selection, staged, declaration);
+          const tab = await context.newPage();
+          uploadPages.push(tab);
+          retain = tab;
+          options.log?.("开始上传网盘缺集草稿", { title: d.topic_title, positions });
+          await uploadDraftBatch(tab, uid, files, declarations, pinduoduoUploadVerifyTimeoutMs(options));
+          // Downloading and processing may take minutes. Check the current title, queue and
+          // all works again before the final publish, including pending and rejected videos.
+          await checkRunning();
+          const fresh = await readTopic(page, uid, topic);
+          if (fresh.topic_title !== d.topic_title || fresh.topic_cover !== d.topic_cover ||
+              fresh.creator_type !== d.creator_type || blocksSupplement(fresh))
+            throw Error("缺集处理期间短剧信息发生变化，未发布");
+          const latest = await reviewEmptyTopic(page, uid, fresh, plan.count, d.catalog.status, approved, options.log, true);
+          if (!positions.every(n => latest.absent.includes(n)))
+            throw Error("缺集处理期间作品已变化，未重复发布");
+          await publishBatch(tab, uid, files, declarations, async () => {
+            await checkRunning();
+            for (const item of staged) {
+              if (await digest(item.file) !== item.sha) throw Error("缺集成片发生变化，未发布");
+            }
+            const current = bindingRows(fresh, await episodeRecords(journal), input.members);
+            if (await readRebuild(dir) || current.some(row => row.stage !== "approved" || row.hold ||
+                row.versionConflict || row.declaration !== declaration))
+              throw Error("缺集补传前改剧记录已变更，未发布");
+            await publication.before();
+          }, async ids => {
+            await publication.accepted(ids);
+            ids.forEach((newId, i) => options.log?.("网盘缺集发布回执已保存", { position: positions[i], newId }));
+          });
+          retain = undefined;
+          return { uid, topic, results, positions, note: "已从网盘补传第 " + positions.join("、") + " 集，等待过审后整剧绑定" };
+        }
+      }
+      if (plan && !plan.order && bindingOnly && input.action === "review_bindings")
+        return { uid, topic, results, matched: plan.matched, count: plan.count, missing: plan.missing, note: missingBindingNote(plan) };
+      if (plan && !plan.order) throw Error(missingBindingNote(plan));
       const protocol = await agreements(page, uid);
       if (input.action === "review_bindings") {
         const verified = approved.map(({ feedId, position, newId }) => ({
@@ -957,7 +1126,7 @@ export async function runEpisodeInBrowser(
           position,
           newId: newId!,
         }));
-        const order = batchOrder(d, records, verified, d.catalog.count);
+        const order = plan?.order ?? batchOrder(d, records, verified, d.catalog.count);
         return { uid, topic, results, protocol, order };
       }
       if (
@@ -976,15 +1145,36 @@ export async function runEpisodeInBrowser(
         blocksSupplement(live)
       )
         throw Error("原剧或审核状态已变化，未替换");
-      const order = batchOrder(live, records, input.members, latest.count);
+      const current = await episodeRecords(journal);
+      if (empty && (!latest.editable || live.feeds_count !== 0 || live.order.length ||
+          live.creator_type !== d.creator_type || live.charge || live.short_play_charge_vo?.charge ||
+          live.schedule_time || live.highlight_list?.length || (bindingOnly && current.size) ||
+          live.topic_cover !== d.topic_cover || live.short_play_audit_status !== 0 ||
+          bindingRows(live, current, input.members).some(row => row.stage !== "approved" || row.hold)))
+        throw Error("待绑定短剧或回执发生变化，未提交");
+      const order = plan?.order ?? batchOrder(live, current, input.members, latest.count);
       if (JSON.stringify(order) !== JSON.stringify(input.order))
         throw Error("与复核集序不一致，未替换");
+      if (empty) await verify();
+      if (bindingOnly) {
+        // No episode journal exists in this case. Keep a durable intent even
+        // when the app exits after submission but before reading the response.
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "empty-binding-intent.json"),
+          JSON.stringify({ uid, topic, title: live.topic_title, order, time: Date.now() }),
+          { flag: "wx", flush: true }).catch(error => {
+            if (error.code === "EEXIST") throw Error("已有空剧绑定请求，请核对平台回执，未重复提交");
+            throw error;
+          });
+      }
       retain = page;
       await appendEntries(
         journal,
         approved.map((r) => ({ ...r, stage: "replacing", replacementTargetOrder: order })),
       );
+      options.log?.("准备提交绑定", { topic, orderSize: order.length });
       await editTopic(page, uid, live, order, protocol.version, protocol.ids);
+      options.log?.("绑定结果已核验", { topic, orderSize: order.length });
       const saved = approved.map((r) => ({
         ...r,
         stage: "replaced" as const,
@@ -1036,9 +1226,17 @@ export async function runEpisodeInBrowser(
         desc: ep.desc,
       }));
     if (input.action === "get") {
+      const binding = d.catalog.empty && d.catalog.status === 0 && !d.order.length
+        ? await inspectEmptyBinding(page, uid, d, options.log) : undefined;
       const editor = input.includeBindings ? await openCoverEditor(page, uid, topic, d.topic_title) : undefined;
       const auditAlerts = [...new Set([catalogAuditReason(d.catalog), ...detailAuditAlerts(d), ...(editor?.alerts ?? [])].filter((value): value is string => !!value))];
       const reason = auditAlerts.join("；") || undefined;
+      const coverIssue = coverAuditIssue(auditAlerts);
+      let coverSynopsis: CoverSynopsis | undefined, coverSourceError: string | undefined;
+      if (coverIssue && input.includeBindings && options.resolveCoverSynopsis) {
+        try { coverSynopsis = await options.resolveCoverSynopsis(d.topic_title); }
+        catch (error) { coverSourceError = error instanceof Error ? error.message : String(error); }
+      }
       const changed = [...records.values()].filter(ep => ep.dramaAuditReason !== reason || !!editor);
       if (changed.length) await appendEntries(journal, changed.map(ep => ({ ...ep, dramaAuditReason: reason,
         ...(editor ? { coverIssue: coverAuditIssue(auditAlerts), coverCheckedAt: Date.now(), coverNote: undefined } : {}),
@@ -1059,7 +1257,10 @@ export async function runEpisodeInBrowser(
         ...routing,
         dramaAuditReason: reason,
         auditAlerts,
-        coverIssue: coverAuditIssue(auditAlerts),
+        binding,
+        coverIssue,
+        coverSynopsis,
+        coverSourceError,
         episodes,
         issues: episodes.filter((e) => e.issue),
         unresolved,
@@ -1197,6 +1398,7 @@ export async function runEpisodeInBrowser(
       );
       const f = d.sources.find((e) => e.feedId === feedId)!;
       try {
+        options.log?.("开始下载原片", { topic, position, feedId });
         await downloadOriginal(
           (refresh) => videoUrl(d.topic_title, f, refresh),
           source,
@@ -1209,6 +1411,7 @@ export async function runEpisodeInBrowser(
           .slice(0, 200);
         if (/登录|权限|验证码|频繁|限流|平台码|ENOSPC|EACCES|closed/i.test(message)) throw error;
         const note = "第 " + position + " 集下载失败：" + message;
+        options.log?.("原片下载失败", { topic, position, feedId, error: message });
         if (record?.stage === "queued" && record.note !== note) await save({ ...record, note });
         failures.push(note);
         results.push({ ...info, stage: "download_failed", note });
@@ -1259,6 +1462,10 @@ export async function runEpisodeInBrowser(
       };
     return { folder: dir, ...routing, results, unresolved, mismatches };
   } catch (error) {
+    if (isPinduoduoLoginRequired(error)) {
+      await options.onLoginState?.("login-required");
+      throw error instanceof PinduoduoLoginRequiredError ? error : new PinduoduoLoginRequiredError(undefined, { cause: error });
+    }
     if (dramaAuditReason && error instanceof Error) Object.assign(error, { dramaAuditReason });
     throw error;
   } finally {
@@ -1273,6 +1480,7 @@ export async function runEpisodeInBrowser(
       idleRepairPages.set(context, page);
       page = undefined;
     }
+    if (retain && !retain.isClosed()) options.log?.("保留任务页面供核查", {});
     for (const target of [...uploadPages, page])
       if (target && target !== retain) await target.close().catch(() => undefined);
     if (retain && !retain.isClosed())

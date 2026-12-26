@@ -73,6 +73,10 @@ export class FeishuClient {
     }
   }
 
+  async verifyCredentials(): Promise<void> {
+    await this.accessToken();
+  }
+
   async request<T>(path: string, method = "GET", data?: unknown): Promise<T> {
     if (!path.startsWith("/") || path.startsWith("//")) throw new Error("无效飞书 API 路径");
     for (let attempt = 0; ; attempt++) {

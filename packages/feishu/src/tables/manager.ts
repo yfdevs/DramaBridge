@@ -47,7 +47,7 @@ export class FeishuTables {
       throw new Error("目标知识库节点不是电子表格");
     return data.node.obj_token;
   }
-  async read(link: string, title: string, options: { columns?: string[]; sheetId?: string } = {}): Promise<TableSnapshot> {
+  async read(link: string, title: string, options: { columns?: string[]; optionalColumns?: string[]; sheetId?: string } = {}): Promise<TableSnapshot> {
     const spreadsheet = await this.resolve(link);
     const { sheets } = await this.client.request<{ sheets: Sheet[] }>(
       `/sheets/v3/spreadsheets/${spreadsheet}/sheets/query`,
@@ -75,7 +75,13 @@ export class FeishuTables {
         const matches = values[0].flatMap((value, index) => value.trim() === name ? [index] : []);
         if (matches.length !== 1) throw new Error(`“${title}”需要唯一的“${name}”列`);
         return matches[0];
-      }).sort((a, b) => a - b);
+      });
+      for (const name of options.optionalColumns ?? []) {
+        const matches = values[0].flatMap((value, index) => value.trim() === name ? [index] : []);
+        if (matches.length > 1) throw new Error(`“${title}”需要唯一的“${name}”列`);
+        if (matches.length) columns.push(matches[0]);
+      }
+      columns.sort((a, b) => a - b);
       spans = [];
       for (const column of new Set(columns)) {
         const previous = spans[spans.length - 1];

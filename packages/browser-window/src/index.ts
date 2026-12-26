@@ -1,10 +1,10 @@
 import type { chromium, BrowserContext, Page } from "playwright";
-import { openInstanceProfile, openLoginProfile, type AccountLogin } from "./profiles.js";
+import { inspectProfile, recoverProfileLogin, openInstanceProfile, openLoginProfile, type AccountLogin } from "./profiles.js";
 import { applyBrowserVisibility, registerBrowserVisibility, browserIsHidden } from "./visibility.js";
 export { browserIsHidden, setBrowserVisibility } from "./visibility.js";
 export { profileBrowser } from "./profiles.js";
 
-export { saveAccountCredentials, saveInstanceCredentials } from "./credentials.js";
+export { refreshSavedCookies, saveAccountCredentials, saveInstanceCredentials } from "./credentials.js";
 export { readLoginSignals } from "./login-state.js";
 export { accountBrowserPages, closeAccountLogins, releasePlatformBrowserContext, renameAccountLogin } from "./profiles.js";
 export type { AccountLogin };
@@ -21,6 +21,15 @@ export async function launchPlatformBrowserContext(
     () => launchBrowser(userDataDir, launchOptions), onCredentialWarning, reuseLogin);
 }
 
+export function recoverSavedLogin(directory: string, file: string, browser?: AccountLogin["browser"]) {
+  return recoverProfileLogin(directory, file, () => launchBrowser(directory, { ...browser, headless: true }));
+}
+
+export function inspectAccountProfile<T>(directory: string, file: string, browser: AccountLogin["browser"],
+  inspect: (context: BrowserContext) => Promise<T>) {
+  return inspectProfile(directory, file, () => launchBrowser(directory, { ...browser, headless: true }), inspect);
+}
+
 export function openAccountLogin(login: AccountLogin) {
   return openLoginProfile(login, () => launchBrowser(login.userDataDir, {
     ...login.browser,
@@ -32,18 +41,23 @@ export function openAccountLogin(login: AccountLogin) {
 /** Size platform windows to two thirds of the available width and three quarters of the height. */
 async function launchBrowser(
   userDataDir: string,
-  options: LaunchOptions & { hidden?: boolean },
+  options: LaunchOptions & { hidden?: boolean; fallbackChannel?: string },
 ): Promise<BrowserContext> {
   // A shared desktop chunk can be loaded before a platform configures its browser root.
   // Playwright captures that root on import, so load it only at the runtime boundary.
   const { chromium } = await import("playwright");
-  const { hidden, ...browserOptions } = options;
-  const context = await chromium.launchPersistentContext(userDataDir, {
+  const { hidden, fallbackChannel, ...browserOptions } = options;
+  const launch = (channel?: string) => chromium.launchPersistentContext(userDataDir, {
     ...browserOptions,
+    chromiumSandbox: true,
     ...(hidden && process.platform === "win32" ? { args: [...(options.args ?? []), "--start-minimized"] } : {}),
-    // Use the full bundled Chromium for background jobs as well as visible windows.
-    channel: options.channel ?? (options.executablePath ? undefined : "chromium"),
+    channel,
     ...(options.headless === false ? { viewport: null } : {}),
+  });
+  // Only retry a missing installation. A locked profile or a startup failure must surface.
+  const context = await launch(options.channel ?? (options.executablePath ? undefined : "chromium")).catch(error => {
+    if (!fallbackChannel || options.executablePath || !/Chromium distribution .* is not found/i.test(String(error))) throw error;
+    return launch(fallbackChannel);
   });
   // Playwright defaults to headless. Background checks need no native window.
   if (options.headless !== false) return context;

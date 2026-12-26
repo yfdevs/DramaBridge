@@ -22,6 +22,11 @@ test("browser visibility remains available during an AI repair job and cleanup r
   const target = { accountKey: "a".repeat(64), uid: "123", topic: "7" };
   const job = await call("pdd_next_repair", { accountKey: target.accountKey });
   assert.equal(job.structuredContent.state, "running");
+  const other = await call("pdd_next_repair", { accountKey: "b".repeat(64) });
+  assert.equal(other.structuredContent.state, "running");
+  assert.notEqual(other.structuredContent.jobId, job.structuredContent.jobId);
+  assert.equal((await call("pdd_accounts", {})).isError, undefined);
+  assert.equal(calls.at(-1)?.action, "accounts");
   const visibility = await call("pdd_browser_visibility", { accountKey: target.accountKey, visible: false });
   assert.equal(visibility.structuredContent.visible, false);
   assert.equal((await call("pdd_browser_visibility", { accountKey: target.accountKey, visible: "false" })).isError, true);
